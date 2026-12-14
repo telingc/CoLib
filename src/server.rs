@@ -7,16 +7,17 @@ use crate::librarian::{IngestPdfPayload, LibrarianHandle, SubmitMdPayload};
 use crate::mcp::{handle_rpc, JsonRpcRequest};
 use crate::pdf;
 use crate::vault::{
-    rebuild_derived_files, safe_vault_path, slugify, write_book_catalog, DocFrontmatter,
+    load_or_build_dashboard, rebuild_derived_files, safe_vault_path, slugify, write_book_catalog,
+    DocFrontmatter,
 };
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,8 +36,8 @@ pub fn build_router(state: AppState) -> Router {
     let max_upload = state.config.max_pdf_bytes + (2 * 1024 * 1024);
     Router::new()
         .route("/health", get(health_handler))
-        .route("/mcp", post(mcp_handler))
-        .route("/mcp/", post(mcp_handler))
+        .route("/mcp", post(mcp_handler).get(mcp_get_handler).delete(mcp_delete_handler))
+        .route("/mcp/", post(mcp_handler).get(mcp_get_handler).delete(mcp_delete_handler))
         .route("/api/upload", post(upload_handler))
         .route("/api/dashboard", get(dashboard_handler))
         .route("/api/books/{book_id}/pdf", get(download_book_pdf_handler))
@@ -76,17 +77,114 @@ fn require_member(db: &Db, headers: &HeaderMap) -> Result<MemberRecord, Response
     }
 }
 
+async fn mcp_get_handler() -> Response {
+    let mut resp = (StatusCode::METHOD_NOT_ALLOWED, "Streamable HTTP SSE GET not offered; use POST /mcp").into_response();
+    resp.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static("POST, DELETE"));
+    resp
+}
+
+async fn mcp_delete_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = require_member(&state.db, &headers) {
+        return resp;
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+fn attach_session_header(resp: &mut Response, headers: &HeaderMap, member_id: &str) {
+    let sid = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("colib-{member_id}-v2"));
+    if let Ok(val) = HeaderValue::from_str(&sid) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("mcp-session-id"), val);
+    }
+}
+
 async fn mcp_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(req): Json<JsonRpcRequest>,
+    Json(body): Json<Value>,
 ) -> Response {
     let member = match require_member(&state.db, &headers) {
         Ok(m) => m,
         Err(resp) => return resp,
     };
 
-    match handle_rpc(
+    if let Some(arr) = body.as_array() {
+        if arr.is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "jsonrpc": "2.0",
+                    "error": { "code": -32600, "message": "Invalid Request: empty batch" },
+                    "id": null
+                })),
+            )
+                .into_response();
+        }
+        let mut replies = Vec::new();
+        for item in arr {
+            match serde_json::from_value::<JsonRpcRequest>(item.clone()) {
+                Ok(req) => {
+                    if let Some(resp) = handle_rpc(
+                        state.config.clone(),
+                        state.db.clone(),
+                        state.ai.clone(),
+                        state.librarian.clone(),
+                        &member,
+                        req,
+                    )
+                    .await
+                    {
+                        replies.push(resp);
+                    }
+                }
+                Err(e) => {
+                    replies.push(crate::mcp::JsonRpcResponse {
+                        jsonrpc: "2.0",
+                        id: item.get("id").cloned(),
+                        result: None,
+                        error: Some(crate::mcp::JsonRpcError {
+                            code: -32600,
+                            message: format!("Invalid Request: {e}"),
+                        }),
+                    });
+                }
+            }
+        }
+        let mut resp = if replies.is_empty() {
+            StatusCode::ACCEPTED.into_response()
+        } else {
+            (StatusCode::OK, Json(replies)).into_response()
+        };
+        attach_session_header(&mut resp, &headers, &member.id);
+        return resp;
+    }
+
+    let req: JsonRpcRequest = match serde_json::from_value(body) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "jsonrpc": "2.0",
+                    "error": { "code": -32600, "message": format!("Invalid Request: {e}") },
+                    "id": null
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let mut resp = match handle_rpc(
         state.config,
         state.db,
         state.ai,
@@ -96,9 +194,11 @@ async fn mcp_handler(
     )
     .await
     {
-        Some(resp) => (StatusCode::OK, Json(resp)).into_response(),
+        Some(r) => (StatusCode::OK, Json(r)).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
-    }
+    };
+    attach_session_header(&mut resp, &headers, &member.id);
+    resp
 }
 
 async fn dashboard_handler(
@@ -108,7 +208,7 @@ async fn dashboard_handler(
     if let Err(resp) = require_member(&state.db, &headers) {
         return resp;
     }
-    match rebuild_derived_files(&state.config.vault_dir, &state.db) {
+    match load_or_build_dashboard(&state.config.vault_dir, &state.db) {
         Ok(dash) => (StatusCode::OK, Json(dash)).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -316,6 +416,7 @@ async fn upload_handler(
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| orig_name.clone());
+    let title_explicit = title_opt.is_some();
     let title = title_opt.unwrap_or(fallback_title);
     let now = Utc::now();
 
@@ -445,6 +546,12 @@ async fn upload_handler(
         }
     };
 
+    let display_title = if title_explicit {
+        title.clone()
+    } else {
+        inspection.title.clone()
+    };
+
     let is_short = inspection.page_count <= state.config.short_pdf_max_pages;
     let book_kind = if is_short {
         kind_opt.unwrap_or_else(|| "handout".to_string())
@@ -455,7 +562,7 @@ async fn upload_handler(
     if let Err(e) = write_book_catalog(
         &state.config.vault_dir,
         &book_slug,
-        &inspection.title,
+        &display_title,
         &member.id,
         inspection.page_count,
         &book_kind,
@@ -473,7 +580,7 @@ async fn upload_handler(
         let payload = IngestPdfPayload {
             pdf_file_name,
             book_slug: book_slug.clone(),
-            title: inspection.title.clone(),
+            title: display_title.clone(),
             page_count: inspection.page_count,
             high_quality,
         };
@@ -498,7 +605,7 @@ async fn upload_handler(
                 "status": "queued",
                 "mode": "short_pdf_auto_ingest",
                 "book_slug": book_slug,
-                "title": inspection.title,
+                "title": display_title,
                 "page_count": inspection.page_count,
                 "chapters": inspection.chapters.len(),
                 "member_id": member.id
@@ -522,7 +629,7 @@ async fn upload_handler(
         .await;
         let commit_hash = git::commit_all(
             &state.config.vault_dir,
-            &format!("librarian(catalog): @{} cataloged \"{}\" ({} pages)", member.id, inspection.title, inspection.page_count),
+            &format!("librarian(catalog): @{} cataloged \"{}\" ({} pages)", member.id, display_title, inspection.page_count),
         )
         .ok()
         .flatten();
@@ -538,12 +645,12 @@ async fn upload_handler(
                 "status": "cataloged",
                 "mode": "long_pdf_on_demand",
                 "book_slug": book_slug,
-                "title": inspection.title,
+                "title": display_title,
                 "page_count": inspection.page_count,
                 "chapters": inspection.chapters.len(),
                 "commit_hash": commit_hash,
                 "member_id": member.id,
-                "hint": "Use MCP ingest_chapter(book_slug, chapter_num) when ready to study a chapter."
+                "hint": "Use MCP submit(action='ingest_chapter', book_slug, chapter_num) when ready to study a chapter."
             })),
         )
             .into_response()

@@ -188,25 +188,17 @@ async fn main() -> Result<()> {
                 config.mock_ai = true;
             }
             init_vault(&config.vault_dir)?;
-            git::ensure_repo(
-                &config.vault_dir,
-                &config.git_branch,
-                config.git_remote.as_deref(),
-            )?;
             fs::create_dir_all(&config.pdf_dir)?;
 
             let db = Db::open(&config.db_path)?;
             let ai = build_ai_backend(&config, db.clone(), mock_ai)?;
-            let indexed = reindex_vault(&config.vault_dir, &db, ai.as_ref(), false).await?;
-            rebuild_derived_files(&config.vault_dir, &db)?;
-            tracing::info!(indexed, "startup vault sync complete");
-
             let config = Arc::new(config);
             let librarian = spawn_librarian_worker(config.clone(), db.clone(), ai.clone());
+
             let app = build_router(AppState {
                 config: config.clone(),
-                db,
-                ai,
+                db: db.clone(),
+                ai: ai.clone(),
                 librarian,
             });
 
@@ -216,6 +208,29 @@ async fn main() -> Result<()> {
             println!("CoLib server listening on http://{addr}");
             println!("  MCP endpoint    : http://{addr}/mcp");
             println!("  Upload endpoint : http://{addr}/api/upload");
+
+            // Background startup sync so port is ready immediately (<50ms)
+            let bg_cfg = config.clone();
+            let bg_db = db.clone();
+            let bg_ai = ai.clone();
+            tokio::spawn(async move {
+                if let Err(e) = git::ensure_repo(
+                    &bg_cfg.vault_dir,
+                    &bg_cfg.git_branch,
+                    bg_cfg.git_remote.as_deref(),
+                ) {
+                    tracing::warn!(error = %e, "background git ensure_repo warning");
+                }
+                match reindex_vault(&bg_cfg.vault_dir, &bg_db, bg_ai.as_ref(), false).await {
+                    Ok(indexed) => {
+                        let _ = rebuild_derived_files(&bg_cfg.vault_dir, &bg_db);
+                        tracing::info!(indexed, "background vault sync complete");
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "background vault sync warning");
+                    }
+                }
+            });
 
             axum::serve(listener, app)
                 .with_graceful_shutdown(shutdown_signal())

@@ -9,7 +9,7 @@ use colib::pdf::{inspect_pdf, slice_pdf_pages};
 use colib::polaris::render_github_pages_html;
 use colib::search::{find_study_peers, search_library};
 use colib::server::{build_router, AppState};
-use colib::vault::{init_vault, rebuild_derived_files};
+use colib::vault::{count_distinct_members, init_vault, rebuild_derived_files, HeatmapEntry};
 use lopdf::content::{Content, Operation};
 use lopdf::{dictionary, Document, Object, Stream};
 use serde_json::{json, Value};
@@ -228,36 +228,79 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .unwrap();
     assert_eq!(unauth.status(), 401);
 
-    // 2. MCP initialize + tools/list visibility check (admin vs member)
-    let init_resp: Value = client
+    // 2. MCP initialize (negotiates protocolVersion & Mcp-Session-Id) + Streamable HTTP GET/DELETE/batch
+    let init_raw = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&lin_tok)
-        .json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"}))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        }))
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
+    assert!(init_raw.headers().get("mcp-session-id").is_some());
+    let init_resp: Value = init_raw.json().await.unwrap();
     assert_eq!(init_resp["result"]["serverInfo"]["name"], "colib");
+    assert_eq!(init_resp["result"]["protocolVersion"], "2025-06-18");
 
-    let lin_tools: Value = client
+    let get_mcp = client.get(format!("{base}/mcp")).send().await.unwrap();
+    assert_eq!(get_mcp.status(), 405);
+    let del_mcp = client
+        .delete(format!("{base}/mcp"))
+        .bearer_auth(&lin_tok)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_mcp.status(), 204);
+
+    // JSON-RPC batch request
+    let batch_resp: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&lin_tok)
-        .json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .json(&json!([
+            {"jsonrpc": "2.0", "id": 20, "method": "ping"},
+            {"jsonrpc": "2.0", "id": 21, "method": "tools/list"}
+        ]))
         .send()
         .await
         .unwrap()
         .json()
         .await
         .unwrap();
-    let lin_tool_names: Vec<&str> = lin_tools["result"]["tools"]
+    assert_eq!(batch_resp.as_array().unwrap().len(), 2);
+    let lin_tool_names: Vec<&str> = batch_resp[1]["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert!(!lin_tool_names.contains(&"revert_commit"));
+    assert_eq!(lin_tool_names.len(), 7);
+    assert!(lin_tool_names.contains(&"init"));
+    assert!(lin_tool_names.contains(&"browse"));
+    assert!(lin_tool_names.contains(&"submit"));
+    assert!(!lin_tool_names.contains(&"admin"));
+
+    // Verify MCP init tool returns member contract + schema + profile template
+    let mcp_init_tool: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&lin_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": { "name": "init", "arguments": {} }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mcp_init_tool["result"]["structuredContent"]["member"]["id"], "lin");
+    assert!(mcp_init_tool["result"]["structuredContent"]["profile_template"]["transform"]["keep_local_files_readonly"] == true);
 
     let admin_tools: Value = client
         .post(format!("{base}/mcp"))
@@ -275,8 +318,8 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert!(admin_tool_names.contains(&"revert_commit"));
-    assert!(admin_tool_names.contains(&"trigger_lint"));
+    assert_eq!(admin_tool_names.len(), 8);
+    assert!(admin_tool_names.contains(&"admin"));
 
     // 3. Submit Markdown as @lin (question -> opens bounty)
     let submit_res: Value = client
@@ -287,8 +330,9 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
             "id": 4,
             "method": "tools/call",
             "params": {
-                "name": "submit_markdown",
+                "name": "submit",
                 "arguments": {
+                    "action": "markdown",
                     "title": "柱坐标旋度推导疑问",
                     "kind": "question",
                     "library_citation": "《Griffiths 4e》§1.4.2, p.41",
@@ -312,7 +356,7 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .to_string();
     assert!(raw_path.starts_with("raw/lin/"));
 
-    // Poll until Librarian finishes
+    // Poll via pulse(job_id) until Librarian finishes
     let mut job1_commit = None;
     for _ in 0..40 {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -323,7 +367,7 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
                 "jsonrpc": "2.0",
                 "id": 5,
                 "method": "tools/call",
-                "params": { "name": "check_job", "arguments": { "job_id": job1 } }
+                "params": { "name": "pulse", "arguments": { "job_id": job1 } }
             }))
             .send()
             .await
@@ -352,7 +396,34 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
     let index_text = fs::read_to_string(config.vault_dir.join("INDEX.md")).unwrap();
     assert!(index_text.contains("柱坐标旋度推导疑问"));
 
-    // 4. Verify search_library, find_study_peers, open_dashboard & ui:// resource
+    // Verify distinct member counting helper
+    assert_eq!(
+        count_distinct_members(&[
+            HeatmapEntry { member_id: "lin".into(), summary: "note1".into() },
+            HeatmapEntry { member_id: "lin".into(), summary: "Q-001".into() },
+            HeatmapEntry { member_id: "telingc".into(), summary: "note2".into() },
+        ]),
+        2
+    );
+
+    // 4. Verify browse, search, read, pulse, dashboard & ui:// resource
+    let browse_res: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&admin_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 60,
+            "method": "tools/call",
+            "params": { "name": "browse", "arguments": { "view": "bounties" } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(browse_res["result"]["structuredContent"]["bounties"][0]["id"], "Q-001");
+
     let search_res: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&admin_tok)
@@ -360,7 +431,7 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
             "jsonrpc": "2.0",
             "id": 6,
             "method": "tools/call",
-            "params": { "name": "search_library", "arguments": { "query": "柱坐标旋度", "mode": "hybrid" } }
+            "params": { "name": "search", "arguments": { "query": "柱坐标旋度", "mode": "hybrid" } }
         }))
         .send()
         .await
@@ -373,6 +444,23 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .unwrap()
         .is_empty());
 
+    let read_res: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&admin_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 61,
+            "method": "tools/call",
+            "params": { "name": "read", "arguments": { "path": &raw_path } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(read_res["result"]["content"][0]["text"].as_str().unwrap().contains("1/s"));
+
     let peers = find_study_peers(&config.vault_dir, &db, Some("柱坐标"), 14).unwrap();
     assert!(!peers.is_empty());
 
@@ -383,7 +471,7 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
             "jsonrpc": "2.0",
             "id": 7,
             "method": "tools/call",
-            "params": { "name": "open_dashboard", "arguments": {} }
+            "params": { "name": "dashboard", "arguments": {} }
         }))
         .send()
         .await
@@ -396,6 +484,11 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .unwrap()
         .len()
         >= 2);
+    // Distinct member count for @lin (has both raw note and Q-001) should report 1, not 2
+    assert!(dash_res["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("今日 1 人在学"));
 
     let ui_res: Value = client
         .post(format!("{base}/mcp"))
@@ -455,8 +548,8 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
             "id": 9,
             "method": "tools/call",
             "params": {
-                "name": "ingest_chapter",
-                "arguments": { "book_slug": book_slug, "chapter_num": 1 }
+                "name": "submit",
+                "arguments": { "action": "ingest_chapter", "book_slug": book_slug, "chapter_num": 1 }
             }
         }))
         .send()
@@ -480,7 +573,7 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
                 "jsonrpc": "2.0",
                 "id": 10,
                 "method": "tools/call",
-                "params": { "name": "check_job", "arguments": { "job_id": ch_job } }
+                "params": { "name": "pulse", "arguments": { "job_id": ch_job } }
             }))
             .send()
             .await
@@ -499,7 +592,7 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
     }
     assert!(ch_done, "chapter ingestion should complete");
 
-    // 6. Admin revert_commit on commit1 (raw file must stay intact!)
+    // 6. Admin revert on commit1 (raw file must stay intact!)
     let rev_res: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&admin_tok)
@@ -507,7 +600,7 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
             "jsonrpc": "2.0",
             "id": 11,
             "method": "tools/call",
-            "params": { "name": "revert_commit", "arguments": { "target": commit1 } }
+            "params": { "name": "admin", "arguments": { "action": "revert", "target": commit1 } }
         }))
         .send()
         .await
@@ -518,7 +611,7 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
     assert!(rev_res["result"]["isError"].is_null());
     assert!(config.vault_dir.join(&raw_path).exists(), "raw submission must remain intact after revert");
 
-    // 7. Admin trigger_lint
+    // 7. Admin lint
     let lint_res: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&admin_tok)
@@ -526,7 +619,7 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
             "jsonrpc": "2.0",
             "id": 12,
             "method": "tools/call",
-            "params": { "name": "trigger_lint", "arguments": { "full_semantic": true } }
+            "params": { "name": "admin", "arguments": { "action": "lint", "full_semantic": true } }
         }))
         .send()
         .await
@@ -548,6 +641,16 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
     export_client_pack(&pack_dir, &base, "lin", &lin_tok).unwrap();
     assert!(pack_dir.join("antigravity-mcp_config.json").is_file());
     assert!(pack_dir.join("codex-config.toml").is_file());
-    assert!(pack_dir.join("skills").join("colib-librarian").join("SKILL.md").is_file());
+    assert!(pack_dir.join("credentials.json").is_file());
+    let skill_dir = pack_dir.join("skills").join("colib-librarian");
+    let skill_md_text = fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
+    assert!(!skill_md_text.contains(&lin_tok), "SKILL.md must never contain plaintext token");
+    assert!(skill_dir.join("references").join("init-workflow.md").is_file());
+    assert!(skill_dir.join("references").join("upload-transform.md").is_file());
+    assert!(skill_dir.join("references").join("query-and-cite.md").is_file());
+    assert!(skill_dir.join("scripts").join("upload.ps1").is_file());
+    assert!(skill_dir.join("scripts").join("upload.sh").is_file());
+    let codex_cfg = fs::read_to_string(pack_dir.join("codex-config.toml")).unwrap();
+    assert!(codex_cfg.contains("startup_timeout_sec = 5"));
     assert!(pack_dir.join("Drop to CoLib.cmd").is_file());
 }

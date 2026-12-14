@@ -26,7 +26,10 @@ pub fn inspect_pdf(path: &Path, fallback_title: &str) -> Result<PdfInspection> {
         id_to_page.insert(*oid, *pnum);
     }
 
-    let title = extract_pdf_title(&doc).unwrap_or_else(|| fallback_title.to_string());
+    let title = extract_pdf_title(&doc)
+        .map(|s| sanitize_catalog_text(&s))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| sanitize_catalog_text(fallback_title));
     let mut raw_chapters = extract_outline_chapters(&doc, &id_to_page, page_count);
     if raw_chapters.is_empty() {
         raw_chapters = build_fallback_chapters(page_count);
@@ -37,6 +40,14 @@ pub fn inspect_pdf(path: &Path, fallback_title: &str) -> Result<PdfInspection> {
         page_count,
         chapters: raw_chapters,
     })
+}
+
+fn sanitize_catalog_text(s: &str) -> String {
+    s.replace('|', "/")
+        .replace(['\r', '\n', '\t'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn slice_pdf_pages(path: &Path, start_page: u32, end_page: u32) -> Result<Vec<u8>> {
@@ -98,6 +109,8 @@ fn extract_outline_chapters(
             .get(b"Title")
             .ok()
             .and_then(decode_pdf_text)
+            .map(|s| sanitize_catalog_text(&s))
+            .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("Section {}", items.len() + 1));
         if let Some(pnum) = resolve_outline_page(doc, item_dict, id_to_page) {
             items.push((title, pnum));

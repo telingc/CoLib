@@ -178,6 +178,8 @@ pub fn render_mcp_panel_html() -> &'static str {
     (function () {
       var state = { theme: 'light', filterMemberId: null, selectedDate: null, data: null };
       var rpcSeq = 1;
+      var initReqId = null;
+      var hostInitialized = false;
 
       function esc(s) {
         return String(s == null ? '' : s)
@@ -185,9 +187,17 @@ pub fn render_mcp_panel_html() -> &'static str {
       }
 
       function sendHost(method, params) {
+        var id = rpcSeq++;
         try {
-          window.parent.postMessage({ jsonrpc: '2.0', id: rpcSeq++, method: method, params: params || {} }, '*');
+          window.parent.postMessage({ jsonrpc: '2.0', id: id, method: method, params: params || {} }, '*');
         } catch (e) {}
+        return id;
+      }
+
+      function distinctMembersCount(entries) {
+        var seen = {};
+        (entries || []).forEach(function (e) { if (e && e.member_id) seen[e.member_id] = true; });
+        return Object.keys(seen).length;
       }
 
       function sendNotify(method, params) {
@@ -223,7 +233,7 @@ pub fn render_mcp_panel_html() -> &'static str {
         var hm = (d.heatmap || []).slice(-98);
         if (!state.selectedDate && hm.length) state.selectedDate = d.today || hm[hm.length - 1].date;
         var todayDay = hm.length ? hm[hm.length - 1] : null;
-        var todayCount = todayDay ? todayDay.entries.length : 0;
+        var todayCount = todayDay ? distinctMembersCount(todayDay.entries) : 0;
         document.getElementById('pulse').textContent = '今日 ' + todayCount + ' 人 · ' + (d.streak || 0) + 'd';
 
         var dotsHtml = '<button type="button" class="pill' + (state.filterMemberId === null ? ' is-active' : '') + '" data-member="all">全部</button>';
@@ -293,8 +303,21 @@ pub fn render_mcp_panel_html() -> &'static str {
       window.addEventListener('message', function (ev) {
         var msg = ev.data;
         if (!msg || typeof msg !== 'object') return;
-        if (msg.result && msg.result.hostContext && msg.result.hostContext.theme) {
-          state.theme = msg.result.hostContext.theme === 'dark' ? 'dark' : 'light';
+        if (initReqId !== null && msg.id === initReqId && msg.result && !hostInitialized) {
+          hostInitialized = true;
+          if (msg.result.hostContext && msg.result.hostContext.theme) {
+            state.theme = msg.result.hostContext.theme === 'dark' ? 'dark' : 'light';
+          }
+          sendNotify('ui/notifications/initialized', {});
+          render();
+          setTimeout(function () {
+            if (!state.data) {
+              sendHost('tools/call', { name: 'dashboard', arguments: {} });
+            }
+          }, 250);
+        }
+        if (msg.result && msg.result.structuredContent) {
+          state.data = msg.result.structuredContent;
           render();
         }
         if (msg.method === 'ui/notifications/host-context-changed' && msg.params && msg.params.theme) {
@@ -335,12 +358,11 @@ pub fn render_mcp_panel_html() -> &'static str {
         }
       });
 
-      sendHost('ui/initialize', {
-        appInfo: { name: 'CoLib', version: '0.1.0' },
+      initReqId = sendHost('ui/initialize', {
+        appInfo: { name: 'CoLib', version: '0.2.0' },
         appCapabilities: {},
         protocolVersion: '2025-03-26'
       });
-      sendNotify('ui/notifications/initialized', {});
     })();
   </script>
 </body>
@@ -560,7 +582,9 @@ pub fn render_github_pages_html(dashboard_json: &str) -> String {
         var mMap = {{}}; (data.members || []).forEach(function (m) {{ mMap[m.id] = m; }});
         var hm = data.heatmap || [];
         var todayDay = hm.length ? hm[hm.length - 1] : null;
-        document.getElementById('headline').textContent = '今日 ' + (todayDay ? todayDay.entries.length : 0) + ' 人在学';
+        var seenToday = {{}};
+        (todayDay ? todayDay.entries : []).forEach(function (e) {{ if (e && e.member_id) seenToday[e.member_id] = true; }});
+        document.getElementById('headline').textContent = '今日 ' + Object.keys(seenToday).length + ' 人在学';
         document.getElementById('streak').textContent = '连学 ' + (data.streak || 0) + ' 天';
         var pHtml = '<button type="button" class="pill' + (state.filterMemberId === null ? ' is-active' : '') + '" data-member="all">全部 ' + (data.members || []).length + ' 人</button>';
         (data.members || []).forEach(function (m) {{

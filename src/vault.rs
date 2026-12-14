@@ -4,7 +4,7 @@ use chrono::{Duration, NaiveDate, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use walkdir::WalkDir;
@@ -1005,6 +1005,26 @@ impl From<&MemberRecord> for MemberRecordView {
             display_name: m.display_name.clone(),
         }
     }
+}
+
+pub fn count_distinct_members(entries: &[HeatmapEntry]) -> usize {
+    let mut ids: HashSet<&str> = HashSet::new();
+    for e in entries {
+        ids.insert(e.member_id.as_str());
+    }
+    ids.len()
+}
+
+pub fn load_or_build_dashboard(vault_dir: &Path, db: &Db) -> Result<DashboardData> {
+    let path = vault_dir.join("dashboard-data.json");
+    if path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(parsed) = serde_json::from_str::<DashboardData>(&raw) {
+                return Ok(parsed);
+            }
+        }
+    }
+    rebuild_derived_files(vault_dir, db)
 }
 
 pub fn load_graph(vault_dir: &Path) -> Result<GraphData> {
