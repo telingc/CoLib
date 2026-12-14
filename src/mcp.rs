@@ -7,9 +7,9 @@ use crate::librarian::{
 use crate::ui::render_mcp_panel_html;
 use crate::search::{find_study_peers, search_library};
 use crate::vault::{
-    count_distinct_members, extract_wikilinks, load_graph, load_or_build_dashboard,
-    normalize_rel_path, parse_book_catalog, parse_frontmatter, parse_open_questions,
-    safe_vault_path, slugify, DocFrontmatter,
+    count_distinct_members, extract_wikilinks, inspect_note_pair, load_graph,
+    load_or_build_dashboard, normalize_rel_path, parse_book_catalog, parse_frontmatter,
+    parse_open_questions, safe_vault_path, slugify, DocFrontmatter,
 };
 use anyhow::{anyhow, Result};
 use chrono::Utc;
@@ -24,7 +24,7 @@ const PANEL_URI: &str = "ui://colib/panel.html";
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 const SUPPORTED_PROTOCOLS: [&str; 3] = ["2025-03-26", "2025-06-18", "2025-11-25"];
 
-const SERVER_INSTRUCTIONS: &str = "CoLib 远端共学库：查库用 browse/search/read，同伴与任务用 pulse，投稿与章节精读用 submit，看板用 dashboard。回答必须区分 [馆藏权威出处] 与 [小组共学理解]。";
+const SERVER_INSTRUCTIONS: &str = "CoLib 远端共学库：查库用 browse/search/read，同伴与任务用 pulse，投稿与章节精读用 submit，看板用 dashboard，边栏对照原始与润色笔记用 inspect。回答必须区分 [馆藏权威出处] 与 [小组共学理解]。";
 
 #[derive(Debug, Deserialize)]
 pub struct JsonRpcRequest {
@@ -242,7 +242,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
         json!({
             "name": "dashboard",
-            "description": "Open the cached 380px shadcn/ui CoLib companion panel (heatmap, open bounties, bookshelf, latest receipt).",
+            "description": "Open the cached 380px shadcn/ui CoLib companion panel (knowledge graph, heatmap, open bounties, bookshelf, latest receipt).",
             "inputSchema": { "type": "object", "properties": {} },
             "_meta": {
                 "ui": { "resourceUri": PANEL_URI },
@@ -251,6 +251,20 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                         { "type": "aux_pane", "title": "CoLib" }
                     ]
                 }
+            }
+        }),
+        json!({
+            "name": "inspect",
+            "description": "Open the shadcn/ui sidebar comparison view showing a polished Wiki page alongside its original raw member submission(s) so members can inspect how knowledge was processed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Vault path (wiki/concepts/... or raw/...)" },
+                    "query": { "type": "string", "description": "Optional search keyword when exact path is unknown" }
+                }
+            },
+            "_meta": {
+                "ui": { "resourceUri": PANEL_URI }
             }
         }),
     ];
@@ -671,6 +685,50 @@ async fn call_tool(
             Ok(json!({
                 "content": [{ "type": "text", "text": summary }],
                 "structuredContent": dash
+            }))
+        }
+        "inspect" => {
+            let path_opt = args["path"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let target_path = if let Some(p) = path_opt {
+                p
+            } else if let Some(q) = args["query"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                let mut hits = search_library(vault_dir, &db, ai.as_ref(), q, "hybrid", "wiki", 3).await?;
+                if hits.is_empty() {
+                    hits = search_library(vault_dir, &db, ai.as_ref(), q, "hybrid", "all", 3).await?;
+                }
+                hits.into_iter()
+                    .next()
+                    .map(|h| h.path)
+                    .ok_or_else(|| anyhow!("no matching page found for query '{q}'"))?
+            } else {
+                return Err(anyhow!("either 'path' or 'query' is required"));
+            };
+
+            let payload = inspect_note_pair(vault_dir, &db, &target_path)?;
+            let polished_line = payload
+                .polished
+                .as_ref()
+                .map(|p| format!("润色后 Wiki：`{}`（{}）", p.path, p.title))
+                .unwrap_or_else(|| "润色后 Wiki：暂无对应概念页".to_string());
+            let raw_desc = if payload.raw_notes.is_empty() {
+                "原始投稿：暂无关联原稿".to_string()
+            } else {
+                let list = payload
+                    .raw_notes
+                    .iter()
+                    .map(|r| format!("@{} (`{}`)", r.member_id, r.path))
+                    .collect::<Vec<_>>()
+                    .join("、");
+                format!("原始投稿（{} 份）：{}", payload.raw_notes.len(), list)
+            };
+            let text = format!("{polished_line}\n{raw_desc}");
+            Ok(json!({
+                "content": [{ "type": "text", "text": text }],
+                "structuredContent": payload
             }))
         }
         "admin" => {

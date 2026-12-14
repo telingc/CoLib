@@ -277,9 +277,10 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(lin_tool_names.len(), 6);
+    assert_eq!(lin_tool_names.len(), 7);
     assert!(!lin_tool_names.contains(&"init"));
     assert!(lin_tool_names.contains(&"browse"));
+    assert!(lin_tool_names.contains(&"inspect"));
     assert!(lin_tool_names.contains(&"submit"));
     assert!(!lin_tool_names.contains(&"admin"));
 
@@ -320,8 +321,9 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(admin_tool_names.len(), 7);
+    assert_eq!(admin_tool_names.len(), 8);
     assert!(admin_tool_names.contains(&"admin"));
+    assert!(admin_tool_names.contains(&"inspect"));
 
     // 3. Submit Markdown as @lin (question -> opens bounty)
     let submit_res: Value = client
@@ -491,6 +493,38 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .as_str()
         .unwrap()
         .contains("今日 1 人在学"));
+    assert!(!dash_res["result"]["structuredContent"]["graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // Verify inspect tool returns polished Wiki + linked original raw submission
+    let inspect_res: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&admin_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 71,
+            "method": "tools/call",
+            "params": { "name": "inspect", "arguments": { "path": &raw_path } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(inspect_res["result"]["structuredContent"]["mode"], "inspect");
+    assert!(inspect_res["result"]["structuredContent"]["polished"]["path"]
+        .as_str()
+        .unwrap()
+        .starts_with("wiki/concepts/"));
+    assert_eq!(
+        inspect_res["result"]["structuredContent"]["raw_notes"][0]["path"]
+            .as_str()
+            .unwrap(),
+        raw_path
+    );
 
     let ui_res: Value = client
         .post(format!("{base}/mcp"))

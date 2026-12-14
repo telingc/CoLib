@@ -104,6 +104,36 @@ pub struct LatestReceipt {
     pub reverted: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DashboardGraphNode {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub contributors: Vec<String>,
+    #[serde(default)]
+    pub citation: Option<String>,
+    #[serde(default)]
+    pub meta: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DashboardGraphEdge {
+    pub source: String,
+    pub target: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DashboardGraph {
+    #[serde(default)]
+    pub nodes: Vec<DashboardGraphNode>,
+    #[serde(default)]
+    pub edges: Vec<DashboardGraphEdge>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardData {
     pub today: String,
@@ -113,6 +143,38 @@ pub struct DashboardData {
     pub bounties: Vec<BountyEntry>,
     pub books: Vec<BookSummary>,
     pub latest_receipt: Option<LatestReceipt>,
+    #[serde(default)]
+    pub graph: DashboardGraph,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolishedNoteView {
+    pub path: String,
+    pub title: String,
+    pub summary: String,
+    pub contributors: Vec<String>,
+    pub tags: Vec<String>,
+    pub updated: String,
+    pub citation: Option<String>,
+    pub markdown: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawNoteView {
+    pub path: String,
+    pub member_id: String,
+    pub title: String,
+    pub updated: String,
+    pub markdown: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InspectPayload {
+    pub mode: String,
+    pub polished: Option<PolishedNoteView>,
+    pub raw_notes: Vec<RawNoteView>,
+    pub related: Vec<DashboardGraphNode>,
+    pub members: Vec<DashboardMember>,
 }
 
 #[derive(Debug, Clone)]
@@ -974,6 +1036,8 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
             }
         });
 
+    let dash_graph = build_dashboard_graph(&wiki_items, &graph.nodes, &books, &bounties);
+
     let dashboard = DashboardData {
         today: today_date.format("%Y-%m-%d").to_string(),
         streak,
@@ -982,6 +1046,7 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
         bounties,
         books,
         latest_receipt,
+        graph: dash_graph,
     };
 
     fs::write(
@@ -1020,11 +1085,470 @@ pub fn load_or_build_dashboard(vault_dir: &Path, db: &Db) -> Result<DashboardDat
     if path.is_file() {
         if let Ok(raw) = fs::read_to_string(&path) {
             if let Ok(parsed) = serde_json::from_str::<DashboardData>(&raw) {
-                return Ok(parsed);
+                if !parsed.graph.nodes.is_empty() || !vault_dir.join("graph.json").is_file() {
+                    return Ok(parsed);
+                }
             }
         }
     }
     rebuild_derived_files(vault_dir, db)
+}
+
+fn extract_citation_from_body(body: &str) -> Option<String> {
+    let cite_re = Regex::new(r"(?m)^-\s*\[([^\]]+)\]").unwrap();
+    for cap in cite_re.captures_iter(body) {
+        let cand = cap[1].trim();
+        if !cand.is_empty() && !cand.starts_with('@') && !cand.starts_with('_') {
+            return Some(cand.to_string());
+        }
+    }
+    None
+}
+
+fn extract_section_key(text: &str) -> Option<String> {
+    let sec_re = Regex::new(r"§\s*(\d+(?:\.\d+)?)").unwrap();
+    sec_re.captures(text).map(|c| format!("§{}", &c[1]))
+}
+
+fn text_matches_book(text_lower: &str, book: &BookSummary) -> bool {
+    if text_lower.contains(&book.id.to_lowercase()) || text_lower.contains(&book.title.to_lowercase()) {
+        return true;
+    }
+    for tok in book
+        .id
+        .split('-')
+        .chain(book.title.split(|c: char| !c.is_alphanumeric()))
+    {
+        let t = tok.trim().to_lowercase();
+        if t.len() >= 4
+            && !matches!(
+                t.as_str(),
+                "introduction" | "electrodynamics" | "electromagnetism" | "quantum" | "physics" | "david" | "edition" | "press"
+            )
+            && text_lower.contains(&t)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn build_dashboard_graph(
+    wiki_items: &[(String, DocFrontmatter, String, Vec<String>)],
+    graph_nodes: &[GraphNode],
+    books: &[BookSummary],
+    bounties: &[BountyEntry],
+) -> DashboardGraph {
+    let mut nodes: Vec<DashboardGraphNode> = Vec::new();
+    let mut edges: Vec<DashboardGraphEdge> = Vec::new();
+    let mut seen_edges: HashSet<(String, String, String)> = HashSet::new();
+
+    let mut add_edge = |src: String, dst: String, kind: &str| {
+        if src == dst {
+            return;
+        }
+        let k = kind.to_string();
+        let key = if k == "section" || k == "wikilink" {
+            if src < dst {
+                (src.clone(), dst.clone(), k.clone())
+            } else {
+                (dst.clone(), src.clone(), k.clone())
+            }
+        } else {
+            (src.clone(), dst.clone(), k.clone())
+        };
+        if seen_edges.insert(key) {
+            edges.push(DashboardGraphEdge {
+                source: src,
+                target: dst,
+                kind: k,
+            });
+        }
+    };
+
+    for bk in books {
+        nodes.push(DashboardGraphNode {
+            id: format!("book:{}", bk.id),
+            kind: "book".to_string(),
+            label: bk.title.clone(),
+            path: Some(format!("library/books/{}/CATALOG.md", bk.id)),
+            contributors: bk.readers.clone(),
+            citation: None,
+            meta: Some(format!("{}/{}", bk.done_chapters, bk.total_chapters)),
+        });
+    }
+
+    let mut concept_paths: HashSet<String> = HashSet::new();
+    let mut slug_to_concept: HashMap<String, String> = HashMap::new();
+    let mut title_to_concept: HashMap<String, String> = HashMap::new();
+    let mut section_buckets: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut concept_texts: HashMap<String, String> = HashMap::new();
+
+    for (rel, fm, body, _) in wiki_items {
+        if !rel.starts_with("wiki/concepts/") && !rel.starts_with("wiki/topics/") {
+            continue;
+        }
+        let cid = format!("concept:{rel}");
+        let citation = extract_citation_from_body(body);
+        concept_paths.insert(rel.clone());
+
+        let slug = Path::new(rel)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        slug_to_concept.insert(slug.to_lowercase(), cid.clone());
+        title_to_concept.insert(fm.title.to_lowercase(), cid.clone());
+        let search_blob = format!(
+            "{} {} {}",
+            fm.title,
+            citation.as_deref().unwrap_or(""),
+            body
+        )
+        .to_lowercase();
+        concept_texts.insert(cid.clone(), search_blob.clone());
+
+        if let Some(ref cstr) = citation {
+            if let Some(sec) = extract_section_key(cstr) {
+                section_buckets.entry(sec).or_default().push(cid.clone());
+            }
+            let clower = cstr.to_lowercase();
+            for bk in books {
+                if text_matches_book(&clower, bk) {
+                    add_edge(cid.clone(), format!("book:{}", bk.id), "cites");
+                }
+            }
+        }
+
+        nodes.push(DashboardGraphNode {
+            id: cid,
+            kind: "concept".to_string(),
+            label: fm.title.clone(),
+            path: Some(rel.clone()),
+            contributors: fm.contributors.clone(),
+            citation,
+            meta: Some(fm.updated.clone()),
+        });
+    }
+
+    // Wikilink edges between concept/topic nodes
+    for gn in graph_nodes {
+        if !concept_paths.contains(&gn.path) {
+            continue;
+        }
+        let src = format!("concept:{}", gn.path);
+        for l in &gn.links {
+            let key = l.to_lowercase();
+            let tail = key.rsplit('/').next().unwrap_or(&key);
+            if let Some(dst) = slug_to_concept
+                .get(&key)
+                .or_else(|| title_to_concept.get(&key))
+                .or_else(|| slug_to_concept.get(tail))
+            {
+                add_edge(src.clone(), dst.clone(), "wikilink");
+            }
+        }
+    }
+
+    // Chain concepts sharing the same textbook section prefix so clusters appear cleanly
+    for (_sec, mut group) in section_buckets {
+        group.sort();
+        for pair in group.windows(2) {
+            add_edge(pair[0].clone(), pair[1].clone(), "section");
+        }
+    }
+
+    // Open bounties & links to books / concepts
+    for b in bounties {
+        if b.status == "solved" {
+            continue;
+        }
+        let bid = format!("bounty:{}", b.id);
+        let b_cite_lower = b.citation.to_lowercase();
+        for bk in books {
+            if text_matches_book(&b_cite_lower, bk) {
+                add_edge(bid.clone(), format!("book:{}", bk.id), "cites");
+            }
+        }
+        let b_sec = extract_section_key(&b.citation);
+        let b_id_lower = b.id.to_lowercase();
+        for (cid, blob) in &concept_texts {
+            let matches_id = blob.contains(&b_id_lower);
+            let matches_sec = b_sec
+                .as_ref()
+                .map(|s| blob.contains(&s.to_lowercase()))
+                .unwrap_or(false);
+            if matches_id || matches_sec {
+                add_edge(bid.clone(), cid.clone(), "bounty");
+            }
+        }
+        nodes.push(DashboardGraphNode {
+            id: bid,
+            kind: "bounty".to_string(),
+            label: format!("{} {}", b.id, b.title),
+            path: Some("wiki/OPEN_QUESTIONS.md".to_string()),
+            contributors: vec![b.author_id.clone()],
+            citation: Some(b.citation.clone()),
+            meta: Some(b.status.clone()),
+        });
+    }
+
+    DashboardGraph { nodes, edges }
+}
+
+fn extract_raw_paths_from_source(source_md: &str) -> Vec<String> {
+    let re = Regex::new(r"`((?:raw|library)/[^`\r\n]+\.md)`").unwrap();
+    let mut out = Vec::new();
+    for cap in re.captures_iter(source_md) {
+        let p = cap[1].trim().to_string();
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn member_from_raw_path(rel_path: &str, fallback_contributors: &[String]) -> String {
+    if rel_path.starts_with("raw/") {
+        if let Some(m) = rel_path.split('/').nth(1) {
+            if !m.is_empty() {
+                return m.to_string();
+            }
+        }
+    }
+    fallback_contributors
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn find_source_files_referencing_raw(vault_dir: &Path, raw_rel: &str) -> Vec<String> {
+    let sources_dir = vault_dir.join("wiki").join("sources");
+    let mut found = Vec::new();
+    if !sources_dir.exists() {
+        return found;
+    }
+    for entry in WalkDir::new(&sources_dir).into_iter().filter_map(|e| e.ok()) {
+        let p = entry.path();
+        if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("md") {
+            let rel = normalize_rel_path(p.strip_prefix(vault_dir).unwrap_or(p));
+            if let Ok(txt) = fs::read_to_string(p) {
+                if txt.contains(raw_rel) {
+                    found.push(rel);
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn find_polished_concept_for_source(vault_dir: &Path, source_rel: &str) -> Option<String> {
+    let stem = Path::new(source_rel)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let trimmed_slug = stem
+        .get(11..)
+        .filter(|_| stem.len() > 11 && stem.as_bytes().get(10) == Some(&b'-'))
+        .unwrap_or(&stem)
+        .to_lowercase();
+
+    let mut fallback_slug_match = None;
+    for dir in ["concepts", "topics"] {
+        let base = vault_dir.join("wiki").join(dir);
+        if !base.exists() {
+            continue;
+        }
+        for entry in WalkDir::new(&base).into_iter().filter_map(|e| e.ok()) {
+            let p = entry.path();
+            if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("md") {
+                let rel = normalize_rel_path(p.strip_prefix(vault_dir).unwrap_or(p));
+                if let Ok(txt) = fs::read_to_string(p) {
+                    if txt.contains(source_rel) || (!stem.is_empty() && txt.contains(&stem)) {
+                        return Some(rel);
+                    }
+                }
+                let c_stem = p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                if !trimmed_slug.is_empty() && c_stem == trimmed_slug {
+                    fallback_slug_match = Some(rel);
+                }
+            }
+        }
+    }
+    fallback_slug_match
+}
+
+pub fn inspect_note_pair(vault_dir: &Path, db: &Db, target_path: &str) -> Result<InspectPayload> {
+    let norm = normalize_rel_path(Path::new(target_path.trim().trim_start_matches('/')));
+    let full = safe_vault_path(vault_dir, &norm)?;
+    if !full.is_file() {
+        bail!("page '{norm}' not found");
+    }
+
+    let mut concept_rel: Option<String> = None;
+    let mut source_rels: Vec<String> = Vec::new();
+    let mut raw_rels: Vec<String> = Vec::new();
+
+    if norm.starts_with("wiki/concepts/") || norm.starts_with("wiki/topics/") {
+        concept_rel = Some(norm.clone());
+        let txt = fs::read_to_string(&full)?;
+        for link in extract_wikilinks(&txt) {
+            let clean = link.trim_start_matches('/');
+            if clean.starts_with("wiki/sources/") {
+                let with_ext = if clean.ends_with(".md") {
+                    clean.to_string()
+                } else {
+                    format!("{clean}.md")
+                };
+                if !source_rels.contains(&with_ext) {
+                    source_rels.push(with_ext);
+                }
+            }
+        }
+        // Fallback match by concept slug if concept body didn't link directly
+        if source_rels.is_empty() {
+            let c_slug = Path::new(&norm)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let sources_dir = vault_dir.join("wiki").join("sources");
+            if sources_dir.exists() && !c_slug.is_empty() {
+                for entry in WalkDir::new(&sources_dir).into_iter().filter_map(|e| e.ok()) {
+                    let p = entry.path();
+                    if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("md") {
+                        let s_stem = p
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().to_lowercase())
+                            .unwrap_or_default();
+                        if s_stem == c_slug || s_stem.ends_with(&format!("-{c_slug}")) {
+                            let srel = normalize_rel_path(p.strip_prefix(vault_dir).unwrap_or(p));
+                            if !source_rels.contains(&srel) {
+                                source_rels.push(srel);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else if norm.starts_with("wiki/sources/") {
+        source_rels.push(norm.clone());
+        concept_rel = find_polished_concept_for_source(vault_dir, &norm);
+    } else if norm.starts_with("raw/") || norm.starts_with("library/") {
+        raw_rels.push(norm.clone());
+        for srel in find_source_files_referencing_raw(vault_dir, &norm) {
+            if !source_rels.contains(&srel) {
+                source_rels.push(srel.clone());
+            }
+            if concept_rel.is_none() {
+                concept_rel = find_polished_concept_for_source(vault_dir, &srel);
+            }
+        }
+    }
+
+    let polished = if let Some(ref crel) = concept_rel {
+        if let Ok(cfull) = safe_vault_path(vault_dir, crel) {
+            if cfull.is_file() {
+                let raw_txt = fs::read_to_string(&cfull)?;
+                let (fm, body) = parse_frontmatter(&raw_txt);
+                // Pick up any additional source links from the resolved concept page
+                for link in extract_wikilinks(body) {
+                    let clean = link.trim_start_matches('/');
+                    if clean.starts_with("wiki/sources/") {
+                        let with_ext = if clean.ends_with(".md") {
+                            clean.to_string()
+                        } else {
+                            format!("{clean}.md")
+                        };
+                        if !source_rels.contains(&with_ext) {
+                            source_rels.push(with_ext);
+                        }
+                    }
+                }
+                let title = extract_title(&fm, body, crel);
+                Some(PolishedNoteView {
+                    path: crel.clone(),
+                    title,
+                    summary: fm.summary,
+                    contributors: fm.contributors,
+                    tags: fm.tags,
+                    updated: fm.updated,
+                    citation: extract_citation_from_body(body),
+                    markdown: body.trim().to_string(),
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    for srel in &source_rels {
+        if let Ok(sfull) = safe_vault_path(vault_dir, srel) {
+            if sfull.is_file() {
+                if let Ok(stxt) = fs::read_to_string(&sfull) {
+                    for r in extract_raw_paths_from_source(&stxt) {
+                        if !raw_rels.contains(&r) {
+                            raw_rels.push(r);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut raw_notes = Vec::new();
+    for rrel in &raw_rels {
+        if let Ok(rfull) = safe_vault_path(vault_dir, rrel) {
+            if rfull.is_file() {
+                if let Ok(rtxt) = fs::read_to_string(&rfull) {
+                    let (fm, body) = parse_frontmatter(&rtxt);
+                    let title = extract_title(&fm, body, rrel);
+                    let member_id = member_from_raw_path(rrel, &fm.contributors);
+                    raw_notes.push(RawNoteView {
+                        path: rrel.clone(),
+                        member_id,
+                        title,
+                        updated: fm.updated,
+                        markdown: body.trim().to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    let dash = load_or_build_dashboard(vault_dir, db)?;
+    let focus_id = concept_rel
+        .as_ref()
+        .map(|p| format!("concept:{p}"))
+        .unwrap_or_default();
+    let mut neighbor_ids: HashSet<String> = HashSet::new();
+    for edge in &dash.graph.edges {
+        if edge.source == focus_id {
+            neighbor_ids.insert(edge.target.clone());
+        } else if edge.target == focus_id {
+            neighbor_ids.insert(edge.source.clone());
+        }
+    }
+    let related = dash
+        .graph
+        .nodes
+        .into_iter()
+        .filter(|n| neighbor_ids.contains(&n.id))
+        .collect();
+
+    Ok(InspectPayload {
+        mode: "inspect".to_string(),
+        polished,
+        raw_notes,
+        related,
+        members: dash.members,
+    })
 }
 
 pub fn load_graph(vault_dir: &Path) -> Result<GraphData> {

@@ -1,22 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, Flame, Moon, RotateCcw, Sun, Users } from "lucide-react";
-import { HeatmapGrid } from "@/components/HeatmapGrid";
+import { Flame, Moon, RotateCcw, Sun, Users } from "lucide-react";
+import { BountiesCard } from "@/components/BountiesCard";
+import { HeatmapCard } from "@/components/HeatmapCard";
+import { KnowledgeGraphCard } from "@/components/KnowledgeGraphCard";
+import { LibraryCard } from "@/components/LibraryCard";
+import { NoteCompareView } from "@/components/NoteCompareView";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Progress } from "@/components/ui/progress";
-import { Separator } from "@/components/ui/separator";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { FALLBACK_DASHBOARD } from "@/lib/sampleData";
 import {
   countDistinctMembers,
   type DashboardData,
   type DashboardMember,
+  type InspectPayload,
 } from "@/lib/types";
-import { cn } from "@/lib/utils";
+
+function isInspectPayload(sc: unknown): sc is InspectPayload {
+  return (
+    Boolean(sc) &&
+    typeof sc === "object" &&
+    (sc as { mode?: unknown }).mode === "inspect"
+  );
+}
 
 export function PanelApp() {
-  const [data, setData] = useState<DashboardData | null>(null);
+  const [dashData, setDashData] = useState<DashboardData | null>(null);
+  const [inspectData, setInspectData] = useState<InspectPayload | null>(null);
   const [isDark, setIsDark] = useState(false);
   const [filterMemberId, setFilterMemberId] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string>("");
@@ -57,6 +67,17 @@ export function PanelApp() {
     document.documentElement.classList.toggle("dark", isDark);
   }, [isDark]);
 
+  const applyStructuredContent = useCallback((sc: unknown) => {
+    if (!sc || typeof sc !== "object") return;
+    hasLiveDataRef.current = true;
+    if (isInspectPayload(sc)) {
+      setInspectData(sc);
+    } else {
+      setInspectData(null);
+      setDashData(sc as DashboardData);
+    }
+  }, []);
+
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
       const msg = ev.data;
@@ -82,8 +103,7 @@ export function PanelApp() {
       }
 
       if (msg.result?.structuredContent) {
-        hasLiveDataRef.current = true;
-        setData(msg.result.structuredContent as DashboardData);
+        applyStructuredContent(msg.result.structuredContent);
       }
       if (
         msg.method === "ui/notifications/host-context-changed" &&
@@ -95,21 +115,20 @@ export function PanelApp() {
         msg.method === "ui/notifications/tool-result" &&
         msg.params?.structuredContent
       ) {
-        hasLiveDataRef.current = true;
-        setData(msg.params.structuredContent as DashboardData);
+        applyStructuredContent(msg.params.structuredContent);
       }
     };
 
     window.addEventListener("message", onMessage);
     initReqIdRef.current = sendHost("ui/initialize", {
-      appInfo: { name: "CoLib", version: "0.3.0" },
+      appInfo: { name: "CoLib", version: "0.4.0" },
       appCapabilities: {},
       protocolVersion: "2025-03-26",
     });
 
     const fallbackTimer = setTimeout(() => {
       if (!hasLiveDataRef.current && window.parent === window) {
-        setData(FALLBACK_DASHBOARD);
+        setDashData(FALLBACK_DASHBOARD);
       }
     }, 300);
 
@@ -117,9 +136,9 @@ export function PanelApp() {
       window.removeEventListener("message", onMessage);
       clearTimeout(fallbackTimer);
     };
-  }, [sendHost, sendNotify]);
+  }, [applyStructuredContent, sendHost, sendNotify]);
 
-  const activeData = data ?? FALLBACK_DASHBOARD;
+  const activeData = dashData ?? FALLBACK_DASHBOARD;
 
   const memberMap = useMemo(() => {
     const map: Record<string, DashboardMember> = {};
@@ -143,21 +162,6 @@ export function PanelApp() {
     return last ? countDistinctMembers(last.entries) : 0;
   }, [heatmap]);
 
-  const selectedDay = useMemo(
-    () => heatmap.find((d) => d.date === effectiveDate),
-    [heatmap, effectiveDate],
-  );
-
-  const openBounties = useMemo(
-    () =>
-      (activeData.bounties || [])
-        .filter((b) => b.status === "open")
-        .slice(0, 4),
-    [activeData.bounties],
-  );
-
-  const books = useMemo(() => activeData.books || [], [activeData.books]);
-
   const sendUserAction = (text: string) => {
     sendHost("ui/message", {
       role: "user",
@@ -165,272 +169,172 @@ export function PanelApp() {
     });
   };
 
+  const handleInspectPath = (path: string) => {
+    sendHost("tools/call", {
+      name: "inspect",
+      arguments: { path },
+    });
+  };
+
+  const handleBackToDashboard = () => {
+    setInspectData(null);
+    if (!dashData) {
+      sendHost("tools/call", { name: "dashboard", arguments: {} });
+    }
+  };
+
+  if (inspectData) {
+    return (
+      <div className="min-h-screen bg-muted/40 p-2">
+        <div className="mx-auto w-full max-w-4xl space-y-2.5">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-xs font-semibold tracking-tight text-muted-foreground">
+              CoLib · 原稿 / 润色对照
+            </span>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Toggle theme"
+              onClick={() => setIsDark((v) => !v)}
+            >
+              {isDark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
+            </Button>
+          </div>
+          <NoteCompareView
+            payload={inspectData}
+            isDark={isDark}
+            canGoBack
+            onBack={handleBackToDashboard}
+            onSelectRelated={handleInspectPath}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-muted/40 p-2">
-      <Card className="mx-auto w-full max-w-[380px] gap-0 overflow-hidden py-0 shadow-xs">
-        {/* Header */}
-        <div className="flex items-center justify-between px-3.5 py-2.5">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-semibold tracking-tight">CoLib</span>
-            <Badge
-              variant="secondary"
-              className="gap-1 px-2 py-0.5 font-mono text-[11px] tabular-nums"
+      <div className="mx-auto w-full max-w-[380px] space-y-2.5">
+        {/* Compact Header */}
+        <Card className="gap-0 overflow-hidden py-0 shadow-none">
+          <div className="flex items-center justify-between px-3.5 py-2.5">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-semibold tracking-tight">CoLib</span>
+              <Badge
+                variant="secondary"
+                className="gap-1 px-2 py-0.5 font-mono text-[11px] tabular-nums"
+              >
+                <Users className="size-3" />
+                {todayCount}
+              </Badge>
+              <Badge
+                variant="outline"
+                className="gap-1 px-2 py-0.5 font-mono text-[11px] tabular-nums"
+              >
+                <Flame className="size-3" />
+                {activeData.streak || 0}d
+              </Badge>
+            </div>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Toggle theme"
+              onClick={() => setIsDark((v) => !v)}
             >
-              <Users className="size-3" />
-              {todayCount}
-            </Badge>
-            <Badge
-              variant="outline"
-              className="gap-1 px-2 py-0.5 font-mono text-[11px] tabular-nums"
-            >
-              <Flame className="size-3" />
-              {activeData.streak || 0}d
-            </Badge>
+              {isDark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
+            </Button>
           </div>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Toggle theme"
-            onClick={() => setIsDark((v) => !v)}
-          >
-            {isDark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
-          </Button>
-        </div>
+        </Card>
 
-        <Separator />
+        {/* 1. Knowledge Graph Card (Top) */}
+        <KnowledgeGraphCard
+          graph={activeData.graph}
+          memberMap={memberMap}
+          filterMemberId={filterMemberId}
+          isDark={isDark}
+          compact
+          onInspect={handleInspectPath}
+          onAction={sendUserAction}
+        />
 
-        {/* Member filter pills + 14-week Heatmap */}
-        <div className="space-y-2.5 px-3.5 py-3">
-          <div className="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => setFilterMemberId(null)}
-              className={cn(
-                "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors",
-                filterMemberId === null
-                  ? "border-primary bg-primary text-primary-foreground"
-                  : "border-border bg-secondary/70 text-secondary-foreground hover:bg-secondary",
-              )}
-            >
-              全部
-            </button>
-            {(activeData.members || []).map((m) => {
-              const active = filterMemberId === m.id;
-              const col = isDark ? m.dark_color : m.light_color;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() =>
-                    setFilterMemberId((cur) => (cur === m.id ? null : m.id))
-                  }
-                  className={cn(
-                    "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors",
-                    active
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : "border-border bg-secondary/70 text-secondary-foreground hover:bg-secondary",
-                  )}
-                >
-                  <span
-                    className="size-2 shrink-0 rounded-full"
-                    style={{ background: col }}
-                  />
-                  <span>{m.display_name}</span>
-                </button>
-              );
-            })}
-          </div>
+        {/* 2. Standalone Heatmap Card */}
+        <HeatmapCard
+          members={activeData.members || []}
+          memberMap={memberMap}
+          heatmap={heatmap}
+          filterMemberId={filterMemberId}
+          selectedDate={effectiveDate}
+          isDark={isDark}
+          compact
+          onFilterMember={setFilterMemberId}
+          onSelectDate={setSelectedDate}
+        />
 
-          <HeatmapGrid
-            heatmap={heatmap}
-            memberMap={memberMap}
-            filterMemberId={filterMemberId}
-            selectedDate={effectiveDate}
-            isDark={isDark}
-            compact
-            onSelectDate={setSelectedDate}
-          />
+        {/* 3. Standalone Bounties Card */}
+        <BountiesCard
+          bounties={activeData.bounties || []}
+          memberMap={memberMap}
+          isDark={isDark}
+          compact
+          onClaim={(bid) =>
+            sendUserAction(
+              `请帮我调取悬赏 ${bid} 的关联资料，我想接榜解答。`,
+            )
+          }
+        />
 
-          <div className="flex items-center gap-2 truncate rounded-md bg-muted px-2.5 py-1.5 text-[11px]">
-            <span className="shrink-0 font-mono font-semibold">
-              {effectiveDate.slice(5) || "—"}
-            </span>
-            <span className="truncate text-muted-foreground">
-              {selectedDay && selectedDay.entries.length > 0
-                ? selectedDay.entries
-                    .map((e) => {
-                      const m = memberMap[e.member_id];
-                      return `${m ? m.display_name : e.member_id}·${e.summary}`;
-                    })
-                    .join(" / ")
-                : "—"}
-            </span>
-          </div>
-        </div>
+        {/* 4. Standalone Library Card */}
+        <LibraryCard
+          books={activeData.books || []}
+          memberMap={memberMap}
+          isDark={isDark}
+          compact
+          onIngestChapter={(bookId, chNum) =>
+            sendUserAction(
+              `请精读入库图书馆书籍 \`${bookId}\` 的第 ${chNum} 章。`,
+            )
+          }
+        />
 
-        <Separator />
-
-        {/* Bounties / Books Tabs */}
-        <div className="px-3.5 py-2.5">
-          <Tabs defaultValue="bounties" className="gap-2">
-            <TabsList className="grid h-8 w-full grid-cols-2">
-              <TabsTrigger value="bounties" className="text-xs">
-                悬赏
-                <Badge
-                  variant="secondary"
-                  className="ml-1 h-4 px-1.5 font-mono text-[10px]"
-                >
-                  {openBounties.length}
-                </Badge>
-              </TabsTrigger>
-              <TabsTrigger value="books" className="text-xs">
-                图书馆
-                <Badge
-                  variant="secondary"
-                  className="ml-1 h-4 px-1.5 font-mono text-[10px]"
-                >
-                  {books.length}
-                </Badge>
-              </TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="bounties" className="space-y-1.5">
-              {openBounties.length === 0 ? (
-                <div className="py-2 text-center text-xs text-muted-foreground">
-                  暂无待解悬赏
+        {/* 5. Receipt Footer */}
+        <Card className="gap-0 overflow-hidden py-0 shadow-none">
+          <div className="flex items-center justify-between gap-2 bg-muted/40 px-3.5 py-2 text-[11px]">
+            {activeData.latest_receipt ? (
+              <>
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Badge
+                    variant="outline"
+                    className="px-1.5 py-0 font-mono text-[10px]"
+                  >
+                    {activeData.latest_receipt.commit_hash}
+                  </Badge>
+                  <span className="truncate text-muted-foreground">
+                    {activeData.latest_receipt.reverted ? "已回滚 · " : ""}
+                    {activeData.latest_receipt.text}
+                  </span>
                 </div>
-              ) : (
-                openBounties.map((b) => {
-                  const am = memberMap[b.author_id];
-                  const col = am
-                    ? isDark
-                      ? am.dark_color
-                      : am.light_color
-                    : "#888";
-                  return (
-                    <div
-                      key={b.id}
-                      className="flex items-center gap-2 rounded-lg border bg-card px-2.5 py-1.5"
-                    >
-                      <Badge
-                        variant="secondary"
-                        className="px-1.5 py-0 font-mono text-[10px]"
-                      >
-                        {b.id}
-                      </Badge>
-                      <span
-                        className="size-2 shrink-0 rounded-full"
-                        style={{ background: col }}
-                      />
-                      <span className="min-w-0 flex-1 truncate text-xs">
-                        {b.title}
-                      </span>
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        className="h-6 px-2 text-[11px]"
-                        onClick={() =>
-                          sendUserAction(
-                            `请帮我调取悬赏 ${b.id} 的关联资料，我想接榜解答。`,
-                          )
-                        }
-                      >
-                        接榜
-                      </Button>
-                    </div>
-                  );
-                })
-              )}
-            </TabsContent>
-
-            <TabsContent value="books" className="space-y-2">
-              {books.length === 0 ? (
-                <div className="py-2 text-center text-xs text-muted-foreground">
-                  暂无馆藏书籍
-                </div>
-              ) : (
-                books.slice(0, 4).map((bk) => {
-                  const pct = bk.total_chapters
-                    ? Math.round((bk.done_chapters / bk.total_chapters) * 100)
-                    : 0;
-                  return (
-                    <div
-                      key={bk.id}
-                      className="space-y-1.5 rounded-lg border bg-card px-2.5 py-2"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium">
-                          <BookOpen className="size-3.5 shrink-0 text-muted-foreground" />
-                          <span className="truncate">{bk.title}</span>
-                        </span>
-                        <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
-                          {bk.done_chapters}/{bk.total_chapters}
-                        </span>
-                      </div>
-                      <Progress value={pct} className="h-1.5" />
-                      {bk.next_chapter && (
-                        <div className="flex justify-end">
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            className="h-6 px-2 text-[11px]"
-                            onClick={() =>
-                              sendUserAction(
-                                `请精读入库图书馆书籍 \`${bk.id}\` 的第 ${bk.next_chapter!.num} 章。`,
-                              )
-                            }
-                          >
-                            精读 Ch.{bk.next_chapter.num}
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </TabsContent>
-          </Tabs>
-        </div>
-
-        <Separator />
-
-        {/* Receipt Footer */}
-        <div className="flex items-center justify-between gap-2 bg-muted/50 px-3.5 py-2 text-[11px]">
-          {activeData.latest_receipt ? (
-            <>
-              <div className="flex min-w-0 items-center gap-1.5">
-                <Badge
-                  variant="outline"
-                  className="px-1.5 py-0 font-mono text-[10px]"
-                >
-                  {activeData.latest_receipt.commit_hash}
-                </Badge>
-                <span className="truncate text-muted-foreground">
-                  {activeData.latest_receipt.reverted ? "已回滚 · " : ""}
-                  {activeData.latest_receipt.text}
-                </span>
-              </div>
-              {!activeData.latest_receipt.reverted && (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="h-6 gap-1 px-2 text-[11px] text-destructive hover:text-destructive"
-                  onClick={() =>
-                    sendUserAction(
-                      `请回滚提交 \`${activeData.latest_receipt!.commit_hash}\`。`,
-                    )
-                  }
-                >
-                  <RotateCcw className="size-3" />
-                  回滚
-                </Button>
-              )}
-            </>
-          ) : (
-            <span className="text-muted-foreground">回执：暂无</span>
-          )}
-        </div>
-      </Card>
+                {!activeData.latest_receipt.reverted && (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="h-6 gap-1 px-2 text-[11px] text-destructive hover:text-destructive"
+                    onClick={() =>
+                      sendUserAction(
+                        `请回滚提交 \`${activeData.latest_receipt!.commit_hash}\`。`,
+                      )
+                    }
+                  >
+                    <RotateCcw className="size-3" />
+                    回滚
+                  </Button>
+                )}
+              </>
+            ) : (
+              <span className="text-muted-foreground">回执：暂无</span>
+            )}
+          </div>
+        </Card>
+      </div>
     </div>
   );
 }

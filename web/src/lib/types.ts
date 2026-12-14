@@ -54,6 +54,27 @@ export interface LatestReceipt {
   reverted: boolean;
 }
 
+export interface DashboardGraphNode {
+  id: string;
+  kind: "concept" | "book" | "bounty" | string;
+  label: string;
+  path?: string | null;
+  contributors: string[];
+  citation?: string | null;
+  meta?: string | null;
+}
+
+export interface DashboardGraphEdge {
+  source: string;
+  target: string;
+  kind: "wikilink" | "cites" | "bounty" | "section" | string;
+}
+
+export interface DashboardGraph {
+  nodes: DashboardGraphNode[];
+  edges: DashboardGraphEdge[];
+}
+
 export interface DashboardData {
   today: string;
   streak: number;
@@ -62,6 +83,34 @@ export interface DashboardData {
   bounties: BountyEntry[];
   books: BookSummary[];
   latest_receipt?: LatestReceipt | null;
+  graph?: DashboardGraph;
+}
+
+export interface PolishedNoteView {
+  path: string;
+  title: string;
+  summary: string;
+  contributors: string[];
+  tags: string[];
+  updated: string;
+  citation?: string | null;
+  markdown: string;
+}
+
+export interface RawNoteView {
+  path: string;
+  member_id: string;
+  title: string;
+  updated: string;
+  markdown: string;
+}
+
+export interface InspectPayload {
+  mode: "inspect";
+  polished?: PolishedNoteView | null;
+  raw_notes: RawNoteView[];
+  related: DashboardGraphNode[];
+  members: DashboardMember[];
 }
 
 export function countDistinctMembers(entries: HeatmapEntry[]): number {
