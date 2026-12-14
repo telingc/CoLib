@@ -277,21 +277,21 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(lin_tool_names.len(), 7);
-    assert!(lin_tool_names.contains(&"init"));
+    assert_eq!(lin_tool_names.len(), 6);
+    assert!(!lin_tool_names.contains(&"init"));
     assert!(lin_tool_names.contains(&"browse"));
     assert!(lin_tool_names.contains(&"submit"));
     assert!(!lin_tool_names.contains(&"admin"));
 
-    // Verify MCP init tool returns member contract + schema + profile template
-    let mcp_init_tool: Value = client
+    // Verify read(path="SCHEMA.md") can be used by Skill init workflow
+    let schema_read: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&lin_tok)
         .json(&json!({
             "jsonrpc": "2.0",
             "id": 22,
             "method": "tools/call",
-            "params": { "name": "init", "arguments": {} }
+            "params": { "name": "read", "arguments": { "path": "SCHEMA.md" } }
         }))
         .send()
         .await
@@ -299,8 +299,10 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .json()
         .await
         .unwrap();
-    assert_eq!(mcp_init_tool["result"]["structuredContent"]["member"]["id"], "lin");
-    assert!(mcp_init_tool["result"]["structuredContent"]["profile_template"]["transform"]["keep_local_files_readonly"] == true);
+    assert!(schema_read["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("SCHEMA.md"));
 
     let admin_tools: Value = client
         .post(format!("{base}/mcp"))
@@ -318,7 +320,7 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(admin_tool_names.len(), 8);
+    assert_eq!(admin_tool_names.len(), 7);
     assert!(admin_tool_names.contains(&"admin"));
 
     // 3. Submit Markdown as @lin (question -> opens bounty)

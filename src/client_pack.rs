@@ -72,8 +72,7 @@ description: >-
 
 你是本地客户端中的共学助手，通过远端 `colib` MCP 服务与本机流式脚本协作。**严禁修改或破坏用户本地原始笔记与 PDF 文件。**
 
-## 1. 工具总览（7 核心 + 1 管理）
-- `init`：获取最新 `SCHEMA.md`、书架/标签词表、限制阈值与 `profile` 模板。
+## 1. 工具总览（6 核心 + 1 管理）
 - `browse`：按 `view` 查看 `overview` / `pages` / `books` / `bounties`。
 - `search`：中英文 FTS5 + 语义向量混合检索。
 - `read`：读取单篇全文、出链与反向链入。
@@ -100,22 +99,18 @@ description: >-
     );
     fs::write(skill_dir.join("SKILL.md"), skill_md)?;
 
-    let init_workflow_md = r#"# CoLib 本地 `init` 无损适配流程
+    let init_workflow_md = r##"# CoLib 本地 `init` 无损适配流程
 
-当用户要求“初始化 / init CoLib”，或首次上传本地笔记/PDF 却在 `~/.colib/profiles/` 找不到匹配配置时执行：
+当用户要求“初始化 / init CoLib”，或首次上传本地笔记/PDF 却在 `~/.colib/profiles/` 找不到匹配配置时执行（纯本地工作流，不改原笔记）：
 
-## Step 1：拉取云端最新契约
-1. 调用 MCP 工具 `init`（无参数），获取：
-   - 当前成员信息与上传限制（`max_md_bytes`、`short_pdf_max_pages`）；
-   - 最新 `SCHEMA.md` 格式要求；
-   - 现有书架清单 `vocabulary.books`、主题 `topics`、标签 `tags`；
-   - 标准 `profile_template`。
+## Step 1：对齐知识库规范与已有词表
+1. 调用 MCP `read(path="SCHEMA.md")` 与 `browse(view="books")` 了解当前知识库的引证格式、主题约定和已上架书名（若服务暂未连上也可先基于本地目录结构初始化）。
 
 ## Step 2：只读扫描本地笔记目录（严禁写入原目录）
 在不修改任何源文件内容的前提下，探测用户指定的本地根目录（如 Obsidian vault、课程目录或散装 Markdown 文件夹）：
 - **笔记体系**：是否存在 `.obsidian/`、`[[wikilink]]`、`![[embed]]`、YAML frontmatter，或按章节分目录。
 - **标题来源**：一级 `# H1` 标题优先还是文件名优先。
-- **教材/章节映射线索**：路径或笔记中提到的教材名称，尽量对照 `vocabulary.books` 标准化（如统一映射为 `《Griffiths 4e》`）。
+- **教材/章节映射线索**：路径或笔记中提到的教材名称，尽量对照书架书名标准化（如统一映射为 `《Griffiths 4e》`）。
 - **隐私与草稿边界**：识别 `.obsidian/**`、`.trash/**`、`Daily/**`、`Private/**`、`backup/**` 等绝对不能上传的目录与 `#private`、`#wip` 标签。
 - **PDF 位置**：定位课本与讲义所在子目录。
 
@@ -123,10 +118,29 @@ description: >-
 列出：1) 识别到的根目录与排除目录；2) 标题与出处提取规则；3) 本地图片/私有标签清洗策略；4) 是否还有额外隐私目录。用户确认后进入 Step 4。
 
 ## Step 4：写入独立适配器与凭据（不污染笔记目录）
-1. 在 `~/.colib/profiles/<workspace_name>.json` 写入映射配置（以 `init` 返回的 `profile_template` 为骨架）。
+1. 在 `~/.colib/profiles/<workspace_name>.json` 写入映射配置，参考模板：
+   ```json
+   {
+     "version": 1,
+     "workspace_name": "<note-folder-name>",
+     "root_dir": "<absolute-path-to-notes>",
+     "note_style": "obsidian | folder-tree | flat",
+     "exclude_globs": [".obsidian/**", ".trash/**", "**/Private/**", "**/Daily/**"],
+     "title_source": "h1_then_filename",
+     "citation_rules": [
+       { "match": "Griffiths/**", "citation": "《Griffiths 4e》" }
+     ],
+     "transform": {
+       "strip_tags": ["#private", "#wip"],
+       "replace_local_embeds": "placeholder",
+       "keep_local_files_readonly": true
+     },
+     "pdf_dirs": ["Textbooks/", "Handouts/"]
+   }
+   ```
 2. 检查 `~/.colib/credentials.json` 是否存在；若不存在，引导用户填入 `{"url": "...", "token": "..."}`（从导出包 `credentials.json` 复制）。
-3. 返回配置路径与适配规则摘要，验证 `keep_local_files_readonly: true` 已启用。
-"#;
+3. 返回配置路径与适配规则摘要，确认 `keep_local_files_readonly: true` 已启用。
+"##;
     fs::write(refs_dir.join("init-workflow.md"), init_workflow_md)?;
 
     let upload_transform_md = r#"# CoLib 无损转换与上传指南
@@ -318,8 +332,8 @@ echo ""
          codex mcp add colib --url \"{mcp_url}\" --bearer-token-env-var {env_name}\n\
          ```\n\
          同时将 `skills/colib-librarian/` 复制到 `~/.codex/skills/`，把 `credentials.json` 放到 `~/.colib/credentials.json`。\n\n\
-         ## 3. 首次本地笔记库适配（无损 `init`）\n\
-         在对话中直接说：**“帮我 init CoLib，我的笔记在 <目录路径>”**，Agent 会先调用远端 `init` 获取最新标准，再只读扫描你的本地笔记目录并生成 `~/.colib/profiles/<workspace>.json`，原文件一字节不改。\n"
+         ## 3. 首次本地笔记库适配（纯 Skill `init` 工作流）\n\
+         在对话中直接说：**“帮我 init CoLib，我的笔记在 <目录路径>”**，Agent 会按 Skill 规范只读扫描你的本地笔记目录并生成 `~/.colib/profiles/<workspace>.json`，原文件一字节不改。\n"
     );
     fs::write(out_dir.join("README-SETUP.md"), readme)?;
 

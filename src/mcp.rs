@@ -15,7 +15,6 @@ use anyhow::{anyhow, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -25,7 +24,7 @@ const PANEL_URI: &str = "ui://colib/panel.html";
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 const SUPPORTED_PROTOCOLS: [&str; 3] = ["2025-03-26", "2025-06-18", "2025-11-25"];
 
-const SERVER_INSTRUCTIONS: &str = "CoLib 远端共学库：首次适配本地目录先调 init；查库用 browse/search/read，同伴与任务用 pulse，投稿与章节精读用 submit，看板用 dashboard。回答必须区分 [馆藏权威出处] 与 [小组共学理解]。";
+const SERVER_INSTRUCTIONS: &str = "CoLib 远端共学库：查库用 browse/search/read，同伴与任务用 pulse，投稿与章节精读用 submit，看板用 dashboard。回答必须区分 [馆藏权威出处] 与 [小组共学理解]。";
 
 #[derive(Debug, Deserialize)]
 pub struct JsonRpcRequest {
@@ -175,11 +174,6 @@ async fn dispatch_method(
 fn list_tools(is_admin: bool) -> Vec<Value> {
     let mut tools = vec![
         json!({
-            "name": "init",
-            "description": "Return CoLib member contract, size/page limits, latest SCHEMA.md, existing book/topic/tag vocabulary, and local profile template for non-destructive workspace setup.",
-            "inputSchema": { "type": "object", "properties": {} }
-        }),
-        json!({
             "name": "browse",
             "description": "Browse vault overview (INDEX+SHELF+OPEN_QUESTIONS), pages under a prefix, library PDF books, or open/solved bounties.",
             "inputSchema": {
@@ -292,93 +286,6 @@ async fn call_tool(
     let vault_dir = &config.vault_dir;
 
     match name {
-        "init" => {
-            let schema_md = fs::read_to_string(vault_dir.join("SCHEMA.md")).unwrap_or_default();
-            let books = collect_books(vault_dir)?;
-            let book_list: Vec<Value> = books
-                .iter()
-                .map(|b| {
-                    json!({
-                        "id": b.id,
-                        "title": b.title,
-                        "pages": b.pages,
-                        "done_chapters": b.done_chapters,
-                        "total_chapters": b.total_chapters
-                    })
-                })
-                .collect();
-
-            let graph = load_graph(vault_dir).unwrap_or(crate::vault::GraphData {
-                generated_at: String::new(),
-                nodes: Vec::new(),
-            });
-            let mut topics = Vec::new();
-            let mut concepts = Vec::new();
-            for n in graph.nodes {
-                if n.doc_type == "topic" {
-                    topics.push(n.title);
-                } else if n.doc_type == "concept" {
-                    concepts.push(n.title);
-                }
-            }
-            let tags = collect_wiki_tags(vault_dir);
-
-            let contract = json!({
-                "member": {
-                    "id": member.id,
-                    "display_name": member.display_name,
-                    "role": member.role
-                },
-                "limits": {
-                    "max_md_bytes": config.max_md_bytes,
-                    "max_pdf_bytes": config.max_pdf_bytes,
-                    "short_pdf_max_pages": config.short_pdf_max_pages,
-                    "upload_path": "/api/upload"
-                },
-                "schema_md": schema_md,
-                "vocabulary": {
-                    "books": book_list,
-                    "topics": topics,
-                    "concepts": concepts.into_iter().take(40).collect::<Vec<_>>(),
-                    "tags": tags
-                },
-                "profile_template": {
-                    "version": 1,
-                    "workspace_name": "<note-folder-name>",
-                    "root_dir": "<absolute-path-to-notes>",
-                    "note_style": "obsidian | folder-tree | flat",
-                    "exclude_globs": [".obsidian/**", ".trash/**", "**/Private/**", "**/Daily/**"],
-                    "title_source": "h1_then_filename",
-                    "citation_rules": [
-                        { "match": "Griffiths/**", "citation": "《Griffiths 4e》" }
-                    ],
-                    "transform": {
-                        "strip_tags": ["#private", "#wip"],
-                        "replace_local_embeds": "placeholder",
-                        "keep_local_files_readonly": true
-                    },
-                    "pdf_dirs": ["Textbooks/", "Handouts/"]
-                }
-            });
-
-            let summary = format!(
-                "CoLib 云端初始化契约已下发：\n- 当前成员：@{} ({}, role={})\n- 已上架教材：{} 本\n- 已有概念/主题：{} / {} 条\n- 上传阈值：MD <= {} MB，PDF <= {} MB（<= {} 页自动全本转写）\n\n请按本地 `init-workflow` 规则只读扫描本地笔记目录，并写入 `~/.colib/profiles/<workspace>.json`（不修改原文件）。",
-                member.id,
-                member.display_name,
-                member.role,
-                books.len(),
-                contract["vocabulary"]["concepts"].as_array().map(|a| a.len()).unwrap_or(0),
-                contract["vocabulary"]["topics"].as_array().map(|a| a.len()).unwrap_or(0),
-                config.max_md_bytes / (1024 * 1024),
-                config.max_pdf_bytes / (1024 * 1024),
-                config.short_pdf_max_pages
-            );
-
-            Ok(json!({
-                "content": [{ "type": "text", "text": summary }],
-                "structuredContent": contract
-            }))
-        }
         "browse" => {
             let view = args["view"].as_str().unwrap_or("overview");
             match view {
@@ -822,28 +729,6 @@ fn collect_books(vault_dir: &Path) -> Result<Vec<crate::vault::BookSummary>> {
     }
     books.sort_by(|a, b| a.title.cmp(&b.title));
     Ok(books)
-}
-
-fn collect_wiki_tags(vault_dir: &Path) -> Vec<String> {
-    let mut set = BTreeSet::new();
-    let wiki_dir = vault_dir.join("wiki");
-    if wiki_dir.exists() {
-        for entry in WalkDir::new(&wiki_dir).into_iter().filter_map(|e| e.ok()) {
-            let p = entry.path();
-            if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("md") {
-                if let Ok(txt) = fs::read_to_string(p) {
-                    let (fm, _) = parse_frontmatter(&txt);
-                    for t in fm.tags {
-                        let trimmed = t.trim().to_string();
-                        if !trimmed.is_empty() {
-                            set.insert(trimmed);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    set.into_iter().take(40).collect()
 }
 
 fn tool_ok(text: &str) -> Value {
