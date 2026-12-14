@@ -1,0 +1,8 @@
+# Optional zero-domain / no-open-ports alternative via Cloudflare Tunnel
+tunnel: colib-tunnel
+credentials-file: /etc/cloudflared/colib-tunnel.json
+
+ingress:
+  - hostname: colib.example.com
+    service: http://127.0.0.1:3456
+  - service: http_status:404

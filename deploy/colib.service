@@ -1,0 +1,15 @@
+[Unit]
+Description=CoLib Collaborative Librarian Service
+After=network.target
+
+[Service]
+Type=simple
+User=colib
+WorkingDirectory=/opt/colib
+EnvironmentFile=/opt/colib/.env
+ExecStart=/opt/colib/colib serve
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,4 @@
+# Replace colib.example.com with your domain pointing to Azure VM
+colib.example.com {
+    reverse_proxy 127.0.0.1:3456
+}

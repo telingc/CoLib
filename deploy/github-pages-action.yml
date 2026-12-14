@@ -1,0 +1,73 @@
+# Put this workflow into your PRIVATE `colib-vault` GitHub repository at:
+# .github/workflows/pages.yml
+# It builds ONLY the sanitized Shopify Polaris companionship dashboard (`index.html`),
+# never publishing raw member notes or PDFs.
+name: Publish Sanitized CoLib Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build sanitized Polaris index.html
+        run: |
+          mkdir -p site
+          cat << 'EOF' > build.mjs
+          import fs from 'node:fs';
+          const raw = fs.readFileSync('dashboard-data.json', 'utf8');
+          const safe = raw.replace(/<\//g, '<\\/');
+          const html = `<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/><title>CoLib</title><style>
+          :root,[data-theme="light"]{--bg:#f1f1f1;--s:#fff;--s2:#f7f7f7;--t:#303030;--m:#616161;--b:#e3e3e3;--p:#303030;--pf:#fff;--e:#e8e8e8;--sh:0 1px 0 rgba(26,26,26,.07),0 1px 3px rgba(0,0,0,.05),inset 0 0 0 1px rgba(0,0,0,.06)}
+          [data-theme="dark"]{--bg:#111213;--s:#1c1e21;--s2:#26292d;--t:#e3e5e8;--m:#9ca3af;--b:#30343a;--p:#e3e5e8;--pf:#111213;--e:#2a2e33;--sh:0 1px 2px rgba(0,0,0,.35),inset 0 0 0 1px rgba(255,255,255,.08)}
+          *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:14px}
+          .top{background:var(--s);box-shadow:0 1px 0 var(--b)}.top-in,.wrap{max-width:920px;margin:0 auto;padding:12px 20px}.top-in{display:flex;justify-content:space-between;align-items:center}
+          .wrap{padding-top:28px;padding-bottom:52px}.btn{padding:6px 12px;border-radius:8px;border:0;background:var(--s2);box-shadow:inset 0 0 0 1px var(--b);cursor:pointer;color:inherit}
+          .hero{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}.hero h1{margin:0;font-size:24px}.streak{padding:4px 12px;border-radius:999px;background:var(--s);box-shadow:var(--sh);font-size:12px;font-weight:600}
+          .pills{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}.pill{display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border-radius:999px;border:0;background:var(--s);box-shadow:var(--sh);cursor:pointer;color:inherit;font-size:12px}
+          .pill.on{background:var(--p);color:var(--pf)}.dot{width:9px;height:9px;border-radius:50%;display:inline-block}
+          .card{border-radius:12px;background:var(--s);box-shadow:var(--sh);margin-bottom:20px;overflow:hidden}.pad{padding:20px}.head{padding:12px 16px;border-bottom:1px solid var(--b);font-size:13px;font-weight:600}
+          .weeks{display:flex;gap:6px;overflow-x:auto}.col{display:grid;grid-template-rows:repeat(7,22px);gap:6px}.cell{width:22px;height:22px;padding:0;border:0;border-radius:5px;cursor:pointer}
+          .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}@media(max-width:780px){.two{grid-template-columns:1fr}}
+          .list{list-style:none;margin:0;padding:0}.row{padding:11px 16px;border-top:1px solid var(--b);display:flex;align-items:center;gap:8px}.row:first-child{border-top:0}
+          </style></head><body>
+          <header class="top"><div class="top-in"><strong>CoLib</strong><button id="tb" class="btn">深色</button></div></header>
+          <main class="wrap"><div class="hero"><h1 id="hl"></h1><span id="st" class="streak"></span></div><div id="pl" class="pills"></div>
+          <div class="card pad"><div id="hm" class="weeks"></div><div id="db" style="margin-top:14px;font-size:12px;color:var(--m)"></div></div>
+          <div class="two"><section class="card"><div class="head">悬赏</div><ul id="bn" class="list"></ul></section><section class="card"><div class="head">图书馆</div><ul id="bk" class="list"></ul></section></div>
+          </main><script id="d" type="application/json">${safe}</script><script>
+          const data=JSON.parse(d.textContent||'{}');let th='light',fm=null,sd=data.today||'';
+          const bg=(ids,mm)=>{if(!ids.length)return'var(--e)';const cs=[...new Set(ids.map(i=>mm[i]&&(th==='dark'?mm[i].dark_color:mm[i].light_color)).filter(Boolean))];if(cs.length<=1)return cs[0]||'var(--e)';return'linear-gradient(135deg,'+cs.map((c,i)=>c+' '+(i/cs.length*100).toFixed(1)+'% '+((i+1)/cs.length*100).toFixed(1)+'%').join(',')+')'};
+          function R(){document.documentElement.setAttribute('data-theme',th);tb.textContent=th==='dark'?'浅色':'深色';const mm=Object.fromEntries((data.members||[]).map(m=>[m.id,m]));const hm=data.heatmap||[];const td=hm[hm.length-1];hl.textContent='今日 '+(td?td.entries.length:0)+' 人在学';st.textContent='连学 '+(data.streak||0)+' 天';
+          pl.innerHTML='<button class="pill'+(fm===null?' on':'')+'" data-m="all">全部</button>'+(data.members||[]).map(m=>'<button class="pill'+(fm===m.id?' on':'')+'" data-m="'+m.id+'"><span class="dot" style="background:'+(th==='dark'?m.dark_color:m.light_color)+'"></span>'+m.display_name+'</button>').join('');
+          const wks=[];for(let i=0;i<Math.floor(hm.length/7);i++)wks.push(hm.slice(i*7,i*7+7));
+          hmEl.innerHTML=wks.map(w=>'<div class="col">'+w.map(day=>{const ids=day.entries.filter(e=>!fm||e.member_id===fm).map(e=>e.member_id);return'<button class="cell" data-d="'+day.date+'" style="background:'+bg(ids,mm)+';opacity:'+(fm&&day.entries.length&&!ids.length?.2:1)+'"></button>'}).join('')+'</div>').join('');
+          const cur=hm.find(x=>x.date===sd);db.textContent=cur&&cur.entries.length?cur.date+' · '+cur.entries.map(e=>(mm[e.member_id]?.display_name||e.member_id)+': '+e.summary).join(' / '):sd+' · —';
+          bn.innerHTML=(data.bounties||[]).map(b=>'<li class="row"><code>'+b.id+'</code><span style="flex:1">'+b.title+'</span><span>'+(b.status==='solved'?'✓':'待解')+'</span></li>').join('');
+          bk.innerHTML=(data.books||[]).map(b=>'<li class="row"><span style="flex:1">'+b.title+'</span><code>'+b.done_chapters+'/'+b.total_chapters+'</code></li>').join('');}
+          const hmEl=document.getElementById('hm');document.addEventListener('click',e=>{const t=e.target;if(t.id==='tb'){th=th==='dark'?'light':'dark';R()}const m=t.closest('[data-m]');if(m){const id=m.dataset.m;fm=id==='all'||fm===id?null:id;R()}const c=t.closest('[data-d]');if(c){sd=c.dataset.d;R()}});R();
+          </script></body></html>`;
+          fs.writeFileSync('site/index.html', html);
+          EOF
+          node build.mjs
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
