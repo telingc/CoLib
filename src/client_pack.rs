@@ -78,7 +78,7 @@ description: >-
 - `read`：读取单篇全文、出链与反向链入。
 - `pulse`：查询近期同频共学同伴、任务动态或单个 `job_id` 进度。
 - `submit`：归档转换后的 Markdown（`note` / `question` / `insight`）或触发教材章节精读 `ingest_chapter`。
-- `dashboard`：打开 380px Shopify Polaris 共学看板。
+- `dashboard`：打开 380px shadcn/ui 共学看板。
 - `admin`（仅管理员）：`revert` 安全回滚 / `lint` 健康巡检。
 
 ## 2. 按场景按需读取参考手册

@@ -6,7 +6,7 @@ use colib::gemini::{AiBackend, MockAiClient};
 use colib::git;
 use colib::librarian::spawn_librarian_worker;
 use colib::pdf::{inspect_pdf, slice_pdf_pages};
-use colib::polaris::render_github_pages_html;
+use colib::ui::render_github_pages_html;
 use colib::search::{find_study_peers, search_library};
 use colib::server::{build_router, AppState};
 use colib::vault::{count_distinct_members, init_vault, rebuild_derived_files, HeatmapEntry};
@@ -634,10 +634,10 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .unwrap();
     assert!(config.vault_dir.join(report_path).exists());
 
-    // 8. Build sanitized Polaris GitHub Pages HTML & export client onboarding pack
+    // 8. Build sanitized shadcn/ui GitHub Pages HTML & export client onboarding pack
     let dash = rebuild_derived_files(&config.vault_dir, &db).unwrap();
     let pages_html = render_github_pages_html(&serde_json::to_string(&dash).unwrap());
-    assert!(pages_html.contains("#f1f1f1") && pages_html.contains("colib-data"));
+    assert!(pages_html.contains("colib-data") && pages_html.contains(&dash.today));
 
     let pack_dir = tmp.path().join("client_pack");
     export_client_pack(&pack_dir, &base, "lin", &lin_tok).unwrap();

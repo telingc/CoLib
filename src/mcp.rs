@@ -4,7 +4,7 @@ use crate::gemini::AiBackend;
 use crate::librarian::{
     revert_commit_safe, run_lint, IngestChapterPayload, LibrarianHandle, SubmitMdPayload,
 };
-use crate::polaris::render_mcp_panel_html;
+use crate::ui::render_mcp_panel_html;
 use crate::search::{find_study_peers, search_library};
 use crate::vault::{
     count_distinct_members, extract_wikilinks, load_graph, load_or_build_dashboard,
@@ -141,7 +141,7 @@ async fn dispatch_method(
             "resources": [{
                 "uri": PANEL_URI,
                 "name": "CoLib Companion Panel",
-                "description": "Compact 380px Shopify Polaris companion panel for CoLib",
+                "description": "Compact 380px shadcn/ui companion panel for CoLib",
                 "mimeType": "text/html;profile=mcp-app"
             }]
         })),
@@ -242,7 +242,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
         json!({
             "name": "dashboard",
-            "description": "Open the cached 380px Shopify Polaris CoLib companion panel (heatmap, open bounties, bookshelf, latest receipt).",
+            "description": "Open the cached 380px shadcn/ui CoLib companion panel (heatmap, open bounties, bookshelf, latest receipt).",
             "inputSchema": { "type": "object", "properties": {} },
             "_meta": {
                 "ui": { "resourceUri": PANEL_URI },

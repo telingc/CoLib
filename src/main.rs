@@ -7,7 +7,7 @@ use colib::db::Db;
 use colib::gemini::{AiBackend, GeminiClient, MockAiClient};
 use colib::git;
 use colib::librarian::{revert_commit_safe, run_lint, spawn_librarian_worker};
-use colib::polaris::render_github_pages_html;
+use colib::ui::render_github_pages_html;
 use colib::search::reindex_vault;
 use colib::server::{build_router, AppState};
 use colib::vault::{init_vault, rebuild_derived_files};
@@ -270,7 +270,7 @@ async fn main() -> Result<()> {
             fs::create_dir_all(&out)?;
             fs::write(out.join("index.html"), html)?;
             fs::write(out.join("dashboard-data.json"), serde_json::to_string_pretty(&dash)?)?;
-            println!("Built sanitized Shopify Polaris GitHub Pages site in {}", out.display());
+            println!("Built sanitized shadcn/ui GitHub Pages site in {}", out.display());
         }
         Commands::ExportClient {
             member,

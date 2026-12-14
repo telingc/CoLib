@@ -1,6 +1,6 @@
 # Put this workflow into your PRIVATE `colib-vault` GitHub repository at:
 # .github/workflows/pages.yml
-# It builds ONLY the sanitized Shopify Polaris companionship dashboard (`index.html`),
+# It builds ONLY the sanitized shadcn/ui companionship dashboard (`index.html`),
 # never publishing raw member notes or PDFs.
 name: Publish Sanitized CoLib Pages
 
@@ -27,8 +27,8 @@ jobs:
           const raw = fs.readFileSync('dashboard-data.json', 'utf8');
           const safe = raw.replace(/<\//g, '<\\/');
           const html = `<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/><title>CoLib</title><style>
-          :root,[data-theme="light"]{--bg:#f1f1f1;--s:#fff;--s2:#f7f7f7;--t:#303030;--m:#616161;--b:#e3e3e3;--p:#303030;--pf:#fff;--e:#e8e8e8;--sh:0 1px 0 rgba(26,26,26,.07),0 1px 3px rgba(0,0,0,.05),inset 0 0 0 1px rgba(0,0,0,.06)}
-          [data-theme="dark"]{--bg:#111213;--s:#1c1e21;--s2:#26292d;--t:#e3e5e8;--m:#9ca3af;--b:#30343a;--p:#e3e5e8;--pf:#111213;--e:#2a2e33;--sh:0 1px 2px rgba(0,0,0,.35),inset 0 0 0 1px rgba(255,255,255,.08)}
+          :root,[data-theme="light"]{--bg:#fafafa;--s:#fff;--s2:#f4f4f5;--t:#09090b;--m:#71717a;--b:#e4e4e7;--p:#18181b;--pf:#fafafa;--e:#f4f4f5;--sh:0 1px 2px rgba(0,0,0,.04),inset 0 0 0 1px var(--b)}
+          [data-theme="dark"]{--bg:#09090b;--s:#18181b;--s2:#27272a;--t:#fafafa;--m:#a1a1aa;--b:#27272a;--p:#fafafa;--pf:#18181b;--e:#27272a;--sh:0 1px 2px rgba(0,0,0,.35),inset 0 0 0 1px var(--b)}
           *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:14px}
           .top{background:var(--s);box-shadow:0 1px 0 var(--b)}.top-in,.wrap{max-width:920px;margin:0 auto;padding:12px 20px}.top-in{display:flex;justify-content:space-between;align-items:center}
           .wrap{padding-top:28px;padding-bottom:52px}.btn{padding:6px 12px;border-radius:8px;border:0;background:var(--s2);box-shadow:inset 0 0 0 1px var(--b);cursor:pointer;color:inherit}
@@ -47,7 +47,7 @@ jobs:
           </main><script id="d" type="application/json">${safe}</script><script>
           const data=JSON.parse(d.textContent||'{}');let th='light',fm=null,sd=data.today||'';
           const bg=(ids,mm)=>{if(!ids.length)return'var(--e)';const cs=[...new Set(ids.map(i=>mm[i]&&(th==='dark'?mm[i].dark_color:mm[i].light_color)).filter(Boolean))];if(cs.length<=1)return cs[0]||'var(--e)';return'linear-gradient(135deg,'+cs.map((c,i)=>c+' '+(i/cs.length*100).toFixed(1)+'% '+((i+1)/cs.length*100).toFixed(1)+'%').join(',')+')'};
-          function R(){document.documentElement.setAttribute('data-theme',th);tb.textContent=th==='dark'?'浅色':'深色';const mm=Object.fromEntries((data.members||[]).map(m=>[m.id,m]));const hm=data.heatmap||[];const td=hm[hm.length-1];hl.textContent='今日 '+(td?td.entries.length:0)+' 人在学';st.textContent='连学 '+(data.streak||0)+' 天';
+          function R(){document.documentElement.setAttribute('data-theme',th);tb.textContent=th==='dark'?'浅色':'深色';const mm=Object.fromEntries((data.members||[]).map(m=>[m.id,m]));const hm=data.heatmap||[];const td=hm[hm.length-1];const uniq=new Set((td?td.entries:[]).map(e=>e.member_id));hl.textContent='今日 '+uniq.size+' 人在学';st.textContent='连学 '+(data.streak||0)+' 天';
           pl.innerHTML='<button class="pill'+(fm===null?' on':'')+'" data-m="all">全部</button>'+(data.members||[]).map(m=>'<button class="pill'+(fm===m.id?' on':'')+'" data-m="'+m.id+'"><span class="dot" style="background:'+(th==='dark'?m.dark_color:m.light_color)+'"></span>'+m.display_name+'</button>').join('');
           const wks=[];for(let i=0;i<Math.floor(hm.length/7);i++)wks.push(hm.slice(i*7,i*7+7));
           hmEl.innerHTML=wks.map(w=>'<div class="col">'+w.map(day=>{const ids=day.entries.filter(e=>!fm||e.member_id===fm).map(e=>e.member_id);return'<button class="cell" data-d="'+day.date+'" style="background:'+bg(ids,mm)+';opacity:'+(fm&&day.entries.length&&!ids.length?.2:1)+'"></button>'}).join('')+'</div>').join('');

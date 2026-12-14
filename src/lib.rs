@@ -7,7 +7,7 @@ pub mod git;
 pub mod librarian;
 pub mod mcp;
 pub mod pdf;
-pub mod polaris;
 pub mod search;
 pub mod server;
+pub mod ui;
 pub mod vault;

@@ -6,7 +6,7 @@
 
 - **活的知识结构（LLM Wiki + 三层渐进检索）**：`raw/<member>/`（只读原始材料）与 `wiki/`（AI 编译的概念页、主题页、导读页、悬赏墙）分离；结合目录漫游 + SQLite FTS5（英文 `unicode61` + 中文 `trigram`）+ 768 维语义向量 RRF 融合。
 - **图书馆管线**：短 PDF（≤30 页）自动按页切片交 Gemini 视觉高保真转写 LaTeX 与 `<!-- p.N -->` 页码锚点；长教材先秒级编目 `CATALOG.md`，学到哪一章再按需 `submit(action="ingest_chapter")`。
-- **Agent 主入口 + 分层 Skill + Polaris 看板**：通过 Streamable HTTP Remote MCP（`browse` / `search` / `read` / `pulse` / `submit` / `dashboard` + 管理员 `admin`）与渐进加载 `colib-librarian` Skill（支持本地只读 `init` 工作流无损适配不同笔记目录与跨平台流式上传脚本）接入 **Google Antigravity** 与 **OpenAI Codex**；附带 `380px` **Shopify Polaris** MCP App 伴侣面板及 GitHub Pages 脱敏展示页。
+- **Agent 主入口 + 分层 Skill + shadcn/ui 看板**：通过 Streamable HTTP Remote MCP（`browse` / `search` / `read` / `pulse` / `submit` / `dashboard` + 管理员 `admin`）与渐进加载 `colib-librarian` Skill（支持本地只读 `init` 工作流无损适配不同笔记目录与跨平台流式上传脚本）接入 **Google Antigravity** 与 **OpenAI Codex**；附带 `380px` **shadcn/ui** MCP App 伴侣面板及 GitHub Pages 脱敏展示页。
 - **安全可撤销**：个人 Bearer Token 鉴权（仅存 SHA-256），凭据独立存放在 `~/.colib/credentials.json`（不写入 Skill），管理员支持一键 `admin(action="revert")` 安全回滚并自动重建索引。
 
 ## 本地快速试运行（`--mock-ai` 无需 API Key）
