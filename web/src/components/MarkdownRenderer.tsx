@@ -1,0 +1,186 @@
+import { useMemo } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
+import rehypeKatex from "rehype-katex";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import { cn } from "@/lib/utils";
+
+interface MarkdownRendererProps {
+  markdown: string;
+  className?: string;
+  onSelectWikiSlug?: (slug: string) => void;
+  onOpenExternal?: (url: string) => void;
+}
+
+const WIKILINK_HASH_PREFIX = "#colib-wiki:";
+
+/** Convert [[slug]] and [[slug|Label]] outside fenced and inline code into internal markdown links. */
+function preprocessWikilinks(src: string): string {
+  const lines = src.split(/\r?\n/);
+  let inFence = false;
+  const outLines = lines.map((line) => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+      inFence = !inFence;
+      return line;
+    }
+    if (inFence) return line;
+
+    // Split by inline backticks so code spans remain untouched
+    const segments = line.split(/(`[^`]*`)/g);
+    return segments
+      .map((seg, i) => {
+        if (i % 2 === 1) return seg;
+        return seg.replace(
+          /\[\[([^[\]|]+?)(?:\|([^[\]]+?))?\]\]/g,
+          (_m, rawTarget: string, rawLabel?: string) => {
+            const cleanTarget = rawTarget.trim().replace(/\.md$/i, "");
+            const slug = cleanTarget.includes("/")
+              ? cleanTarget.split("/").pop() || cleanTarget
+              : cleanTarget;
+            const label = (rawLabel ?? slug).trim();
+            return `[${label}](${WIKILINK_HASH_PREFIX}${encodeURIComponent(slug)})`;
+          },
+        );
+      })
+      .join("");
+  });
+  return outLines.join("\n");
+}
+
+export function MarkdownRenderer({
+  markdown,
+  className,
+  onSelectWikiSlug,
+  onOpenExternal,
+}: MarkdownRendererProps) {
+  const processed = useMemo(() => preprocessWikilinks(markdown), [markdown]);
+
+  const components = useMemo<Components>(
+    () => ({
+      h1: ({ children }) => (
+        <h1 className="mt-1 mb-2.5 text-base font-semibold tracking-tight text-foreground sm:text-lg">
+          {children}
+        </h1>
+      ),
+      h2: ({ children }) => (
+        <h2 className="mt-4 mb-2 text-sm font-semibold tracking-tight text-foreground sm:text-[15px]">
+          {children}
+        </h2>
+      ),
+      h3: ({ children }) => (
+        <h3 className="mt-3 mb-1.5 text-[13px] font-semibold text-foreground/95">
+          {children}
+        </h3>
+      ),
+      h4: ({ children }) => (
+        <h4 className="mt-2.5 mb-1 text-xs font-semibold text-foreground/90">
+          {children}
+        </h4>
+      ),
+      p: ({ children }) => (
+        <p className="my-2 text-xs leading-relaxed text-foreground/90 sm:text-[13px]">
+          {children}
+        </p>
+      ),
+      ul: ({ children }) => (
+        <ul className="my-2 space-y-1 pl-4 text-xs leading-relaxed text-foreground/90 list-disc sm:text-[13px]">
+          {children}
+        </ul>
+      ),
+      ol: ({ children }) => (
+        <ol className="my-2 space-y-1 pl-4 text-xs leading-relaxed text-foreground/90 list-decimal sm:text-[13px]">
+          {children}
+        </ol>
+      ),
+      li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+      blockquote: ({ children }) => (
+        <blockquote className="my-2.5 rounded-r-lg border-l-2 border-primary/45 bg-muted/45 px-3 py-2 text-xs text-muted-foreground sm:text-[13px]">
+          {children}
+        </blockquote>
+      ),
+      hr: () => <div className="my-4 h-px bg-border/50" />,
+      a: ({ href = "", children }) => {
+        if (href.startsWith(WIKILINK_HASH_PREFIX)) {
+          const slug = decodeURIComponent(href.slice(WIKILINK_HASH_PREFIX.length));
+          return (
+            <button
+              type="button"
+              onClick={() => onSelectWikiSlug?.(slug)}
+              className="mx-0.5 inline-flex cursor-pointer items-center rounded-md bg-muted/80 px-1.5 py-0.5 font-medium text-foreground underline decoration-foreground/30 underline-offset-2 transition-colors hover:bg-muted"
+            >
+              {children}
+            </button>
+          );
+        }
+        return (
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => {
+              if (onOpenExternal && /^https?:\/\//i.test(href)) {
+                e.preventDefault();
+                onOpenExternal(href);
+              }
+            }}
+            className="font-medium text-foreground underline decoration-foreground/35 underline-offset-2 hover:decoration-foreground"
+          >
+            {children}
+          </a>
+        );
+      },
+      code: ({ className: codeClass, children }) => {
+        const isBlock = Boolean(codeClass && /language-/.test(codeClass));
+        if (isBlock) {
+          return (
+            <code className={cn("font-mono text-[11px] leading-relaxed", codeClass)}>
+              {children}
+            </code>
+          );
+        }
+        return (
+          <code className="rounded bg-muted/85 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+            {children}
+          </code>
+        );
+      },
+      pre: ({ children }) => (
+        <pre className="my-2.5 overflow-x-auto rounded-lg bg-muted/65 p-3 font-mono text-[11px] leading-relaxed text-foreground">
+          {children}
+        </pre>
+      ),
+      table: ({ children }) => (
+        <div className="my-3 overflow-x-auto rounded-lg bg-muted/35">
+          <table className="w-full border-collapse text-left text-xs">
+            {children}
+          </table>
+        </div>
+      ),
+      thead: ({ children }) => (
+        <thead className="bg-muted/65 text-[11px] font-semibold text-foreground">
+          {children}
+        </thead>
+      ),
+      th: ({ children }) => <th className="px-3 py-2 font-semibold">{children}</th>,
+      td: ({ children }) => (
+        <td className="border-t border-border/35 px-3 py-1.5 text-foreground/90">
+          {children}
+        </td>
+      ),
+    }),
+    [onSelectWikiSlug, onOpenExternal],
+  );
+
+  return (
+    <div className={cn("min-w-0 break-words", className)}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[[rehypeKatex, { output: "mathml", throwOnError: false }]]}
+        components={components}
+      >
+        {processed}
+      </ReactMarkdown>
+    </div>
+  );
+}

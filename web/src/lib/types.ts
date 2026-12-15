@@ -84,7 +84,7 @@ export interface ActivityItem {
 
 export interface DashboardData {
   schema_version?: number;
-  mode?: "overview" | "explore" | string;
+  mode?: "overview" | "global" | "explore" | string;
   focus_slug?: string;
   today: string;
   streak: number;

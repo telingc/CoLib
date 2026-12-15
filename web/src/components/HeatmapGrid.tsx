@@ -44,6 +44,7 @@ export function HeatmapGrid({
   onHoverDate,
 }: HeatmapGridProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const leaveTimerRef = useRef<number | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(340);
 
   useEffect(() => {
@@ -58,9 +59,35 @@ export function HeatmapGrid({
     return () => obs.disconnect();
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (leaveTimerRef.current) {
+        window.clearTimeout(leaveTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleEnterDate = (date: string) => {
+    if (leaveTimerRef.current) {
+      window.clearTimeout(leaveTimerRef.current);
+      leaveTimerRef.current = null;
+    }
+    onHoverDate?.(date);
+  };
+
+  const scheduleLeaveDate = () => {
+    if (leaveTimerRef.current) {
+      window.clearTimeout(leaveTimerRef.current);
+    }
+    leaveTimerRef.current = window.setTimeout(() => {
+      onHoverDate?.(null);
+      leaveTimerRef.current = null;
+    }, 120);
+  };
+
   const weekCount = Math.max(
     12,
-    Math.min(36, Math.floor(Math.max(containerWidth - 2, 168) / STEP_PX)),
+    Math.min(36, Math.floor(Math.max(containerWidth - 8, 168) / STEP_PX)),
   );
 
   const visibleWeeks = useMemo(() => {
@@ -88,8 +115,12 @@ export function HeatmapGrid({
   }, [heatmap, weekCount]);
 
   return (
-    <TooltipProvider delayDuration={100}>
-      <div ref={containerRef} className="w-full overflow-hidden">
+    <TooltipProvider delayDuration={180}>
+      <div
+        ref={containerRef}
+        onMouseLeave={scheduleLeaveDate}
+        className="w-full overflow-x-hidden px-1 pt-2.5 pb-1.5"
+      >
         <div
           className="mx-auto grid w-fit"
           style={{
@@ -143,27 +174,31 @@ export function HeatmapGrid({
                           type="button"
                           aria-label={label}
                           onClick={() => onSelectDate(day.date)}
-                          onMouseEnter={() => onHoverDate?.(day.date)}
-                          onMouseLeave={() => onHoverDate?.(null)}
-                          onFocus={() => onHoverDate?.(day.date)}
-                          onBlur={() => onHoverDate?.(null)}
+                          onMouseEnter={() => scheduleEnterDate(day.date)}
+                          onMouseLeave={scheduleLeaveDate}
+                          onFocus={() => scheduleEnterDate(day.date)}
+                          onBlur={scheduleLeaveDate}
                           style={{
                             width: CELL_PX,
                             height: CELL_PX,
                             background: bg,
                           }}
                           className={cn(
-                            "block shrink-0 cursor-pointer rounded-[2.5px] border-0 transition-opacity focus-visible:outline-2 focus-visible:outline-ring",
+                            "block shrink-0 cursor-pointer rounded-[2.5px] border-0 transition-opacity duration-200 focus-visible:outline-2 focus-visible:outline-ring",
                             selected &&
                               "ring-[1.5px] ring-foreground ring-offset-1 ring-offset-background",
                             !selected &&
                               hovered &&
                               "ring-1 ring-foreground/75",
-                            dimmed && "opacity-20",
+                            dimmed && "opacity-25",
                           )}
                         />
                       </TooltipTrigger>
-                      <TooltipContent side="top" className="max-w-xs">
+                      <TooltipContent
+                        side="top"
+                        sideOffset={10}
+                        className="max-w-xs"
+                      >
                         <span className="font-mono text-[11px]">{label}</span>
                       </TooltipContent>
                     </Tooltip>

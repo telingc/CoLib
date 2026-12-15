@@ -44,6 +44,47 @@ export function HeatmapCard({
 }: HeatmapCardProps) {
   const activeMember = hoveredMemberId ?? filterMemberId;
   const rowRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const memberLeaveTimerRef = useRef<number | null>(null);
+  const feedLeaveTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (memberLeaveTimerRef.current) window.clearTimeout(memberLeaveTimerRef.current);
+      if (feedLeaveTimerRef.current) window.clearTimeout(feedLeaveTimerRef.current);
+    };
+  }, []);
+
+  const enterMember = (id: string | null) => {
+    if (memberLeaveTimerRef.current) {
+      window.clearTimeout(memberLeaveTimerRef.current);
+      memberLeaveTimerRef.current = null;
+    }
+    onHoverMember?.(id);
+  };
+
+  const leaveMember = () => {
+    if (memberLeaveTimerRef.current) window.clearTimeout(memberLeaveTimerRef.current);
+    memberLeaveTimerRef.current = window.setTimeout(() => {
+      onHoverMember?.(null);
+      memberLeaveTimerRef.current = null;
+    }, 100);
+  };
+
+  const enterFeedDate = (date: string) => {
+    if (feedLeaveTimerRef.current) {
+      window.clearTimeout(feedLeaveTimerRef.current);
+      feedLeaveTimerRef.current = null;
+    }
+    onHoverDate?.(date);
+  };
+
+  const leaveFeedDate = () => {
+    if (feedLeaveTimerRef.current) window.clearTimeout(feedLeaveTimerRef.current);
+    feedLeaveTimerRef.current = window.setTimeout(() => {
+      onHoverDate?.(null);
+      feedLeaveTimerRef.current = null;
+    }, 100);
+  };
 
   const feedItems = useMemo<ActivityItem[]>(() => {
     const source: ActivityItem[] =
@@ -80,13 +121,16 @@ export function HeatmapCard({
         compact ? "space-y-2.5 p-3" : "space-y-3 p-4",
       )}
     >
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div
+        onMouseLeave={leaveMember}
+        className="flex flex-wrap items-center gap-1.5"
+      >
         <button
           type="button"
           onClick={() => onFilterMember(null)}
-          onMouseEnter={() => onHoverMember?.(null)}
+          onMouseEnter={() => enterMember(null)}
           className={cn(
-            "inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+            "inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors duration-200",
             filterMemberId === null
               ? "bg-primary text-primary-foreground"
               : "bg-muted/75 text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -102,10 +146,10 @@ export function HeatmapCard({
               key={m.id}
               type="button"
               onClick={() => onFilterMember(active ? null : m.id)}
-              onMouseEnter={() => onHoverMember?.(m.id)}
-              onMouseLeave={() => onHoverMember?.(null)}
+              onMouseEnter={() => enterMember(m.id)}
+              onMouseLeave={leaveMember}
               className={cn(
-                "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+                "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors duration-200",
                 active
                   ? "bg-primary text-primary-foreground"
                   : "bg-muted/75 text-foreground/85 hover:bg-muted",
@@ -121,19 +165,24 @@ export function HeatmapCard({
         })}
       </div>
 
-      <HeatmapGrid
-        heatmap={heatmap}
-        memberMap={memberMap}
-        filterMemberId={activeMember}
-        selectedDate={selectedDate}
-        hoveredDate={hoveredDate}
-        isDark={isDark}
-        onSelectDate={onSelectDate}
-        onHoverDate={onHoverDate}
-      />
+      <div className="pt-1">
+        <HeatmapGrid
+          heatmap={heatmap}
+          memberMap={memberMap}
+          filterMemberId={activeMember}
+          selectedDate={selectedDate}
+          hoveredDate={hoveredDate}
+          isDark={isDark}
+          onSelectDate={onSelectDate}
+          onHoverDate={onHoverDate}
+        />
+      </div>
 
       {/* Fixed-height scrollable chronological activity window */}
-      <div className="h-[136px] overflow-y-auto rounded-lg bg-muted/40 p-1.5 pr-1">
+      <div
+        onMouseLeave={leaveFeedDate}
+        className="h-[136px] overflow-y-auto rounded-lg bg-muted/40 p-1.5"
+      >
         {feedItems.length === 0 ? (
           <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
             暂无近期共学动态
@@ -161,8 +210,8 @@ export function HeatmapCard({
                     }
                   }}
                   type="button"
-                  onMouseEnter={() => onHoverDate?.(item.date)}
-                  onMouseLeave={() => onHoverDate?.(null)}
+                  onMouseEnter={() => enterFeedDate(item.date)}
+                  onMouseLeave={leaveFeedDate}
                   onClick={() => {
                     onSelectDate(item.date);
                     if (item.target_path && onInspect) {
@@ -170,7 +219,7 @@ export function HeatmapCard({
                     }
                   }}
                   className={cn(
-                    "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors",
+                    "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors duration-200",
                     isSelectedDay
                       ? "bg-background/90 text-foreground"
                       : isHoveredDay

@@ -93,7 +93,30 @@ export function KnowledgeGraphCard({
 
   const [internalSelectedId, setInternalSelectedId] = useState<string>("");
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
   const scrollWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+    };
+  }, []);
+
+  const enterNodeHover = (id: string) => {
+    if (hoverTimerRef.current) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoveredId(id);
+  };
+
+  const leaveNodeHover = (id: string) => {
+    if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = window.setTimeout(() => {
+      setHoveredId((prev) => (prev === id ? null : prev));
+      hoverTimerRef.current = null;
+    }, 60);
+  };
 
   const selectedId = selectedNodeId ?? internalSelectedId;
   const setSelectedId = (id: string | null) => {
@@ -256,11 +279,6 @@ export function KnowledgeGraphCard({
     return node.contributors.includes(activeMember);
   };
 
-  const hasDateMatch = useMemo(() => {
-    if (!activeDate) return false;
-    return wikiNodes.some((n) => n.active_dates?.includes(activeDate));
-  }, [wikiNodes, activeDate]);
-
   return (
     <section
       aria-label="知识图谱"
@@ -399,13 +417,13 @@ export function KnowledgeGraphCard({
                         ? "2 2"
                         : undefined;
                   const cls = cn(
-                    "pointer-events-none transition-opacity duration-150",
+                    "pointer-events-none transition-opacity duration-200 ease-out",
                     touchesFocus || dateHighlight
                       ? "text-foreground/75"
                       : e.kind === "gap"
                         ? "text-muted-foreground/45"
                         : "text-border",
-                    memberDim && "opacity-15",
+                    memberDim && "opacity-30",
                   );
 
                   if (s.col === t.col) {
@@ -450,16 +468,11 @@ export function KnowledgeGraphCard({
                   const memberDimmed = Boolean(
                     activeMember && !isNodeVisibleByMember(node),
                   );
-                  const focusDimmed =
-                    Boolean(hoveredId || effectiveSelectedId) &&
+                  const clickFocusDimmed =
+                    Boolean(effectiveSelectedId) &&
                     !isNeighbor &&
                     !dateMatch;
-                  const dateDimmed =
-                    !hoveredId &&
-                    !effectiveSelectedId &&
-                    hasDateMatch &&
-                    !dateMatch;
-                  const dimmed = memberDimmed || focusDimmed || dateDimmed;
+                  const dimmed = memberDimmed || clickFocusDimmed;
 
                   const gradId = `grad-${node.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
                   const singleMember = node.contributors[0]
@@ -490,22 +503,14 @@ export function KnowledgeGraphCard({
                         e.stopPropagation();
                         setSelectedId(isSel ? null : node.id);
                       }}
-                      onMouseEnter={() => setHoveredId(node.id)}
-                      onMouseLeave={() =>
-                        setHoveredId((prev) =>
-                          prev === node.id ? null : prev,
-                        )
-                      }
+                      onMouseEnter={() => enterNodeHover(node.id)}
+                      onMouseLeave={() => leaveNodeHover(node.id)}
                       tabIndex={0}
-                      onFocus={() => setHoveredId(node.id)}
-                      onBlur={() =>
-                        setHoveredId((prev) =>
-                          prev === node.id ? null : prev,
-                        )
-                      }
+                      onFocus={() => enterNodeHover(node.id)}
+                      onBlur={() => leaveNodeHover(node.id)}
                       className={cn(
-                        "cursor-pointer outline-none transition-opacity duration-150",
-                        dimmed ? "opacity-20" : "opacity-100",
+                        "cursor-pointer outline-none transition-opacity duration-200 ease-out",
+                        dimmed ? "opacity-35" : "opacity-100",
                       )}
                     >
                       <circle r={compact ? 14 : 17} fill="transparent" />

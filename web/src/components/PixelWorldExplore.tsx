@@ -772,12 +772,12 @@ export function PixelWorldExplore({
     resetCamera(focusSlug);
   }, [focusSlug, resetCamera]);
 
-  // Animation tick (flags, fog drift, birth sparkles)
+  // Calm animation tick (flags, fog drift)
   const tickRef = useRef<number>(0);
   useEffect(() => {
     const id = window.setInterval(() => {
       tickRef.current = (tickRef.current + 1) % 6000;
-    }, 340);
+    }, 720);
     return () => window.clearInterval(id);
   }, []);
 

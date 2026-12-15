@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Compass, Flame, Moon, Sun } from "lucide-react";
 import { BountiesCard } from "@/components/BountiesCard";
+import { BountiesFullView } from "@/components/BountiesFullView";
 import { HeatmapCard } from "@/components/HeatmapCard";
 import { KnowledgeGraphCard } from "@/components/KnowledgeGraphCard";
 import { LibraryCard } from "@/components/LibraryCard";
@@ -42,6 +43,7 @@ export function PagesApp() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [activeBountyId, setActiveBountyId] = useState<string | null>(null);
   const [exploreMode, setExploreMode] = useState(false);
+  const [bountiesMode, setBountiesMode] = useState(false);
   const [exploreFocusSlug, setExploreFocusSlug] = useState<string | undefined>(undefined);
 
   useEffect(() => {
@@ -78,6 +80,18 @@ export function PagesApp() {
         isDark={isDark}
         focusSlug={exploreFocusSlug}
         onExitExplore={() => setExploreMode(false)}
+      />
+    );
+  }
+
+  if (bountiesMode) {
+    return (
+      <BountiesFullView
+        bounties={data.bounties || []}
+        members={data.members || []}
+        memberMap={memberMap}
+        isDark={isDark}
+        onBack={() => setBountiesMode(false)}
       />
     );
   }
@@ -194,6 +208,7 @@ export function PagesApp() {
                 });
                 setSelectedNodeId(match ? match.id : null);
               }}
+              onOpenAllBounties={() => setBountiesMode(true)}
             />
           </div>
           <div className="lg:col-span-5">

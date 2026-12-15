@@ -8,10 +8,9 @@ import {
   Loader2,
   Sparkles,
 } from "lucide-react";
+import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type {
   DashboardMember,
@@ -30,6 +29,7 @@ interface NoteCompareViewProps {
   onSelectRelated?: (path: string) => void;
   onOpenPdf?: (bookSlug: string, page?: number) => void;
   onFetchRaw?: (path: string) => Promise<RawNoteView>;
+  onOpenExternal?: (url: string) => void;
 }
 
 function downloadMarkdownFile(filename: string, content: string) {
@@ -74,109 +74,6 @@ function buildPolishedDownloadContent(
   return lines.join("\n");
 }
 
-function MarkdownBlock({ text }: { text: string }) {
-  const blocks = useMemo(() => {
-    const out: Array<{ type: "code" | "text"; lang?: string; body: string }> =
-      [];
-    const lines = text.split(/\r?\n/);
-    let inCode = false;
-    let codeLang = "";
-    let buf: string[] = [];
-
-    for (const line of lines) {
-      if (line.trim().startsWith("```")) {
-        if (!inCode) {
-          if (buf.length) {
-            out.push({ type: "text", body: buf.join("\n") });
-            buf = [];
-          }
-          inCode = true;
-          codeLang = line.trim().slice(3).trim();
-        } else {
-          out.push({ type: "code", lang: codeLang, body: buf.join("\n") });
-          buf = [];
-          inCode = false;
-        }
-      } else {
-        buf.push(line);
-      }
-    }
-    if (buf.length) {
-      out.push({ type: inCode ? "code" : "text", lang: codeLang, body: buf.join("\n") });
-    }
-    return out;
-  }, [text]);
-
-  return (
-    <div className="space-y-2 text-xs leading-relaxed break-words">
-      {blocks.map((blk, bi) => {
-        if (blk.type === "code") {
-          return (
-            <pre
-              key={bi}
-              className="overflow-x-auto rounded-md border bg-muted/60 p-2 font-mono text-[11px]"
-            >
-              <code>{blk.body}</code>
-            </pre>
-          );
-        }
-        return (
-          <div key={bi} className="space-y-1.5">
-            {blk.body.split(/\r?\n/).map((line, li) => {
-              const t = line.trim();
-              if (!t) return null;
-              if (t.startsWith("### ")) {
-                return (
-                  <h4 key={li} className="pt-1 text-xs font-semibold">
-                    {t.slice(4)}
-                  </h4>
-                );
-              }
-              if (t.startsWith("## ")) {
-                return (
-                  <h3 key={li} className="pt-1.5 text-xs font-semibold text-foreground">
-                    {t.slice(3)}
-                  </h3>
-                );
-              }
-              if (t.startsWith("# ")) {
-                return (
-                  <h2 key={li} className="text-sm font-semibold">
-                    {t.slice(2)}
-                  </h2>
-                );
-              }
-              if (t.startsWith("> ")) {
-                return (
-                  <blockquote
-                    key={li}
-                    className="border-l-2 border-border pl-2.5 text-muted-foreground"
-                  >
-                    {t.slice(2)}
-                  </blockquote>
-                );
-              }
-              if (t.startsWith("- ")) {
-                return (
-                  <div key={li} className="flex gap-1.5 pl-1">
-                    <span className="text-muted-foreground">•</span>
-                    <span className="min-w-0 flex-1">{t.slice(2)}</span>
-                  </div>
-                );
-              }
-              return (
-                <p key={li} className="whitespace-pre-wrap">
-                  {line}
-                </p>
-              );
-            })}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
 export function NoteCompareView({
   payload,
   isDark,
@@ -185,6 +82,7 @@ export function NoteCompareView({
   onSelectRelated,
   onOpenPdf,
   onFetchRaw,
+  onOpenExternal,
 }: NoteCompareViewProps) {
   const [activeTab, setActiveTab] = useState<"polished" | "raw">("polished");
   const [rawIdx, setRawIdx] = useState(0);
@@ -268,44 +166,56 @@ export function NoteCompareView({
     }
   }, [activeTab, activeSource?.path, loadRawSource]);
 
-  const loadedRaw = activeSource
+  const loadedRaw: RawNoteView | undefined = activeSource
     ? rawCache[activeSource.path] ?? preloadedMap[activeSource.path]
     : undefined;
 
-  const title = polished?.title || activeSource?.title || "笔记阅读";
+  const title = polished?.title || activeSource?.title || "笔记对照";
+
+  const handleOpenGitHub = (url: string) => {
+    if (onOpenExternal) {
+      onOpenExternal(url);
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  };
 
   const PolishedPane = (
-    <div className="space-y-2.5">
+    <div className="space-y-3">
       {polished ? (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
-              <Badge variant="secondary" className="gap-1 font-mono text-[10px]">
+              <Badge
+                variant="secondary"
+                className="gap-1 px-2 py-0.5 font-mono text-[10px]"
+              >
                 <Sparkles className="size-3" />
                 {polished.path}
               </Badge>
-              {polished.citation && (
-                <Badge variant="outline" className="font-mono text-[10px]">
-                  {polished.citation}
-                </Badge>
+              {(polished.citations?.[0] || polished.citation) && (
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  {polished.citations?.[0] || polished.citation}
+                </span>
               )}
             </div>
+
             <div className="flex items-center gap-1">
               {polished.url && (
-                <a
-                  href={polished.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="h-7 gap-1 px-2 text-[11px] text-muted-foreground"
+                  onClick={() => handleOpenGitHub(polished.url!)}
                 >
                   <ExternalLink className="size-3" />
                   GitHub
-                </a>
+                </Button>
               )}
               <Button
-                variant="outline"
+                variant="secondary"
                 size="xs"
-                className="h-6 gap-1 px-2 text-[11px]"
+                className="h-7 gap-1 px-2 text-[11px]"
                 onClick={() =>
                   downloadMarkdownFile(
                     polished.slug || "wiki-note",
@@ -320,12 +230,12 @@ export function NoteCompareView({
           </div>
 
           {polished.tags && polished.tags.length > 0 && (
-            <div className="flex flex-wrap gap-1">
+            <div className="flex flex-wrap gap-1.5">
               {polished.tags.map((tag) => (
                 <Badge
                   key={tag}
-                  variant="outline"
-                  className="px-1.5 py-0 text-[10px] text-muted-foreground"
+                  variant="secondary"
+                  className="bg-muted/70 px-2 py-0.5 text-[10px] font-normal text-muted-foreground"
                 >
                   #{tag}
                 </Badge>
@@ -333,12 +243,20 @@ export function NoteCompareView({
             </div>
           )}
 
-          <div className="max-h-[460px] overflow-y-auto rounded-lg border bg-card p-3">
-            <MarkdownBlock text={polished.markdown} />
+          <div className="max-h-[540px] overflow-y-auto rounded-xl bg-card/60 p-4">
+            <MarkdownRenderer
+              markdown={polished.markdown}
+              onSelectWikiSlug={
+                onSelectRelated
+                  ? (slug) => onSelectRelated(`wiki/${slug}.md`)
+                  : undefined
+              }
+              onOpenExternal={onOpenExternal}
+            />
           </div>
         </>
       ) : (
-        <div className="rounded-lg border py-6 text-center text-xs text-muted-foreground">
+        <div className="rounded-xl bg-card/45 py-8 text-center text-xs text-muted-foreground">
           暂无对应的共享 Wiki 概念页
         </div>
       )}
@@ -346,7 +264,7 @@ export function NoteCompareView({
   );
 
   const RawPane = (
-    <div className="space-y-2.5">
+    <div className="space-y-3">
       {rawSources.length > 1 && (
         <div className="flex flex-wrap gap-1.5">
           {rawSources.map((r, i) => {
@@ -358,10 +276,10 @@ export function NoteCompareView({
                 type="button"
                 onClick={() => setRawIdx(i)}
                 className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px]",
+                  "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors",
                   i === rawIdx
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border bg-secondary/70",
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-muted/70 text-foreground/85 hover:bg-muted",
                 )}
               >
                 <span
@@ -378,9 +296,12 @@ export function NoteCompareView({
 
       {activeSource ? (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
-              <Badge variant="outline" className="gap-1 font-mono text-[10px]">
+              <Badge
+                variant="secondary"
+                className="gap-1 px-2 py-0.5 font-mono text-[10px]"
+              >
                 <FileText className="size-3" />
                 {activeSource.path}
               </Badge>
@@ -390,21 +311,21 @@ export function NoteCompareView({
             </div>
             <div className="flex items-center gap-1">
               {activeSource.url && (
-                <a
-                  href={activeSource.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="h-7 gap-1 px-2 text-[11px] text-muted-foreground"
+                  onClick={() => handleOpenGitHub(activeSource.url!)}
                 >
                   <ExternalLink className="size-3" />
                   GitHub
-                </a>
+                </Button>
               )}
               {loadedRaw && (
                 <Button
-                  variant="outline"
+                  variant="secondary"
                   size="xs"
-                  className="h-6 gap-1 px-2 text-[11px]"
+                  className="h-7 gap-1 px-2 text-[11px]"
                   onClick={() => {
                     const fname =
                       activeSource.path.split("/").pop() || "raw-note.md";
@@ -419,26 +340,34 @@ export function NoteCompareView({
           </div>
 
           {rawLoadingPath === activeSource.path && !loadedRaw ? (
-            <div className="flex items-center justify-center gap-2 rounded-lg border bg-muted/30 py-10 text-xs text-muted-foreground">
+            <div className="flex items-center justify-center gap-2 rounded-xl bg-card/50 py-10 text-xs text-muted-foreground">
               <Loader2 className="size-3.5 animate-spin" />
               正在按需拉取 @{activeSource.member_id} 的原始笔记…
             </div>
           ) : rawError && !loadedRaw ? (
-            <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
+            <div className="rounded-xl bg-destructive/10 p-3.5 text-xs text-destructive">
               拉取原始笔记失败：{rawError}
             </div>
           ) : loadedRaw ? (
-            <div className="max-h-[460px] overflow-y-auto rounded-lg border bg-muted/30 p-3">
-              <MarkdownBlock text={loadedRaw.markdown} />
+            <div className="max-h-[540px] overflow-y-auto rounded-xl bg-card/60 p-4">
+              <MarkdownRenderer
+                markdown={loadedRaw.markdown}
+                onSelectWikiSlug={
+                  onSelectRelated
+                    ? (slug) => onSelectRelated(`wiki/${slug}.md`)
+                    : undefined
+                }
+                onOpenExternal={onOpenExternal}
+              />
             </div>
           ) : (
-            <div className="rounded-lg border py-6 text-center text-xs text-muted-foreground">
+            <div className="rounded-xl bg-card/45 py-8 text-center text-xs text-muted-foreground">
               等待加载原稿内容…
             </div>
           )}
         </>
       ) : (
-        <div className="rounded-lg border py-6 text-center text-xs text-muted-foreground">
+        <div className="rounded-xl bg-card/45 py-8 text-center text-xs text-muted-foreground">
           未关联原始投递笔记
         </div>
       )}
@@ -446,110 +375,111 @@ export function NoteCompareView({
   );
 
   return (
-    <Card className="mx-auto w-full max-w-4xl gap-0 overflow-hidden py-0 shadow-xs">
-      <CardHeader className="border-b px-3.5 py-2.5">
-        <CardTitle className="flex items-center justify-between gap-2 text-xs font-semibold sm:text-sm">
-          <div className="flex min-w-0 items-center gap-2">
-            {canGoBack && (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label="返回看板"
-                onClick={onBack}
+    <div className="mx-auto w-full max-w-4xl space-y-3">
+      {/* Borderless header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+        <div className="flex min-w-0 items-center gap-2">
+          {canGoBack && (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+              aria-label="返回"
+              onClick={onBack}
+            >
+              <ArrowLeft className="size-3.5" />
+              <span>返回</span>
+            </Button>
+          )}
+          <h1 className="truncate text-sm font-semibold tracking-tight sm:text-base">
+            {title}
+          </h1>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {(polished?.contributors || []).map((cid) => {
+            const m = memberMap[cid];
+            if (!m) return null;
+            return (
+              <Badge
+                key={cid}
+                variant="secondary"
+                className="gap-1.5 px-2 py-0.5 text-[11px] font-medium"
               >
-                <ArrowLeft className="size-3.5" />
-              </Button>
-            )}
-            <span className="truncate">{title}</span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            {(polished?.contributors || []).map((cid) => {
-              const m = memberMap[cid];
-              if (!m) return null;
+                <span
+                  className="size-2 rounded-full"
+                  style={{
+                    background: isDark ? m.dark_color : m.light_color,
+                  }}
+                />
+                {m.display_name}
+              </Badge>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Borderless Tabs */}
+      <Tabs
+        value={activeTab}
+        onValueChange={(v) => setActiveTab(v === "raw" ? "raw" : "polished")}
+        className="gap-3"
+      >
+        <TabsList className="grid h-9 w-full grid-cols-2 rounded-xl bg-muted/65 p-1">
+          <TabsTrigger value="polished" className="rounded-lg text-xs">
+            润色笔记
+          </TabsTrigger>
+          <TabsTrigger value="raw" className="rounded-lg text-xs">
+            原始笔记 ({rawSources.length})
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="polished">{PolishedPane}</TabsContent>
+        <TabsContent value="raw">{RawPane}</TabsContent>
+      </Tabs>
+
+      {/* Borderless related chips */}
+      {payload.related && payload.related.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-card/45 px-3 py-2.5">
+          <span className="text-[11px] text-muted-foreground">关联：</span>
+          {payload.related.map((node) => {
+            if (node.kind === "book" && onOpenPdf) {
+              const pMatch = polished?.citation?.match(/p\.(\d+)/i);
+              const citedPage = pMatch ? Number.parseInt(pMatch[1], 10) : undefined;
               return (
-                <Badge
-                  key={cid}
+                <Button
+                  key={node.id}
                   variant="secondary"
-                  className="gap-1 px-1.5 py-0 text-[10px]"
+                  size="xs"
+                  className="h-6 gap-1 px-2 text-[11px]"
+                  onClick={() =>
+                    onOpenPdf(node.id.replace(/^book:/, ""), citedPage)
+                  }
                 >
-                  <span
-                    className="size-2 rounded-full"
-                    style={{
-                      background: isDark ? m.dark_color : m.light_color,
-                    }}
-                  />
-                  {m.display_name}
-                </Badge>
+                  <BookOpen className="size-3" />
+                  {node.label}
+                  {citedPage ? ` p.${citedPage}` : ""}
+                </Button>
               );
-            })}
-          </div>
-        </CardTitle>
-      </CardHeader>
-
-      <CardContent className="space-y-3 p-3.5">
-        <Tabs
-          value={activeTab}
-          onValueChange={(v) => setActiveTab(v === "raw" ? "raw" : "polished")}
-          className="gap-2.5"
-        >
-          <TabsList className="grid h-8 w-full grid-cols-2">
-            <TabsTrigger value="polished" className="text-xs">
-              润色笔记
-            </TabsTrigger>
-            <TabsTrigger value="raw" className="text-xs">
-              原始笔记 ({rawSources.length})
-            </TabsTrigger>
-          </TabsList>
-          <TabsContent value="polished">{PolishedPane}</TabsContent>
-          <TabsContent value="raw">{RawPane}</TabsContent>
-        </Tabs>
-
-        {payload.related && payload.related.length > 0 && (
-          <>
-            <Separator />
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] text-muted-foreground">关联：</span>
-              {payload.related.map((node) => {
-                if (node.kind === "book" && onOpenPdf) {
-                  const pMatch = polished?.citation?.match(/p\.(\d+)/i);
-                  const citedPage = pMatch ? Number.parseInt(pMatch[1], 10) : undefined;
-                  return (
-                    <Button
-                      key={node.id}
-                      variant="secondary"
-                      size="xs"
-                      className="h-6 gap-1 px-2 text-[11px]"
-                      onClick={() =>
-                        onOpenPdf(node.id.replace(/^book:/, ""), citedPage)
-                      }
-                    >
-                      <BookOpen className="size-3" />
-                      {node.label}
-                      {citedPage ? ` p.${citedPage}` : ""}
-                    </Button>
-                  );
-                }
-                return (
-                  <Button
-                    key={node.id}
-                    variant="outline"
-                    size="xs"
-                    className="h-6 px-2 text-[11px]"
-                    disabled={!(onSelectRelated && node.kind === "concept" && node.path)}
-                    onClick={() => {
-                      if (onSelectRelated && node.kind === "concept" && node.path) {
-                        onSelectRelated(node.path);
-                      }
-                    }}
-                  >
-                    {node.label}
-                  </Button>
-                );
-              })}
-            </div>
-          </>
-        )}
-      </CardContent>
-    </Card>
+            }
+            return (
+              <Button
+                key={node.id}
+                variant="ghost"
+                size="xs"
+                className="h-6 bg-muted/60 px-2 text-[11px] hover:bg-muted"
+                disabled={!(onSelectRelated && node.kind === "concept" && node.path)}
+                onClick={() => {
+                  if (onSelectRelated && node.kind === "concept" && node.path) {
+                    onSelectRelated(node.path);
+                  }
+                }}
+              >
+                {node.label}
+              </Button>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }

@@ -319,7 +319,8 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                     "query": { "type": "string", "description": "Search keyword for view='note' or book match for view='pdf'" },
                     "book_slug": { "type": "string", "description": "Cataloged book slug for view='pdf'" },
                     "page": { "type": "integer", "description": "1-based PDF page number for view='pdf'" },
-                    "chapter_num": { "type": "integer", "description": "1-based chapter number for view='pdf'" }
+                    "chapter_num": { "type": "integer", "description": "1-based chapter number for view='pdf'" },
+                    "update_focus": { "type": "boolean", "default": true, "description": "Set false for UI-initiated clicks so background focus polling never pulls the user back after returning." }
                 }
             },
             "_meta": {
@@ -333,11 +334,12 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
         json!({
             "name": "explore",
-            "description": "Open the full-screen CoLib Pixel RPG Knowledge Continent (explore mode) with timeline replay, fogged knowledge gap ruins, and slide-over reader.",
+            "description": "Open the full-screen CoLib Global Showcase Workspace (default view='global') or Pixel RPG Knowledge Continent (view='pixel') with timeline replay, fogged knowledge gap ruins, and mounted reader.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "focus_slug": { "type": "string", "description": "Optional wiki/book/gap slug to center the pixel continent camera on" }
+                    "view": { "type": "string", "enum": ["global", "pixel"], "default": "global" },
+                    "focus_slug": { "type": "string", "description": "Optional wiki/gap slug to focus on" }
                 }
             },
             "_meta": {
@@ -820,11 +822,12 @@ async fn call_tool(
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .or_else(|| args["path"].as_str().map(str::trim).filter(|s| !s.is_empty()));
+                    let update_focus = args["update_focus"].as_bool().unwrap_or(true);
                     let payload = service.inspect_note_on_demand(
                         member,
                         target_or_path,
                         args["query"].as_str(),
-                        true,
+                        update_focus,
                     )?;
                     let polished_line = payload
                         .polished
@@ -886,20 +889,27 @@ async fn call_tool(
                 .iter()
                 .filter(|n| n.kind == "gap")
                 .count();
+            let requested_view = args["view"].as_str().map(str::trim).unwrap_or("global");
+            let mode = if requested_view == "pixel" {
+                "explore"
+            } else {
+                "global"
+            };
             let focus_slug = args["focus_slug"]
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
             let summary = format!(
-                "CoLib 像素知识大陆（探索模式）· {} 座概念建筑 · {} 处迷雾废墟 · {} 个待解悬赏",
+                "CoLib {} · {} 篇 Wiki 节点 · {} 处待补缺口 · {} 个待解悬赏",
+                if mode == "explore" { "像素探索大陆" } else { "全屏协同展台" },
                 concept_count,
                 gap_count,
                 dash.bounties.iter().filter(|b| b.status == "open").count()
             );
             let mut sc = serde_json::to_value(&dash)?;
             if let Some(obj) = sc.as_object_mut() {
-                obj.insert("mode".to_string(), json!("explore"));
+                obj.insert("mode".to_string(), json!(mode));
                 if let Some(fs) = focus_slug {
                     obj.insert("focus_slug".to_string(), json!(fs));
                 }

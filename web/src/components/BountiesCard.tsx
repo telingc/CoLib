@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Check } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpRight, Check, Layers } from "lucide-react";
 import { HalftoneGeoCover } from "@/components/HalftoneGeoCover";
 import { Button } from "@/components/ui/button";
 import type { BountyEntry, DashboardMember } from "@/lib/types";
@@ -15,6 +15,7 @@ interface BountiesCardProps {
   compact?: boolean;
   onSelectBounty?: (bountyId: string) => void;
   onClaim?: (bountyId: string) => void;
+  onOpenAllBounties?: () => void;
 }
 
 export function BountiesCard({
@@ -27,14 +28,15 @@ export function BountiesCard({
   compact = false,
   onSelectBounty,
   onClaim,
+  onOpenAllBounties,
 }: BountiesCardProps) {
   const gridRef = useRef<HTMLDivElement | null>(null);
-  const [gridWidth, setGridWidth] = useState<number>(compact ? 340 : 620);
+  const [gridWidth, setGridWidth] = useState<number>(compact ? 340 : 540);
 
   useEffect(() => {
     const el = gridRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    setGridWidth(el.getBoundingClientRect().width || (compact ? 340 : 620));
+    setGridWidth(el.getBoundingClientRect().width || (compact ? 340 : 540));
     const obs = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width;
       if (w && w > 0) setGridWidth(w);
@@ -44,23 +46,39 @@ export function BountiesCard({
   }, [compact]);
 
   const activeMember = hoveredMemberId ?? filterMemberId;
-  const list = compact ? bounties.slice(0, 6) : bounties;
-  const colsClass =
-    gridWidth >= 720
-      ? "grid-cols-3"
-      : gridWidth >= 290
-        ? "grid-cols-2"
-        : "grid-cols-1";
+
+  const { topThree, openCount, extraCount } = useMemo(() => {
+    const sorted = [...bounties].sort((a, b) => {
+      const sa = a.status === "open" ? 0 : 1;
+      const sb = b.status === "open" ? 0 : 1;
+      if (sa !== sb) return sa - sb;
+      return (b.created_at || "").localeCompare(a.created_at || "");
+    });
+    return {
+      topThree: sorted.slice(0, 3),
+      openCount: bounties.filter((b) => b.status === "open").length,
+      extraCount: Math.max(0, sorted.length - 3),
+    };
+  }, [bounties]);
+
+  const colsClass = gridWidth >= 270 ? "grid-cols-2" : "grid-cols-1";
 
   return (
     <section aria-label="问题悬赏" ref={gridRef} className="w-full">
-      {list.length === 0 ? (
-        <div className="rounded-xl bg-card/45 py-6 text-center text-xs text-muted-foreground">
-          暂无待解悬赏
+      {topThree.length === 0 ? (
+        <div
+          onClick={onOpenAllBounties}
+          className={cn(
+            "flex flex-col items-center justify-center gap-1.5 rounded-xl bg-card/45 py-6 text-center text-xs text-muted-foreground",
+            onOpenAllBounties && "cursor-pointer transition-colors hover:bg-card/75",
+          )}
+        >
+          <Layers className="size-4 opacity-70" />
+          <span>暂无悬赏 · 点击进入悬赏广场</span>
         </div>
       ) : (
         <div className={cn("grid gap-2.5", colsClass)}>
-          {list.map((b) => {
+          {topThree.map((b) => {
             const am = memberMap[b.author_id];
             const sm = b.solved_by ? memberMap[b.solved_by] : null;
             const authorColor = am
@@ -85,10 +103,10 @@ export function BountiesCard({
                 key={b.id}
                 onClick={() => onSelectBounty?.(b.id)}
                 className={cn(
-                  "flex flex-col overflow-hidden rounded-xl bg-card/60 transition-all hover:bg-card/90",
+                  "flex flex-col overflow-hidden rounded-xl bg-card/60 transition-all duration-200 hover:bg-card/90",
                   onSelectBounty && "cursor-pointer",
                   isActive && "ring-1 ring-ring",
-                  dimmed && "opacity-25",
+                  dimmed && "opacity-30",
                 )}
               >
                 <div className="relative aspect-[2/1] w-full overflow-hidden bg-muted/30">
@@ -164,6 +182,42 @@ export function BountiesCard({
               </div>
             );
           })}
+
+          {/* 4th tile: Gateway to complete bounties workspace */}
+          <button
+            type="button"
+            onClick={() => onOpenAllBounties?.()}
+            className="group flex cursor-pointer flex-col overflow-hidden rounded-xl bg-card/55 text-left transition-all duration-200 hover:bg-card/90"
+          >
+            <div className="relative aspect-[2/1] w-full overflow-hidden bg-muted/30">
+              <HalftoneGeoCover
+                seed={`colib-more-bounties-${bounties.length}`}
+                accentColor={isDark ? "#94a3b8" : "#475569"}
+                isDark={isDark}
+                className="h-full w-full opacity-80 transition-opacity group-hover:opacity-100"
+              />
+              <span className="absolute top-2 right-2 inline-flex size-6 items-center justify-center rounded-full bg-background/85 text-foreground backdrop-blur-xs transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5">
+                <ArrowUpRight className="size-3.5" />
+              </span>
+            </div>
+
+            <div className="flex flex-1 flex-col justify-between gap-1.5 p-2.5">
+              <div className="space-y-0.5">
+                <p className="text-xs font-semibold sm:text-[13px]">
+                  更多悬赏
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  {extraCount > 0
+                    ? `还有 ${extraCount} 条问题等待探索`
+                    : "进入完整悬赏列表与发榜"}
+                </p>
+              </div>
+              <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
+                <span>待解 {openCount}</span>
+                <span>共 {bounties.length} 条</span>
+              </div>
+            </div>
+          </button>
         </div>
       )}
     </section>

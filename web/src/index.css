@@ -78,9 +78,22 @@
 @layer base {
   * {
     @apply border-border outline-ring/50;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  *::-webkit-scrollbar {
+    display: none;
   }
   body {
     @apply bg-background text-foreground antialiased;
     font-family: var(--font-sans, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", sans-serif);
+  }
+  math {
+    font-size: 1.04em;
+  }
+  math[display="block"] {
+    display: block;
+    margin: 0.75rem 0;
+    overflow-x: auto;
   }
 }

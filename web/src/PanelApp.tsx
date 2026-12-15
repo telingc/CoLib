@@ -4,8 +4,9 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
-import { Moon, RotateCcw, Sun, X } from "lucide-react";
+import { Compass, Flame, Moon, RotateCcw, Sun, X } from "lucide-react";
 import { BountiesCard } from "@/components/BountiesCard";
+import { BountiesFullView } from "@/components/BountiesFullView";
 import { HeatmapCard } from "@/components/HeatmapCard";
 import { KnowledgeGraphCard } from "@/components/KnowledgeGraphCard";
 import { LibraryCard } from "@/components/LibraryCard";
@@ -15,19 +16,21 @@ import { PixelWorldExplore } from "@/components/PixelWorldExplore";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { FALLBACK_DASHBOARD } from "@/lib/sampleData";
-import type {
-  BountyEntry,
-  DashboardData,
-  DashboardMember,
-  FocusSyncResponse,
-  InspectPayload,
-  PdfPageResponse,
-  PdfViewPayload,
-  RawNoteView,
+import {
+  countDistinctMembers,
+  type BountyEntry,
+  type DashboardData,
+  type DashboardGraphNode,
+  type DashboardMember,
+  type FocusSyncResponse,
+  type InspectPayload,
+  type PdfPageResponse,
+  type PdfViewPayload,
+  type RawNoteView,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type PanelMode = "overview" | "explore" | "note" | "pdf";
+type PanelMode = "overview" | "global" | "explore" | "note" | "bounties" | "pdf";
 
 interface HostCaps {
   canSendMessage: boolean;
@@ -46,11 +49,31 @@ function isPdfPayload(sc: unknown): sc is PdfViewPayload {
   return (sc as { mode?: unknown }).mode === "pdf";
 }
 
+function findMatchingWikiNodeId(
+  bounty: BountyEntry | undefined,
+  nodes?: DashboardGraphNode[],
+): string | null {
+  if (!bounty || !Array.isArray(nodes)) return null;
+  const bSec = bounty.citation?.match(/§\s*(\d+(?:\.\d+)?)/)?.[1];
+  const bText = `${bounty.title} ${bounty.citation}`.toLowerCase();
+  const match = nodes.find((n) => {
+    if (n.kind !== "concept" && n.kind !== "gap") return false;
+    const slug = (n.slug ?? "").toLowerCase();
+    const slugSpaced = slug.replace(/-/g, " ");
+    if (slug && (bText.includes(slug) || bText.includes(slugSpaced))) return true;
+    if (bSec && n.citation && n.citation.includes(`§${bSec}`)) return true;
+    return false;
+  });
+  return match ? match.id : null;
+}
+
 export function PanelApp() {
   const [activeMode, setActiveMode] = useState<PanelMode>("overview");
   const [dashData, setDashData] = useState<DashboardData | null>(null);
   const [noteData, setNoteData] = useState<InspectPayload | null>(null);
   const [pdfData, setPdfData] = useState<PdfViewPayload | null>(null);
+  const [globalInlineNote, setGlobalInlineNote] = useState<InspectPayload | null>(null);
+  const [globalInlinePdf, setGlobalInlinePdf] = useState<PdfViewPayload | null>(null);
   const [isDark, setIsDark] = useState(false);
 
   // Cross-module shared state matrix
@@ -82,6 +105,7 @@ export function PanelApp() {
   const appRef = useRef<App | null>(null);
   const hasToolResultRef = useRef(false);
   const lastSyncedRevRef = useRef<number | null>(null);
+  const homeModeRef = useRef<"overview" | "global">("overview");
   const noticeTimerRef = useRef<number | null>(null);
   const standalone = typeof window !== "undefined" && window.parent === window;
 
@@ -107,6 +131,25 @@ export function PanelApp() {
 
   const isWide = viewportWidth >= 640;
 
+  const syncFocusRevNow = useCallback(async () => {
+    const app = appRef.current;
+    if (!app) return;
+    try {
+      const res = await app.callServerTool({
+        name: "app_focus",
+        arguments: {},
+      });
+      if (res.structuredContent) {
+        const sc = res.structuredContent as unknown as FocusSyncResponse;
+        if (typeof sc.rev === "number") {
+          lastSyncedRevRef.current = sc.rev;
+        }
+      }
+    } catch {
+      // Ignore transient focus sync error
+    }
+  }, []);
+
   const applyStructuredContent = useCallback((sc: unknown) => {
     if (!sc || typeof sc !== "object") return;
     hasToolResultRef.current = true;
@@ -123,7 +166,12 @@ export function PanelApp() {
       if (dd.mode === "explore") {
         setExploreFocusSlug(dd.focus_slug);
         setActiveMode("explore");
+      } else if (dd.mode === "global") {
+        homeModeRef.current = "global";
+        setExploreFocusSlug(dd.focus_slug);
+        setActiveMode("global");
       } else {
+        homeModeRef.current = "overview";
         setActiveMode("overview");
       }
     }
@@ -137,7 +185,7 @@ export function PanelApp() {
       return;
     }
 
-    const app = new App({ name: "CoLib", version: "0.3.0" }, {});
+    const app = new App({ name: "CoLib", version: "0.3.1" }, {});
     appRef.current = app;
 
     app.ontoolinput = () => {
@@ -204,20 +252,7 @@ export function PanelApp() {
           }
         }, 250);
 
-        // Seed initial focus rev without hijacking the overview view
-        void app
-          .callServerTool({
-            name: "app_focus",
-            arguments: {},
-          })
-          .then((res) => {
-            if (disposed || !res.structuredContent) return;
-            const sc = res.structuredContent as unknown as FocusSyncResponse;
-            if (typeof sc.rev === "number") {
-              lastSyncedRevRef.current = sc.rev;
-            }
-          })
-          .catch(() => {});
+        void syncFocusRevNow();
       } catch (e) {
         if (!disposed) {
           setStatusError(e instanceof Error ? e.message : String(e));
@@ -229,7 +264,7 @@ export function PanelApp() {
       disposed = true;
       appRef.current = null;
     };
-  }, [applyStructuredContent]);
+  }, [applyStructuredContent, syncFocusRevNow]);
 
   const activeData = dashData ?? FALLBACK_DASHBOARD;
 
@@ -249,6 +284,11 @@ export function PanelApp() {
     }
     return activeData.today || heatmap[heatmap.length - 1]?.date || "";
   }, [selectedDate, heatmap, activeData.today]);
+
+  const todayCount = useMemo(() => {
+    const last = heatmap[heatmap.length - 1];
+    return last ? countDistinctMembers(last.entries) : 0;
+  }, [heatmap]);
 
   const callDashboard = useCallback(
     async (args: Record<string, unknown>) => {
@@ -277,13 +317,13 @@ export function PanelApp() {
     [applyStructuredContent],
   );
 
-  // Lightweight focus sync: follows chat `read`/`commit` into the sidebar without interrupting explore mode
+  // Follow chat `read`/`commit` ONLY when sitting on the companion `overview` sidebar
   useEffect(() => {
     if (window.parent === window) return;
+    if (activeMode !== "overview") return;
     const timer = window.setInterval(() => {
       const app = appRef.current;
       if (!app || document.visibilityState !== "visible") return;
-      if (activeMode === "explore") return;
       const sinceRev = lastSyncedRevRef.current ?? 0;
       void app
         .callServerTool({
@@ -296,7 +336,11 @@ export function PanelApp() {
           if (typeof sc.rev === "number" && sc.rev > sinceRev) {
             lastSyncedRevRef.current = sc.rev;
             if (sc.changed && sc.focus?.kind === "note" && sc.focus.target) {
-              void callDashboard({ view: "note", target: sc.focus.target });
+              void callDashboard({
+                view: "note",
+                target: sc.focus.target,
+                update_focus: false,
+              });
             }
           }
         })
@@ -346,6 +390,22 @@ export function PanelApp() {
     }
     return sc.pdf_base64;
   }, []);
+
+  const openExternalUrl = useCallback(
+    async (url: string) => {
+      const app = appRef.current;
+      if (app && hostCaps.canOpenLink) {
+        try {
+          const res = await app.openLink({ url });
+          if (!res.isError) return;
+        } catch {
+          // Fallback below
+        }
+      }
+      window.open(url, "_blank", "noopener,noreferrer");
+    },
+    [hostCaps.canOpenLink],
+  );
 
   const sendUserAction = useCallback(
     async (text: string, fallbackNotice?: string) => {
@@ -399,8 +459,8 @@ export function PanelApp() {
     setGapCitation("");
   }, []);
 
-  const handleSubmitGapBountyDirect = useCallback(
-    async (gapSlug: string, title: string, citation?: string) => {
+  const handleSubmitBountyDirect = useCallback(
+    async (gapSlug: string | undefined, title: string, citation?: string) => {
       const app = appRef.current;
       if (!app) {
         const nextId = `Q-${String((activeData.bounties?.length ?? 0) + 1).padStart(3, "0")}`;
@@ -426,7 +486,7 @@ export function PanelApp() {
         arguments: {
           title,
           citation: citation || undefined,
-          gap_slug: gapSlug,
+          gap_slug: gapSlug || undefined,
         },
       });
       if (res.isError) {
@@ -456,7 +516,7 @@ export function PanelApp() {
       }
       const res = await app.callServerTool({
         name: "dashboard",
-        arguments: { view: "note", path },
+        arguments: { view: "note", path, update_focus: false },
       });
       if (res.isError || !res.structuredContent) {
         const msg =
@@ -499,7 +559,7 @@ export function PanelApp() {
     setGapSubmitting(true);
     setStatusError(null);
     try {
-      await handleSubmitGapBountyDirect(
+      await handleSubmitBountyDirect(
         gapModalSlug,
         gapTitle.trim(),
         gapCitation.trim() || undefined,
@@ -510,7 +570,7 @@ export function PanelApp() {
     } finally {
       setGapSubmitting(false);
     }
-  }, [gapModalSlug, gapTitle, gapCitation, handleSubmitGapBountyDirect]);
+  }, [gapModalSlug, gapTitle, gapCitation, handleSubmitBountyDirect]);
 
   const handleDirectRevert = useCallback(
     async (commitHash: string) => {
@@ -551,14 +611,35 @@ export function PanelApp() {
   );
 
   const handleInspectPath = useCallback(
-    (path: string) => {
-      void callDashboard({ view: "note", path });
+    async (path: string) => {
+      if (activeMode === "global") {
+        try {
+          const payload = await loadNoteForDrawer(path);
+          setGlobalInlinePdf(null);
+          setGlobalInlineNote(payload);
+        } catch (e) {
+          setStatusError(e instanceof Error ? e.message : String(e));
+        }
+        return;
+      }
+      await callDashboard({ view: "note", path, update_focus: false });
+      void syncFocusRevNow();
     },
-    [callDashboard],
+    [activeMode, loadNoteForDrawer, callDashboard, syncFocusRevNow],
   );
 
   const handleOpenPdf = useCallback(
-    (bookSlug: string, page?: number) => {
+    async (bookSlug: string, page?: number) => {
+      if (activeMode === "global") {
+        try {
+          const payload = await loadPdfForDrawer(bookSlug, page);
+          setGlobalInlineNote(null);
+          setGlobalInlinePdf(payload);
+        } catch (e) {
+          setStatusError(e instanceof Error ? e.message : String(e));
+        }
+        return;
+      }
       const args: Record<string, unknown> = {
         view: "pdf",
         book_slug: bookSlug,
@@ -566,15 +647,17 @@ export function PanelApp() {
       if (page && page >= 1) args.page = page;
       void callDashboard(args);
     },
-    [callDashboard],
+    [activeMode, loadPdfForDrawer, callDashboard],
   );
 
-  const handleBackToOverview = useCallback(() => {
-    setActiveMode("overview");
+  const handleBackToHome = useCallback(() => {
+    void syncFocusRevNow();
+    const targetHome = homeModeRef.current;
+    setActiveMode(targetHome);
     if (!dashData) {
       void callDashboard({ view: "overview" });
     }
-  }, [dashData, callDashboard]);
+  }, [dashData, callDashboard, syncFocusRevNow]);
 
   if (activeMode === "explore") {
     return (
@@ -583,7 +666,7 @@ export function PanelApp() {
         memberMap={memberMap}
         isDark={isDark}
         focusSlug={exploreFocusSlug}
-        onExitExplore={handleBackToOverview}
+        onExitExplore={handleBackToHome}
         onLoadNote={appRef.current ? loadNoteForDrawer : undefined}
         onFetchRaw={appRef.current ? fetchRawNote : undefined}
         onLoadPdf={appRef.current ? loadPdfForDrawer : undefined}
@@ -593,7 +676,9 @@ export function PanelApp() {
             `请用 CoLib 下载脚本把书籍 \`${bookId}\` 下载到我本地。`,
           )
         }
-        onOpenGapBounty={handleSubmitGapBountyDirect}
+        onOpenGapBounty={(gapSlug, title, citation) =>
+          handleSubmitBountyDirect(gapSlug, title, citation)
+        }
         onClaimBounty={(bid) =>
           void sendUserAction(
             `请帮我调取悬赏 ${bid} 的关联资料，我想接榜解答。`,
@@ -604,6 +689,28 @@ export function PanelApp() {
             ? (label, text) => void attachModelContext(label, text)
             : undefined
         }
+      />
+    );
+  }
+
+  if (activeMode === "bounties") {
+    return (
+      <BountiesFullView
+        bounties={activeData.bounties || []}
+        members={activeData.members || []}
+        memberMap={memberMap}
+        isDark={isDark}
+        canAttachContext={hostCaps.canUpdateModelContext}
+        onBack={handleBackToHome}
+        onClaim={(bid) =>
+          void sendUserAction(
+            `请帮我调取悬赏 ${bid} 的关联资料，我想接榜解答。`,
+          )
+        }
+        onOpenBounty={(title, citation) =>
+          handleSubmitBountyDirect(undefined, title, citation)
+        }
+        onAttachContext={(label, text) => void attachModelContext(label, text)}
       />
     );
   }
@@ -621,7 +728,7 @@ export function PanelApp() {
             payload={pdfData}
             fetchPage={fetchPdfPage}
             canGoBack
-            onBack={handleBackToOverview}
+            onBack={handleBackToHome}
             onDownloadBook={(bookId) =>
               void sendUserAction(
                 `请用 CoLib 下载脚本把书籍 \`${bookId}\` 下载到我本地。`,
@@ -646,11 +753,261 @@ export function PanelApp() {
             payload={noteData}
             isDark={isDark}
             canGoBack
-            onBack={handleBackToOverview}
-            onSelectRelated={handleInspectPath}
-            onOpenPdf={handleOpenPdf}
+            onBack={handleBackToHome}
+            onSelectRelated={(p) => void handleInspectPath(p)}
+            onOpenPdf={(slug, pg) => void handleOpenPdf(slug, pg)}
             onFetchRaw={fetchRawNote}
+            onOpenExternal={(u) => void openExternalUrl(u)}
           />
+        </div>
+      </div>
+    );
+  }
+
+  const FooterBar = (
+    <footer className="flex items-center justify-between gap-2 rounded-xl bg-card/45 px-3 py-2 text-[11px]">
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        {activeData.latest_receipt ? (
+          <>
+            <Badge
+              variant="secondary"
+              className="shrink-0 px-1.5 py-0 font-mono text-[10px]"
+            >
+              {activeData.latest_receipt.commit_hash}
+            </Badge>
+            <span className="truncate text-muted-foreground">
+              {activeData.latest_receipt.reverted ? "已回滚 · " : ""}
+              {activeData.latest_receipt.text}
+            </span>
+            {!activeData.latest_receipt.reverted && (
+              <Button
+                variant="ghost"
+                size="xs"
+                className="h-5 shrink-0 gap-1 px-1.5 text-[10px] text-destructive hover:text-destructive"
+                onClick={() =>
+                  void handleDirectRevert(
+                    activeData.latest_receipt!.commit_hash,
+                  )
+                }
+              >
+                <RotateCcw className="size-2.5" />
+                回滚
+              </Button>
+            )}
+          </>
+        ) : (
+          <span className="text-muted-foreground/80">回执：暂无</span>
+        )}
+      </div>
+      <span className="shrink-0 text-xs font-semibold tracking-tight text-muted-foreground/85 select-none">
+        CoLib
+      </span>
+    </footer>
+  );
+
+  // Full-Canvas Global Showcase Workspace (triggered from left sidebar plugin entry)
+  if (activeMode === "global") {
+    return (
+      <div className="min-h-screen bg-background p-4 text-foreground sm:p-6">
+        <div className="mx-auto w-full max-w-7xl space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <div className="flex items-center gap-2.5">
+              <Badge variant="secondary" className="gap-1.5 px-2.5 py-1 text-xs">
+                <Flame className="size-3.5" />
+                <span>今日 {todayCount} 人在学 · 连学 {activeData.streak || 0} 天</span>
+              </Badge>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="secondary"
+                size="xs"
+                className="h-7 gap-1.5 px-2.5 text-xs"
+                onClick={() => setActiveMode("explore")}
+              >
+                <Compass className="size-3.5" />
+                像素探索大陆
+              </Button>
+              {standalone && (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Toggle theme"
+                  onClick={() => setIsDark((v) => !v)}
+                >
+                  {isDark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {statusError && (
+            <div className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              {statusError}
+            </div>
+          )}
+
+          {statusNotice && (
+            <div className="rounded-lg bg-card/85 px-3 py-1.5 text-xs text-foreground shadow-xs">
+              {statusNotice}
+            </div>
+          )}
+
+          <div className="grid items-start gap-4 lg:grid-cols-12">
+            {/* Left Canvas: Wiki 3-Column Graph + Locked Heatmap */}
+            <div className="space-y-4 lg:col-span-7">
+              <KnowledgeGraphCard
+                graph={activeData.graph}
+                memberMap={memberMap}
+                filterMemberId={filterMemberId}
+                hoveredMemberId={hoveredMemberId}
+                activeDate={hoveredDate || selectedDate || null}
+                selectedNodeId={selectedNodeId}
+                isDark={isDark}
+                compact={false}
+                canAttachContext={hostCaps.canUpdateModelContext}
+                onSelectNode={setSelectedNodeId}
+                onInspect={(p) => void handleInspectPath(p)}
+                onOpenGapBounty={handleOpenGapModal}
+                onAttachContext={(label, text) => void attachModelContext(label, text)}
+                onEnterExplore={(slug) => {
+                  setExploreFocusSlug(slug);
+                  setActiveMode("explore");
+                }}
+              />
+
+              <HeatmapCard
+                members={activeData.members || []}
+                memberMap={memberMap}
+                heatmap={heatmap}
+                activities={activeData.activities || []}
+                filterMemberId={filterMemberId}
+                hoveredMemberId={hoveredMemberId}
+                selectedDate={effectiveDate}
+                hoveredDate={hoveredDate}
+                isDark={isDark}
+                compact={false}
+                onFilterMember={setFilterMemberId}
+                onHoverMember={setHoveredMemberId}
+                onSelectDate={setSelectedDate}
+                onHoverDate={setHoveredDate}
+                onInspect={(p) => void handleInspectPath(p)}
+              />
+            </div>
+
+            {/* Right Workspace: Inline Note/PDF Reader OR 3+1 Bounties + Library */}
+            <div className="space-y-4 lg:col-span-5">
+              {gapModalSlug && (
+                <div className="space-y-2 rounded-xl bg-card/85 p-3 shadow-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold">
+                      从缺口 <span className="font-mono">{gapModalSlug}</span> 发起悬赏
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="关闭"
+                      onClick={() => setGapModalSlug(null)}
+                      className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={gapTitle}
+                    onChange={(e) => setGapTitle(e.target.value)}
+                    placeholder="悬赏问题描述"
+                    className="w-full rounded-lg bg-muted/60 px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-ring"
+                  />
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={gapCitation}
+                      onChange={(e) => setGapCitation(e.target.value)}
+                      placeholder="可选参考出处（如 《Griffiths 4e》§3.1）"
+                      className="min-w-0 flex-1 rounded-lg bg-muted/60 px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-ring"
+                    />
+                    <Button
+                      variant="default"
+                      size="xs"
+                      disabled={gapSubmitting || !gapTitle.trim()}
+                      className="h-7 px-3 text-xs"
+                      onClick={() => void handleSubmitGapBounty()}
+                    >
+                      {gapSubmitting ? "提交中…" : "发布悬赏"}
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {globalInlineNote ? (
+                <NoteCompareView
+                  payload={globalInlineNote}
+                  isDark={isDark}
+                  canGoBack
+                  onBack={() => setGlobalInlineNote(null)}
+                  onSelectRelated={(p) => void handleInspectPath(p)}
+                  onOpenPdf={(slug, pg) => void handleOpenPdf(slug, pg)}
+                  onFetchRaw={fetchRawNote}
+                  onOpenExternal={(u) => void openExternalUrl(u)}
+                />
+              ) : globalInlinePdf ? (
+                <PdfViewer
+                  payload={globalInlinePdf}
+                  fetchPage={fetchPdfPage}
+                  canGoBack
+                  onBack={() => setGlobalInlinePdf(null)}
+                  onDownloadBook={(bookId) =>
+                    void sendUserAction(
+                      `请用 CoLib 下载脚本把书籍 \`${bookId}\` 下载到我本地。`,
+                    )
+                  }
+                />
+              ) : (
+                <>
+                  <BountiesCard
+                    bounties={activeData.bounties || []}
+                    memberMap={memberMap}
+                    filterMemberId={filterMemberId}
+                    hoveredMemberId={hoveredMemberId}
+                    activeBountyId={activeBountyId}
+                    isDark={isDark}
+                    compact={false}
+                    onSelectBounty={(bid) => {
+                      const nextActive = activeBountyId === bid ? null : bid;
+                      setActiveBountyId(nextActive);
+                      const bounty = (activeData.bounties || []).find((b) => b.id === bid);
+                      setSelectedNodeId(
+                        nextActive
+                          ? findMatchingWikiNodeId(bounty, activeData.graph?.nodes)
+                          : null,
+                      );
+                    }}
+                    onClaim={(bid) =>
+                      void sendUserAction(
+                        `请帮我调取悬赏 ${bid} 的关联资料，我想接榜解答。`,
+                      )
+                    }
+                    onOpenAllBounties={() => setActiveMode("bounties")}
+                  />
+
+                  <LibraryCard
+                    books={activeData.books || []}
+                    memberMap={memberMap}
+                    isDark={isDark}
+                    compact={false}
+                    onOpenBook={(bookId) => void handleOpenPdf(bookId)}
+                    onDownloadBook={(bookId) =>
+                      void sendUserAction(
+                        `请用 CoLib 下载脚本把书籍 \`${bookId}\` 下载到我本地。`,
+                      )
+                    }
+                  />
+                </>
+              )}
+            </div>
+          </div>
+
+          {FooterBar}
         </div>
       </div>
     );
@@ -660,7 +1017,18 @@ export function PanelApp() {
     <div className="min-h-screen bg-background p-2.5 text-foreground sm:p-4">
       <div className="mx-auto w-full max-w-6xl space-y-3">
         {standalone && (
-          <div className="flex justify-end px-1">
+          <div className="flex justify-end gap-1 px-1">
+            <Button
+              variant="ghost"
+              size="xs"
+              className="h-7 gap-1 px-2 text-xs"
+              onClick={() => {
+                homeModeRef.current = "global";
+                setActiveMode("global");
+              }}
+            >
+              全屏展台
+            </Button>
             <Button
               variant="ghost"
               size="icon-xs"
@@ -695,7 +1063,7 @@ export function PanelApp() {
           compact={!isWide}
           canAttachContext={hostCaps.canUpdateModelContext}
           onSelectNode={setSelectedNodeId}
-          onInspect={handleInspectPath}
+          onInspect={(p) => void handleInspectPath(p)}
           onOpenGapBounty={handleOpenGapModal}
           onAttachContext={(label, text) => void attachModelContext(label, text)}
           onEnterExplore={(slug) => {
@@ -762,7 +1130,7 @@ export function PanelApp() {
           onHoverMember={setHoveredMemberId}
           onSelectDate={setSelectedDate}
           onHoverDate={setHoveredDate}
-          onInspect={handleInspectPath}
+          onInspect={(p) => void handleInspectPath(p)}
         />
 
         <div
@@ -782,29 +1150,19 @@ export function PanelApp() {
               onSelectBounty={(bid) => {
                 const nextActive = activeBountyId === bid ? null : bid;
                 setActiveBountyId(nextActive);
-                if (!nextActive) {
-                  setSelectedNodeId(null);
-                  return;
-                }
                 const bounty = (activeData.bounties || []).find((b) => b.id === bid);
-                if (!bounty) return;
-                const bSec = bounty.citation?.match(/§\s*(\d+(?:\.\d+)?)/)?.[1];
-                const bText = `${bounty.title} ${bounty.citation}`.toLowerCase();
-                const match = (activeData.graph?.nodes || []).find((n) => {
-                  if (n.kind !== "concept" && n.kind !== "gap") return false;
-                  const slug = (n.slug ?? "").toLowerCase();
-                  const slugSpaced = slug.replace(/-/g, " ");
-                  if (slug && (bText.includes(slug) || bText.includes(slugSpaced))) return true;
-                  if (bSec && n.citation && n.citation.includes(`§${bSec}`)) return true;
-                  return false;
-                });
-                setSelectedNodeId(match ? match.id : null);
+                setSelectedNodeId(
+                  nextActive
+                    ? findMatchingWikiNodeId(bounty, activeData.graph?.nodes)
+                    : null,
+                );
               }}
               onClaim={(bid) =>
                 void sendUserAction(
                   `请帮我调取悬赏 ${bid} 的关联资料，我想接榜解答。`,
                 )
               }
+              onOpenAllBounties={() => setActiveMode("bounties")}
             />
           </div>
 
@@ -814,7 +1172,7 @@ export function PanelApp() {
               memberMap={memberMap}
               isDark={isDark}
               compact={!isWide}
-              onOpenBook={(bookId) => handleOpenPdf(bookId)}
+              onOpenBook={(bookId) => void handleOpenPdf(bookId)}
               onDownloadBook={(bookId) =>
                 void sendUserAction(
                   `请用 CoLib 下载脚本把书籍 \`${bookId}\` 下载到我本地。`,
@@ -824,45 +1182,7 @@ export function PanelApp() {
           </div>
         </div>
 
-        {/* Borderless bottom receipt + CoLib brand footer */}
-        <footer className="flex items-center justify-between gap-2 rounded-xl bg-card/45 px-3 py-2 text-[11px]">
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            {activeData.latest_receipt ? (
-              <>
-                <Badge
-                  variant="secondary"
-                  className="shrink-0 px-1.5 py-0 font-mono text-[10px]"
-                >
-                  {activeData.latest_receipt.commit_hash}
-                </Badge>
-                <span className="truncate text-muted-foreground">
-                  {activeData.latest_receipt.reverted ? "已回滚 · " : ""}
-                  {activeData.latest_receipt.text}
-                </span>
-                {!activeData.latest_receipt.reverted && (
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    className="h-5 shrink-0 gap-1 px-1.5 text-[10px] text-destructive hover:text-destructive"
-                    onClick={() =>
-                      void handleDirectRevert(
-                        activeData.latest_receipt!.commit_hash,
-                      )
-                    }
-                  >
-                    <RotateCcw className="size-2.5" />
-                    回滚
-                  </Button>
-                )}
-              </>
-            ) : (
-              <span className="text-muted-foreground/80">回执：暂无</span>
-            )}
-          </div>
-          <span className="shrink-0 text-xs font-semibold tracking-tight text-muted-foreground/85 select-none">
-            CoLib
-          </span>
-        </footer>
+        {FooterBar}
       </div>
     </div>
   );

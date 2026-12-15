@@ -701,7 +701,7 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .unwrap()
         .contains("今日 2 人在学"));
 
-    // Verify explore global entrypoint returns mode='explore'
+    // Verify explore global entrypoint defaults to mode='global' and supports view='pixel' -> 'explore'
     let explore_res: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&xavier_tok)
@@ -717,10 +717,85 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .json()
         .await
         .unwrap();
-    assert_eq!(explore_res["result"]["structuredContent"]["mode"], "explore");
+    assert_eq!(explore_res["result"]["structuredContent"]["mode"], "global");
     assert_eq!(
         explore_res["result"]["structuredContent"]["focus_slug"],
         "cylindrical-curl"
+    );
+
+    let pixel_res: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&xavier_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 710,
+            "method": "tools/call",
+            "params": { "name": "explore", "arguments": { "view": "pixel" } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pixel_res["result"]["structuredContent"]["mode"], "explore");
+
+    // Verify dashboard(view='note', update_focus=false) does NOT bump member_focus.rev
+    let focus_before: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&xavier_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 711,
+            "method": "tools/call",
+            "params": { "name": "app_focus", "arguments": {} }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rev_before = focus_before["result"]["structuredContent"]["rev"].as_i64().unwrap_or(0);
+
+    let ui_note_res: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&xavier_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 712,
+            "method": "tools/call",
+            "params": {
+                "name": "dashboard",
+                "arguments": { "view": "note", "path": "wiki/cylindrical-curl.md", "update_focus": false }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ui_note_res["result"]["structuredContent"]["mode"], "note");
+
+    let focus_after: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&xavier_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 713,
+            "method": "tools/call",
+            "params": { "name": "app_focus", "arguments": {} }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        focus_after["result"]["structuredContent"]["rev"].as_i64().unwrap_or(0),
+        rev_before
     );
 
     // Non-admin cannot invoke app_revert directly
@@ -1151,7 +1226,7 @@ fn test_export_antigravity_plugin_bundle() {
     let manifest: Value =
         serde_json::from_str(&fs::read_to_string(plugin_dir.join("plugin.json")).unwrap()).unwrap();
     assert_eq!(manifest["name"], "colib");
-    assert_eq!(manifest["version"], "0.3.0");
+    assert_eq!(manifest["version"], "0.3.1");
     assert_eq!(manifest["logo"], "assets/logo.svg");
     assert!(plugin_dir.join("assets").join("logo.svg").is_file());
     assert!(plugin_dir.join("rules").join("AGENTS.md").is_file());

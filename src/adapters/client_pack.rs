@@ -106,7 +106,7 @@ pub fn export_client_pack_with_options(
     let plugin_manifest = json!({
         "name": "colib",
         "displayName": "CoLib",
-        "version": "0.3.0",
+        "version": "0.3.1",
         "description": "Markdown + Git collaborative study knowledge base with pure-logic SQLite graph engine, Remote MCP, on-demand reader, and PDF library.",
         "logo": "assets/logo.svg",
         "suggestedPrompts": [
