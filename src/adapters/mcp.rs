@@ -1,6 +1,6 @@
 use crate::adapters::ui::render_mcp_panel_html;
 use crate::core::db::MemberRecord;
-use crate::core::service::{CommitKnowledgeRequest, CoreService};
+use crate::core::service::{CommitBountyInput, CommitKnowledgeRequest, CoreService};
 use crate::core::vault::count_distinct_members;
 use anyhow::{anyhow, Result};
 use base64::Engine;
@@ -309,7 +309,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
         json!({
             "name": "dashboard",
-            "description": "Drive the persistent CoLib shadcn/ui side pane or full canvas: view='overview' (knowledge graph, heatmap, bounties, bookshelf), view='note' (polished vs on-demand raw tabs), or view='pdf' (PDF library reader).",
+            "description": "Drive the persistent CoLib companion side pane: view='overview' (upward-growth knowledge graph, locked-size heatmap, halftone bounties, bookshelf), view='note' (polished vs on-demand raw tabs), or view='pdf' (PDF library reader).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -326,10 +326,57 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                 "ui": { "resourceUri": PANEL_URI },
                 "com.google.antigravity/ui": {
                     "entrypoints": [
-                        { "type": "aux_pane", "title": "CoLib" },
+                        { "type": "aux_pane", "title": "CoLib", "hideFloatingComposer": true }
+                    ]
+                }
+            }
+        }),
+        json!({
+            "name": "explore",
+            "description": "Open the full-screen CoLib Pixel RPG Knowledge Continent (explore mode) with timeline replay, fogged knowledge gap ruins, and slide-over reader.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "focus_slug": { "type": "string", "description": "Optional wiki/book/gap slug to center the pixel continent camera on" }
+                }
+            },
+            "_meta": {
+                "ui": { "resourceUri": PANEL_URI },
+                "com.google.antigravity/ui": {
+                    "entrypoints": [
                         { "type": "global", "title": "CoLib" }
                     ]
                 }
+            }
+        }),
+        json!({
+            "name": "app_open_bounty",
+            "description": "App-only tool: open a new bounty directly from a fogged knowledge gap ruin or dashboard panel without requiring a chat turn.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string" },
+                    "citation": { "type": "string" },
+                    "gap_slug": { "type": "string" }
+                },
+                "required": ["title"]
+            },
+            "_meta": {
+                "ui": { "visibility": ["app"] }
+            }
+        }),
+        json!({
+            "name": "app_revert",
+            "description": "App-only tool: admin-only one-click git revert directly from the panel footer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": { "type": "string" }
+                },
+                "required": ["target"]
+            },
+            "_meta": {
+                "ui": { "visibility": ["app"] }
             }
         }),
         json!({
@@ -824,6 +871,129 @@ async fn call_tool(
                 }
                 other => Err(anyhow!("unknown dashboard view '{other}'")),
             }
+        }
+        "explore" => {
+            let dash = service.dashboard_overview()?;
+            let concept_count = dash
+                .graph
+                .nodes
+                .iter()
+                .filter(|n| n.kind == "concept")
+                .count();
+            let gap_count = dash
+                .graph
+                .nodes
+                .iter()
+                .filter(|n| n.kind == "gap")
+                .count();
+            let focus_slug = args["focus_slug"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let summary = format!(
+                "CoLib 像素知识大陆（探索模式）· {} 座概念建筑 · {} 处迷雾废墟 · {} 个待解悬赏",
+                concept_count,
+                gap_count,
+                dash.bounties.iter().filter(|b| b.status == "open").count()
+            );
+            let mut sc = serde_json::to_value(&dash)?;
+            if let Some(obj) = sc.as_object_mut() {
+                obj.insert("mode".to_string(), json!("explore"));
+                if let Some(fs) = focus_slug {
+                    obj.insert("focus_slug".to_string(), json!(fs));
+                }
+            }
+            Ok(json!({
+                "content": [{ "type": "text", "text": summary }],
+                "structuredContent": sc
+            }))
+        }
+        "app_open_bounty" => {
+            let raw_title = args["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("title is required"))?;
+            let gap_slug = args["gap_slug"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let citation = args["citation"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let title = if let Some(gs) = gap_slug {
+                if raw_title.to_lowercase().contains(&gs.to_lowercase()) {
+                    raw_title.to_string()
+                } else {
+                    format!("{raw_title}（缺口：{gs}）")
+                }
+            } else {
+                raw_title.to_string()
+            };
+            let log_summary = gap_slug
+                .map(|gs| format!("从迷雾缺口 {gs} 发起悬赏"))
+                .unwrap_or_else(|| "在看板中发起问题悬赏".to_string());
+            let committed = service
+                .commit_knowledge(
+                    member,
+                    CommitKnowledgeRequest {
+                        raw: None,
+                        wiki_updates: Vec::new(),
+                        bounty: Some(CommitBountyInput {
+                            action: "open".to_string(),
+                            title: Some(title.clone()),
+                            citation,
+                            bounty_id: None,
+                        }),
+                        log_summary: Some(log_summary),
+                    },
+                )
+                .await?;
+            let dash = service.dashboard_overview()?;
+            let mut dash_val = serde_json::to_value(&dash)?;
+            if let Some(obj) = dash_val.as_object_mut() {
+                obj.insert("mode".to_string(), json!("overview"));
+            }
+            Ok(json!({
+                "content": [{
+                    "type": "text",
+                    "text": format!("已发起悬赏 {}：{}", committed.bounty_id.as_deref().unwrap_or("NEW"), title)
+                }],
+                "structuredContent": {
+                    "bounty_id": committed.bounty_id,
+                    "dashboard": dash_val
+                }
+            }))
+        }
+        "app_revert" => {
+            if member.role != "admin" {
+                return Err(anyhow!("仅管理员可直接在面板执行回滚操作"));
+            }
+            let target = args["target"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("target is required"))?;
+            let res = service.admin_revert(member, target).await?;
+            let dash = service.dashboard_overview()?;
+            let mut dash_val = serde_json::to_value(&dash)?;
+            if let Some(obj) = dash_val.as_object_mut() {
+                obj.insert("mode".to_string(), json!("overview"));
+            }
+            Ok(json!({
+                "content": [{
+                    "type": "text",
+                    "text": format!("已一键安全回滚 `{}` -> 新提交 `{}`", res.reverted_commit, res.revert_commit)
+                }],
+                "structuredContent": {
+                    "reverted_commit": res.reverted_commit,
+                    "revert_commit": res.revert_commit,
+                    "dashboard": dash_val
+                }
+            }))
         }
         "app_raw_note" => {
             let rel_path = args["path"]

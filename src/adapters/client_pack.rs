@@ -106,7 +106,7 @@ pub fn export_client_pack_with_options(
     let plugin_manifest = json!({
         "name": "colib",
         "displayName": "CoLib",
-        "version": "0.2.0",
+        "version": "0.3.0",
         "description": "Markdown + Git collaborative study knowledge base with pure-logic SQLite graph engine, Remote MCP, on-demand reader, and PDF library.",
         "logo": "assets/logo.svg",
         "suggestedPrompts": [
@@ -120,6 +120,10 @@ pub fn export_client_pack_with_options(
         serde_json::to_string_pretty(&plugin_manifest)?,
     )?;
     fs::write(assets_dir.join("logo.svg"), COLIB_LOGO_SVG)?;
+
+    let rules_dir = plugin_dir.join("rules");
+    fs::create_dir_all(&rules_dir)?;
+    fs::write(rules_dir.join("AGENTS.md"), prompts.skill_constitution())?;
 
     write_skill_bundle(
         &plugin_dir.join("skills").join("colib-librarian"),

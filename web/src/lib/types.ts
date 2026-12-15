@@ -53,18 +53,21 @@ export interface LatestReceipt {
 
 export interface DashboardGraphNode {
   id: string;
-  kind: "concept" | "book" | "bounty" | string;
+  kind: "concept" | "book" | "bounty" | "gap" | string;
   label: string;
+  slug?: string | null;
   path?: string | null;
   contributors: string[];
   citation?: string | null;
   meta?: string | null;
+  created_at?: string | null;
+  active_dates?: string[];
 }
 
 export interface DashboardGraphEdge {
   source: string;
   target: string;
-  kind: "wikilink" | "cites" | "bounty" | "section" | string;
+  kind: "wikilink" | "cites" | "bounty" | "section" | "gap" | string;
 }
 
 export interface DashboardGraph {
@@ -72,11 +75,22 @@ export interface DashboardGraph {
   edges: DashboardGraphEdge[];
 }
 
+export interface ActivityItem {
+  date: string;
+  member_id: string;
+  summary: string;
+  target_path?: string | null;
+}
+
 export interface DashboardData {
+  schema_version?: number;
+  mode?: "overview" | "explore" | string;
+  focus_slug?: string;
   today: string;
   streak: number;
   members: DashboardMember[];
   heatmap: HeatmapDay[];
+  activities?: ActivityItem[];
   bounties: BountyEntry[];
   books: BookSummary[];
   latest_receipt?: LatestReceipt | null;

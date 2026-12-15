@@ -138,6 +138,8 @@ pub struct DashboardGraphNode {
     pub id: String,
     pub kind: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
     #[serde(default)]
@@ -146,6 +148,10 @@ pub struct DashboardGraphNode {
     pub citation: Option<String>,
     #[serde(default)]
     pub meta: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_dates: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -164,11 +170,24 @@ pub struct DashboardGraph {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivityItem {
+    pub date: String,
+    pub member_id: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardData {
+    #[serde(default)]
+    pub schema_version: u32,
     pub today: String,
     pub streak: usize,
     pub members: Vec<DashboardMember>,
     pub heatmap: Vec<HeatmapDay>,
+    #[serde(default)]
+    pub activities: Vec<ActivityItem>,
     pub bounties: Vec<BountyEntry>,
     pub books: Vec<BookSummary>,
     pub latest_receipt: Option<LatestReceipt>,
@@ -1319,10 +1338,18 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
         })
         .collect();
 
+    let mut raw_to_wiki: HashMap<String, String> = HashMap::new();
+    for p in &scanned {
+        for src in &p.sources {
+            raw_to_wiki.entry(src.clone()).or_insert_with(|| p.path.clone());
+        }
+    }
+
     let today_date = Utc::now().date_naive();
-    let start_date = today_date - Duration::days(125);
+    let start_date = today_date - Duration::days(251);
 
     let mut day_map: BTreeMap<String, Vec<HeatmapEntry>> = BTreeMap::new();
+    let mut activities: Vec<ActivityItem> = Vec::new();
     let raw_dir = vault_dir.join("raw");
     if raw_dir.exists() {
         for entry in WalkDir::new(&raw_dir).into_iter().filter_map(|e| e.ok()) {
@@ -1352,7 +1379,17 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
                             .iter()
                             .any(|e| e.member_id == member_id && e.summary == summary)
                         {
-                            entries.push(HeatmapEntry { member_id, summary });
+                            entries.push(HeatmapEntry {
+                                member_id: member_id.clone(),
+                                summary: summary.clone(),
+                            });
+                            let target_path = raw_to_wiki.get(&rel).cloned().or_else(|| Some(rel.clone()));
+                            activities.push(ActivityItem {
+                                date: candidate_date.to_string(),
+                                member_id,
+                                summary,
+                                target_path,
+                            });
                         }
                     }
                 }
@@ -1369,8 +1406,16 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
         {
             entries.push(HeatmapEntry {
                 member_id: b.author_id.clone(),
-                summary: sum,
+                summary: sum.clone(),
             });
+            if NaiveDate::parse_from_str(&b.created_at, "%Y-%m-%d").is_ok() {
+                activities.push(ActivityItem {
+                    date: b.created_at.clone(),
+                    member_id: b.author_id.clone(),
+                    summary: format!("{} · {}", sum, b.title),
+                    target_path: None,
+                });
+            }
         }
     }
 
@@ -1379,7 +1424,7 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
         if j.status == "done" {
             let dt = j.updated_at.get(..10).unwrap_or("").to_string();
             if NaiveDate::parse_from_str(&dt, "%Y-%m-%d").is_ok() {
-                let entries = day_map.entry(dt).or_default();
+                let entries = day_map.entry(dt.clone()).or_default();
                 let label = match j.kind.as_str() {
                     "ingest_pdf" | "catalog_pdf" => "上传讲义 PDF",
                     "commit" => "更新共享 Wiki",
@@ -1391,13 +1436,27 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
                         member_id: j.member_id.clone(),
                         summary: label.to_string(),
                     });
+                    activities.push(ActivityItem {
+                        date: dt,
+                        member_id: j.member_id.clone(),
+                        summary: label.to_string(),
+                        target_path: None,
+                    });
                 }
             }
         }
     }
 
-    let mut heatmap = Vec::with_capacity(126);
-    for offset in 0..126 {
+    activities.sort_by(|a, b| {
+        b.date
+            .cmp(&a.date)
+            .then_with(|| a.member_id.cmp(&b.member_id))
+            .then_with(|| a.summary.cmp(&b.summary))
+    });
+    activities.truncate(120);
+
+    let mut heatmap = Vec::with_capacity(252);
+    for offset in 0..252 {
         let d = (start_date + Duration::days(offset))
             .format("%Y-%m-%d")
             .to_string();
@@ -1432,13 +1491,16 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
             }
         });
 
-    let dash_graph = build_dashboard_graph(&scanned, &graph.nodes, &books, &bounties);
+    let today_str = today_date.format("%Y-%m-%d").to_string();
+    let dash_graph = build_dashboard_graph(&scanned, &graph.nodes, &books, &bounties, &today_str);
 
     let dashboard = DashboardData {
-        today: today_date.format("%Y-%m-%d").to_string(),
+        schema_version: 2,
+        today: today_str,
         streak,
         members,
         heatmap,
+        activities,
         bounties,
         books,
         latest_receipt,
@@ -1481,7 +1543,9 @@ pub fn load_or_build_dashboard(vault_dir: &Path, db: &Db) -> Result<DashboardDat
     if path.is_file() {
         if let Ok(raw) = fs::read_to_string(&path) {
             if let Ok(parsed) = serde_json::from_str::<DashboardData>(&raw) {
-                if !parsed.graph.nodes.is_empty() || !vault_dir.join("graph.json").is_file() {
+                if parsed.schema_version >= 2
+                    && (!parsed.graph.nodes.is_empty() || !vault_dir.join("graph.json").is_file())
+                {
                     return Ok(parsed);
                 }
             }
@@ -1537,11 +1601,28 @@ fn text_matches_book(text_lower: &str, book: &BookSummary) -> bool {
     false
 }
 
+fn is_valid_iso_date(s: &str) -> bool {
+    let trimmed = s.trim();
+    trimmed.len() == 10 && NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").is_ok()
+}
+
+fn extract_date_from_raw_path(rel_path: &str) -> Option<String> {
+    let fname = rel_path.rsplit('/').next().unwrap_or(rel_path);
+    if fname.len() >= 10 {
+        let cand = &fname[..10];
+        if is_valid_iso_date(cand) {
+            return Some(cand.to_string());
+        }
+    }
+    None
+}
+
 fn build_dashboard_graph(
     scanned: &[ScannedWikiPage],
     graph_nodes: &[GraphNode],
     books: &[BookSummary],
     bounties: &[BountyEntry],
+    today_str: &str,
 ) -> DashboardGraph {
     let mut nodes: Vec<DashboardGraphNode> = Vec::new();
     let mut edges: Vec<DashboardGraphEdge> = Vec::new();
@@ -1570,23 +1651,14 @@ fn build_dashboard_graph(
         }
     };
 
-    for bk in books {
-        nodes.push(DashboardGraphNode {
-            id: format!("book:{}", bk.id),
-            kind: "book".to_string(),
-            label: bk.title.clone(),
-            path: Some(format!("library/books/{}/CATALOG.md", bk.id)),
-            contributors: bk.readers.clone(),
-            citation: None,
-            meta: Some(format!("{} pp", bk.pages)),
-        });
-    }
-
     let mut concept_paths: HashSet<String> = HashSet::new();
     let mut slug_to_concept: HashMap<String, String> = HashMap::new();
     let mut title_to_concept: HashMap<String, String> = HashMap::new();
     let mut section_buckets: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut concept_texts: HashMap<String, String> = HashMap::new();
+    let mut concept_meta_by_id: HashMap<String, (Option<String>, Vec<String>, Vec<String>)> =
+        HashMap::new();
+    let mut book_dates: HashMap<String, BTreeSet<String>> = HashMap::new();
 
     for p in scanned {
         let cid = format!("concept:{}", p.path);
@@ -1599,6 +1671,27 @@ fn build_dashboard_graph(
 
         slug_to_concept.insert(p.slug.to_lowercase(), cid.clone());
         title_to_concept.insert(p.title.to_lowercase(), cid.clone());
+
+        let mut dates_set: BTreeSet<String> = BTreeSet::new();
+        for src in &p.sources {
+            if let Some(dt) = extract_date_from_raw_path(src) {
+                dates_set.insert(dt);
+            }
+        }
+        if is_valid_iso_date(&p.updated) {
+            dates_set.insert(p.updated.trim().to_string());
+        }
+        let active_dates: Vec<String> = dates_set.into_iter().collect();
+        let created_at = active_dates
+            .first()
+            .cloned()
+            .or_else(|| is_valid_iso_date(&p.updated).then(|| p.updated.trim().to_string()));
+
+        concept_meta_by_id.insert(
+            cid.clone(),
+            (created_at.clone(), active_dates.clone(), p.contributors.clone()),
+        );
+
         let search_blob = format!(
             "{} {} {} {}",
             p.title,
@@ -1609,6 +1702,7 @@ fn build_dashboard_graph(
         .to_lowercase();
         concept_texts.insert(cid.clone(), search_blob);
 
+        let mut cited_books: HashSet<String> = HashSet::new();
         for cstr in &p.citations {
             if let Some(sec) = extract_section_key(cstr) {
                 section_buckets.entry(sec).or_default().push(cid.clone());
@@ -1616,6 +1710,7 @@ fn build_dashboard_graph(
             let clower = cstr.to_lowercase();
             for bk in books {
                 if text_matches_book(&clower, bk) {
+                    cited_books.insert(bk.id.clone());
                     add_edge(cid.clone(), format!("book:{}", bk.id), "cites");
                 }
             }
@@ -1628,9 +1723,16 @@ fn build_dashboard_graph(
                 let clower = cstr.to_lowercase();
                 for bk in books {
                     if text_matches_book(&clower, bk) {
+                        cited_books.insert(bk.id.clone());
                         add_edge(cid.clone(), format!("book:{}", bk.id), "cites");
                     }
                 }
+            }
+        }
+        for bk_id in cited_books {
+            let entry = book_dates.entry(bk_id).or_default();
+            for d in &active_dates {
+                entry.insert(d.clone());
             }
         }
 
@@ -1638,12 +1740,43 @@ fn build_dashboard_graph(
             id: cid,
             kind: "concept".to_string(),
             label: p.title.clone(),
+            slug: Some(p.slug.clone()),
             path: Some(p.path.clone()),
             contributors: p.contributors.clone(),
             citation,
             meta: Some(p.updated.clone()),
+            created_at,
+            active_dates,
         });
     }
+
+    for bk in books {
+        let dates_set = book_dates.remove(&bk.id).unwrap_or_default();
+        let active_dates: Vec<String> = dates_set.into_iter().collect();
+        let created_at = active_dates
+            .first()
+            .cloned()
+            .unwrap_or_else(|| today_str.to_string());
+        nodes.push(DashboardGraphNode {
+            id: format!("book:{}", bk.id),
+            kind: "book".to_string(),
+            label: bk.title.clone(),
+            slug: Some(bk.id.clone()),
+            path: Some(format!("library/books/{}/CATALOG.md", bk.id)),
+            contributors: bk.readers.clone(),
+            citation: None,
+            meta: Some(format!("{} pp", bk.pages)),
+            created_at: Some(created_at),
+            active_dates,
+        });
+    }
+
+    struct GapAcc {
+        referencing_cids: Vec<String>,
+        contributors: Vec<String>,
+        active_dates: BTreeSet<String>,
+    }
+    let mut gap_map: BTreeMap<String, GapAcc> = BTreeMap::new();
 
     for gn in graph_nodes {
         if !concept_paths.contains(&gn.path) {
@@ -1659,8 +1792,61 @@ fn build_dashboard_graph(
                 .or_else(|| slug_to_concept.get(tail))
             {
                 add_edge(src.clone(), dst.clone(), "wikilink");
+            } else {
+                let gap_slug = normalize_wiki_slug(l);
+                if gap_slug.is_empty()
+                    || gap_slug.eq_ignore_ascii_case("OPEN_QUESTIONS")
+                    || gap_slug.eq_ignore_ascii_case("INDEX")
+                    || gap_slug.eq_ignore_ascii_case("SCHEMA")
+                    || gap_slug.eq_ignore_ascii_case("LOG")
+                    || gap_slug.eq_ignore_ascii_case("SHELF")
+                    || gap_slug.eq_ignore_ascii_case("CATALOG")
+                {
+                    continue;
+                }
+                let acc = gap_map.entry(gap_slug).or_insert_with(|| GapAcc {
+                    referencing_cids: Vec::new(),
+                    contributors: Vec::new(),
+                    active_dates: BTreeSet::new(),
+                });
+                if !acc.referencing_cids.contains(&src) {
+                    acc.referencing_cids.push(src.clone());
+                }
+                if let Some((_created, c_dates, c_contribs)) = concept_meta_by_id.get(&src) {
+                    for c in c_contribs {
+                        if !acc.contributors.contains(c) {
+                            acc.contributors.push(c.clone());
+                        }
+                    }
+                    for d in c_dates {
+                        acc.active_dates.insert(d.clone());
+                    }
+                }
             }
         }
+    }
+
+    let mut gap_slugs: Vec<String> = Vec::new();
+    for (gap_slug, acc) in gap_map {
+        let gap_id = format!("gap:{gap_slug}");
+        gap_slugs.push(gap_slug.clone());
+        let active_dates: Vec<String> = acc.active_dates.into_iter().collect();
+        let created_at = active_dates.first().cloned();
+        for ref_cid in &acc.referencing_cids {
+            add_edge(ref_cid.clone(), gap_id.clone(), "gap");
+        }
+        nodes.push(DashboardGraphNode {
+            id: gap_id,
+            kind: "gap".to_string(),
+            label: gap_slug.clone(),
+            slug: Some(gap_slug),
+            path: None,
+            contributors: acc.contributors,
+            citation: None,
+            meta: Some(format!("被 {} 篇引用", acc.referencing_cids.len())),
+            created_at,
+            active_dates,
+        });
     }
 
     for (_sec, mut group) in section_buckets {
@@ -1677,6 +1863,7 @@ fn build_dashboard_graph(
         }
         let bid = format!("bounty:{}", b.id);
         let b_cite_lower = b.citation.to_lowercase();
+        let b_text_lower = format!("{} {}", b.title, b.citation).to_lowercase();
         for bk in books {
             if text_matches_book(&b_cite_lower, bk) {
                 add_edge(bid.clone(), format!("book:{}", bk.id), "cites");
@@ -1694,14 +1881,25 @@ fn build_dashboard_graph(
                 add_edge(bid.clone(), cid.clone(), "bounty");
             }
         }
+        for gs in &gap_slugs {
+            let gs_lower = gs.to_lowercase();
+            let gs_spaced = gs_lower.replace('-', " ");
+            if b_text_lower.contains(&gs_lower) || b_text_lower.contains(&gs_spaced) {
+                add_edge(bid.clone(), format!("gap:{gs}"), "bounty");
+            }
+        }
+        let b_date = is_valid_iso_date(&b.created_at).then(|| b.created_at.trim().to_string());
         nodes.push(DashboardGraphNode {
             id: bid,
             kind: "bounty".to_string(),
             label: format!("{} {}", b.id, b.title),
+            slug: Some(b.id.clone()),
             path: Some("wiki/OPEN_QUESTIONS.md".to_string()),
             contributors: vec![b.author_id.clone()],
             citation: Some(b.citation.clone()),
             meta: Some(b.status.clone()),
+            created_at: b_date.clone(),
+            active_dates: b_date.into_iter().collect(),
         });
     }
 

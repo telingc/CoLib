@@ -273,14 +273,17 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(xavier_tools.len(), 7);
+    assert_eq!(xavier_tools.len(), 10);
     assert!(xavier_tools.contains(&"locate"));
     assert!(xavier_tools.contains(&"read"));
     assert!(xavier_tools.contains(&"commit"));
     assert!(xavier_tools.contains(&"dashboard"));
+    assert!(xavier_tools.contains(&"explore"));
     assert!(xavier_tools.contains(&"app_raw_note"));
     assert!(xavier_tools.contains(&"app_focus"));
     assert!(xavier_tools.contains(&"app_pdf_page"));
+    assert!(xavier_tools.contains(&"app_open_bounty"));
+    assert!(xavier_tools.contains(&"app_revert"));
     assert!(!xavier_tools.contains(&"admin"));
 
     let admin_tools: Value = client
@@ -293,7 +296,7 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .json()
         .await
         .unwrap();
-    assert_eq!(admin_tools["result"]["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(admin_tools["result"]["tools"].as_array().unwrap().len(), 11);
 
     // 3. Commit raw + flat 5-field YAML wiki page + bounty as @xavier
     let long_body = format!(
@@ -669,10 +672,98 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .unwrap()
         .len()
         >= 2);
+    assert_eq!(
+        dash_res["result"]["structuredContent"]["schema_version"],
+        2
+    );
+    assert_eq!(
+        dash_res["result"]["structuredContent"]["heatmap"]
+            .as_array()
+            .unwrap()
+            .len(),
+        252
+    );
+    assert!(!dash_res["result"]["structuredContent"]["activities"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(dash_res["result"]["structuredContent"]["graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["kind"] == "gap" && n["slug"] == "gauss-law"));
     assert!(dash_res["result"]["content"][0]["text"]
         .as_str()
         .unwrap()
         .contains("今日 2 人在学"));
+
+    // Verify explore global entrypoint returns mode='explore'
+    let explore_res: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&xavier_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 71,
+            "method": "tools/call",
+            "params": { "name": "explore", "arguments": { "focus_slug": "cylindrical-curl" } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(explore_res["result"]["structuredContent"]["mode"], "explore");
+    assert_eq!(
+        explore_res["result"]["structuredContent"]["focus_slug"],
+        "cylindrical-curl"
+    );
+
+    // Non-admin cannot invoke app_revert directly
+    let non_admin_revert: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&xavier_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 72,
+            "method": "tools/call",
+            "params": { "name": "app_revert", "arguments": { "target": "HEAD" } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(non_admin_revert["result"]["isError"], true);
+
+    // Verify app_open_bounty creates a bounty directly from a gap slug
+    let open_b_res: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&xavier_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 73,
+            "method": "tools/call",
+            "params": {
+                "name": "app_open_bounty",
+                "arguments": {
+                    "title": "高斯定理微分形式边界条件",
+                    "gap_slug": "gauss-law"
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(open_b_res["result"]["isError"].is_null(), "{open_b_res:?}");
+    assert!(open_b_res["result"]["structuredContent"]["bounty_id"]
+        .as_str()
+        .unwrap()
+        .starts_with("Q-"));
 
     assert_eq!(
         count_distinct_members(&[
@@ -1022,7 +1113,7 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
     .await
     .unwrap();
     let tools = list_reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 11);
 
     let dash_reply = process_stdio_line(
         &service,
@@ -1056,9 +1147,10 @@ fn test_export_antigravity_plugin_bundle() {
     let manifest: Value =
         serde_json::from_str(&fs::read_to_string(plugin_dir.join("plugin.json")).unwrap()).unwrap();
     assert_eq!(manifest["name"], "colib");
-    assert_eq!(manifest["version"], "0.2.0");
+    assert_eq!(manifest["version"], "0.3.0");
     assert_eq!(manifest["logo"], "assets/logo.svg");
     assert!(plugin_dir.join("assets").join("logo.svg").is_file());
+    assert!(plugin_dir.join("rules").join("AGENTS.md").is_file());
     assert!(remote_out.join("AGENTS.md").is_file());
     assert!(plugin_dir
         .join("skills")
