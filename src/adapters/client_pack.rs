@@ -13,13 +13,12 @@ pub struct LocalStdioSpec {
 }
 
 const COLIB_LOGO_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
-  <rect x="14" y="14" width="100" height="100" rx="22" fill="#0F172A" stroke="#38BDF8" stroke-width="4"/>
-  <path d="M36 42C36 37.5817 39.5817 34 44 34H60C62.2091 34 64 35.7909 64 38V92C64 90.3431 62.6569 89 61 89H42C38.6863 89 36 86.3137 36 83V42Z" fill="#1E293B" stroke="#60A5FA" stroke-width="3"/>
-  <path d="M92 42C92 37.5817 88.4183 34 84 34H68C65.7909 34 64 35.7909 64 38V92C64 90.3431 65.3431 89 67 89H86C89.3137 89 92 86.3137 92 83V42Z" fill="#1E293B" stroke="#34D399" stroke-width="3"/>
-  <circle cx="49" cy="54" r="5" fill="#60A5FA"/>
-  <circle cx="79" cy="54" r="5" fill="#34D399"/>
-  <circle cx="64" cy="70" r="5" fill="#FBBF24"/>
-  <path d="M53.5 57.5L60.5 66.5M74.5 57.5L67.5 66.5M54 54H74" stroke="#E2E8F0" stroke-width="2.5" stroke-linecap="round"/>
+  <rect x="12" y="12" width="104" height="104" rx="24" fill="#18181B" stroke="#3F3F46" stroke-width="2"/>
+  <g transform="translate(28, 28) scale(3)" stroke="#FAFAFA" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <rect width="8" height="18" x="3" y="3" rx="1"/>
+    <path d="M7 3v18"/>
+    <path d="M20.4 18.9c.2.5-.1 1.1-.6 1.3l-1.9.7c-.5.2-1.1-.1-1.3-.6L11.1 5.1c-.2-.5.1-1.1.6-1.3l1.9-.7c.5-.2 1.1.1 1.3.6Z"/>
+  </g>
 </svg>
 "##;
 
