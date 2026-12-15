@@ -945,3 +945,22 @@ fn test_export_antigravity_plugin_bundle() {
     );
     assert!(local_plugin.join("mcp_config.remote.json").is_file());
 }
+
+#[test]
+fn test_open_questions_optional_image_parsing() {
+    let tmp = TempDir::new().unwrap();
+    init_vault(tmp.path()).unwrap();
+    fs::write(
+        tmp.path().join("wiki").join("OPEN_QUESTIONS.md"),
+        "# 悬赏墙\n\n## 待解\n\n- [ ] **Q-001** | @xavier | 2026-12-15 | 《Griffiths 4e》§2.3 | 无限长直导线电势参考点\n- [ ] **Q-002** | @yukawa | 2026-12-15 | 《Griffiths 4e》§3.2 | 接地平面镜像法唯一性 | img:data:image/png;base64,AAAA\n\n## 已解决\n",
+    )
+    .unwrap();
+    let parsed = colib::core::vault::parse_open_questions(tmp.path()).unwrap();
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].image, None);
+    assert_eq!(
+        parsed[1].image.as_deref(),
+        Some("data:image/png;base64,AAAA")
+    );
+    assert_eq!(parsed[1].title, "接地平面镜像法唯一性");
+}

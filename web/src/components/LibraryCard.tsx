@@ -1,5 +1,4 @@
 import { BookOpen } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
@@ -33,9 +32,6 @@ export function LibraryCard({
             <BookOpen className="size-3.5 text-muted-foreground" />
             <span>图书馆</span>
           </span>
-          <Badge variant="secondary" className="font-mono text-[10px]">
-            {books.length}
-          </Badge>
         </CardTitle>
       </CardHeader>
 

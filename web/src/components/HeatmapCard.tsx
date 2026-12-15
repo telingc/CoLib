@@ -33,14 +33,9 @@ export function HeatmapCard({
   return (
     <Card className={cn("gap-0 overflow-hidden py-0", compact ? "shadow-none" : "shadow-xs")}>
       <CardHeader className={cn("border-b", compact ? "px-3.5 py-2.5" : "px-5 py-3.5")}>
-        <CardTitle className="flex items-center justify-between text-xs font-semibold sm:text-sm">
-          <span className="flex items-center gap-1.5">
-            <CalendarDays className="size-3.5 text-muted-foreground" />
-            <span>共学热力图</span>
-          </span>
-          <Badge variant="outline" className="font-mono text-[10px] tabular-nums">
-            {members.length} 人
-          </Badge>
+        <CardTitle className="flex items-center gap-1.5 text-xs font-semibold sm:text-sm">
+          <CalendarDays className="size-3.5 text-muted-foreground" />
+          <span>共学热力图</span>
         </CardTitle>
       </CardHeader>
 

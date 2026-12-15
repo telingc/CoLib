@@ -50,6 +50,8 @@ pub struct BountyEntry {
     pub title: String,
     pub citation: String,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -464,11 +466,32 @@ pub fn parse_open_questions(vault_dir: &Path) -> Result<Vec<BountyEntry>> {
                 let author_id = parts[0].trim_start_matches('@').to_string();
                 let created_at = parts[1].to_string();
                 let mut solved_by = None;
-                let (citation, title) = if checked && parts.len() >= 5 && parts[2].starts_with("solved:") {
-                    solved_by = Some(parts[2].trim_start_matches("solved:").trim_start_matches('@').to_string());
-                    (parts[3].to_string(), parts[4..].join(" | "))
+                let (citation, tail_parts) =
+                    if checked && parts.len() >= 5 && parts[2].starts_with("solved:") {
+                        solved_by = Some(
+                            parts[2]
+                                .trim_start_matches("solved:")
+                                .trim_start_matches('@')
+                                .to_string(),
+                        );
+                        (parts[3].to_string(), &parts[4..])
+                    } else {
+                        (parts[2].to_string(), &parts[3..])
+                    };
+                let (title, image) = if let Some((last, rest)) = tail_parts.split_last() {
+                    if let Some(img_val) = last.strip_prefix("img:") {
+                        let clean_img = img_val.trim();
+                        let img_opt = if clean_img.is_empty() {
+                            None
+                        } else {
+                            Some(clean_img.to_string())
+                        };
+                        (rest.join(" | "), img_opt)
+                    } else {
+                        (tail_parts.join(" | "), None)
+                    }
                 } else {
-                    (parts[2].to_string(), parts[3..].join(" | "))
+                    (String::new(), None)
                 };
                 out.push(BountyEntry {
                     id,
@@ -478,6 +501,7 @@ pub fn parse_open_questions(vault_dir: &Path) -> Result<Vec<BountyEntry>> {
                     title,
                     citation,
                     created_at,
+                    image,
                 });
             }
         }
@@ -498,16 +522,23 @@ pub fn write_open_questions(vault_dir: &Path, bounties: &[BountyEntry]) -> Resul
     let mut open_lines = Vec::new();
     let mut solved_lines = Vec::new();
     for b in bounties {
+        let img_suffix = b
+            .image
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(" | img:{s}"))
+            .unwrap_or_default();
         if b.status == "solved" {
             let solver = b.solved_by.as_deref().unwrap_or(&b.author_id);
             solved_lines.push(format!(
-                "- [x] **{}** | @{} | {} | solved:@{} | {} | {}",
-                b.id, b.author_id, b.created_at, solver, b.citation, b.title
+                "- [x] **{}** | @{} | {} | solved:@{} | {} | {}{}",
+                b.id, b.author_id, b.created_at, solver, b.citation, b.title, img_suffix
             ));
         } else {
             open_lines.push(format!(
-                "- [ ] **{}** | @{} | {} | {} | {}",
-                b.id, b.author_id, b.created_at, b.citation, b.title
+                "- [ ] **{}** | @{} | {} | {} | {}{}",
+                b.id, b.author_id, b.created_at, b.citation, b.title, img_suffix
             ));
         }
     }
@@ -545,6 +576,7 @@ pub fn add_bounty(
             citation.trim().to_string()
         },
         created_at: Utc::now().format("%Y-%m-%d").to_string(),
+        image: None,
     };
     all.insert(0, entry.clone());
     write_open_questions(vault_dir, &all)?;

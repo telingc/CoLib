@@ -10,64 +10,137 @@ function recentDates(days: number): string[] {
   return out;
 }
 
-const dates = recentDates(126);
+const dates = recentDates(168);
+const d = (ago: number) => dates[dates.length - 1 - ago] ?? dates[0];
 
 export const FALLBACK_DASHBOARD: DashboardData = {
-  today: dates[dates.length - 1],
-  streak: 1,
+  today: d(0),
+  streak: 5,
   members: [
     {
-      id: "telingc",
-      display_name: "telingc",
+      id: "conway",
+      display_name: "Conway",
       role: "admin",
+      light_color: "#16a34a",
+      dark_color: "#4ade80",
+    },
+    {
+      id: "xavier",
+      display_name: "Xavier",
+      role: "member",
       light_color: "#2563eb",
       dark_color: "#60a5fa",
     },
     {
-      id: "lin",
-      display_name: "林致远",
+      id: "yukawa",
+      display_name: "Yukawa",
       role: "member",
-      light_color: "#059669",
-      dark_color: "#34d399",
+      light_color: "#ea580c",
+      dark_color: "#fb923c",
+    },
+    {
+      id: "zermelo",
+      display_name: "Zermelo",
+      role: "member",
+      light_color: "#7c3aed",
+      dark_color: "#a78bfa",
     },
   ],
-  heatmap: dates.map((date, idx) =>
-    idx === dates.length - 1
-      ? {
-          date,
-          entries: [
-            { member_id: "telingc", summary: "Infinite-line Reference" },
-            { member_id: "lin", summary: "柱坐标旋度推导" },
-          ],
-        }
-      : { date, entries: [] },
-  ),
+  heatmap: dates.map((date) => {
+    if (date === d(0)) {
+      return {
+        date,
+        entries: [
+          { member_id: "conway", summary: "Method of Images" },
+          { member_id: "xavier", summary: "Infinite-line Reference" },
+        ],
+      };
+    }
+    if (date === d(1)) {
+      return {
+        date,
+        entries: [
+          { member_id: "yukawa", summary: "Multipole Expansion" },
+          { member_id: "zermelo", summary: "Uniqueness Theorem" },
+        ],
+      };
+    }
+    if (date === d(2)) {
+      return {
+        date,
+        entries: [{ member_id: "conway", summary: "Electric Potential" }],
+      };
+    }
+    if (date === d(3)) {
+      return {
+        date,
+        entries: [
+          { member_id: "xavier", summary: "Gauss Law" },
+          { member_id: "yukawa", summary: "Curl in Cylindrical" },
+        ],
+      };
+    }
+    if (date === d(4)) {
+      return {
+        date,
+        entries: [{ member_id: "zermelo", summary: "Boundary Conditions" }],
+      };
+    }
+    if (date === d(7)) {
+      return {
+        date,
+        entries: [
+          { member_id: "conway", summary: "Electrostatic Energy" },
+          { member_id: "zermelo", summary: "Poisson Equation" },
+        ],
+      };
+    }
+    return { date, entries: [] };
+  }),
   bounties: [
     {
       id: "Q-001",
       status: "open",
-      author_id: "telingc",
+      author_id: "xavier",
       solved_by: null,
       title: "电势标准参考点在无限长带电直线为何失效？",
       citation: "《Griffiths 4e》§2.3.1, p.81",
-      created_at: dates[dates.length - 1],
+      created_at: d(1),
+    },
+    {
+      id: "Q-002",
+      status: "open",
+      author_id: "yukawa",
+      solved_by: null,
+      title: "平面接地导体的镜像法边界条件如何唯一确定？",
+      citation: "《Griffiths 4e》§3.2.1, p.124",
+      created_at: d(2),
+    },
+    {
+      id: "Q-003",
+      status: "open",
+      author_id: "zermelo",
+      solved_by: null,
+      title: "多极展开中偶极矩何时与原点选取无关？",
+      citation: "《Griffiths 4e》§3.4.2, p.152",
+      created_at: d(4),
     },
   ],
   books: [
     {
       id: "griffiths-introduction-to-electrodynamics-4e",
       title: "Griffiths Introduction to Electrodynamics 4e",
-      uploader_id: "telingc",
+      uploader_id: "conway",
       pages: 623,
       kind: "textbook",
       done_chapters: 2,
       total_chapters: 22,
-      readers: ["telingc"],
+      readers: ["conway", "xavier", "yukawa", "zermelo"],
       next_chapter: {
         num: 3,
-        title: "Copyright Page",
-        start_page: 5,
-        end_page: 5,
+        title: "Potentials",
+        start_page: 113,
+        end_page: 166,
         status: "unparsed",
         concepts_count: 0,
       },
@@ -80,7 +153,7 @@ export const FALLBACK_DASHBOARD: DashboardData = {
         kind: "book",
         label: "Griffiths 4e",
         path: "library/books/griffiths-introduction-to-electrodynamics-4e/CATALOG.md",
-        contributors: ["telingc"],
+        contributors: ["conway"],
         citation: null,
         meta: "2/22",
       },
@@ -89,26 +162,53 @@ export const FALLBACK_DASHBOARD: DashboardData = {
         kind: "concept",
         label: "Electric Potential",
         path: "wiki/concepts/electric-potential.md",
-        contributors: ["telingc", "lin"],
+        contributors: ["conway", "xavier"],
         citation: "《Griffiths 4e》§2.3",
-        meta: dates[dates.length - 1],
+        meta: d(0),
       },
       {
         id: "concept:wiki/concepts/infinite-line-reference.md",
         kind: "concept",
         label: "Infinite-line Reference",
         path: "wiki/concepts/infinite-line-reference.md",
-        contributors: ["telingc"],
+        contributors: ["xavier"],
         citation: "《Griffiths 4e》§2.3, p.83",
-        meta: dates[dates.length - 1],
+        meta: d(0),
+      },
+      {
+        id: "concept:wiki/concepts/method-of-images.md",
+        kind: "concept",
+        label: "Method of Images",
+        path: "wiki/concepts/method-of-images.md",
+        contributors: ["conway", "yukawa"],
+        citation: "《Griffiths 4e》§3.2",
+        meta: d(1),
+      },
+      {
+        id: "concept:wiki/concepts/boundary-conditions-uniqueness-theorems.md",
+        kind: "concept",
+        label: "Uniqueness Theorems",
+        path: "wiki/concepts/boundary-conditions-uniqueness-theorems.md",
+        contributors: ["zermelo"],
+        citation: "《Griffiths 4e》§3.1",
+        meta: d(4),
       },
       {
         id: "bounty:Q-001",
         kind: "bounty",
         label: "Q-001 无限长带电直线参考点",
         path: "wiki/OPEN_QUESTIONS.md",
-        contributors: ["telingc"],
+        contributors: ["xavier"],
         citation: "《Griffiths 4e》§2.3.1, p.81",
+        meta: "open",
+      },
+      {
+        id: "bounty:Q-002",
+        kind: "bounty",
+        label: "Q-002 镜像法边界条件唯一性",
+        path: "wiki/OPEN_QUESTIONS.md",
+        contributors: ["yukawa"],
+        citation: "《Griffiths 4e》§3.2.1, p.124",
         meta: "open",
       },
     ],
@@ -129,8 +229,18 @@ export const FALLBACK_DASHBOARD: DashboardData = {
         kind: "section",
       },
       {
+        source: "concept:wiki/concepts/method-of-images.md",
+        target: "concept:wiki/concepts/boundary-conditions-uniqueness-theorems.md",
+        kind: "wikilink",
+      },
+      {
         source: "bounty:Q-001",
         target: "concept:wiki/concepts/infinite-line-reference.md",
+        kind: "bounty",
+      },
+      {
+        source: "bounty:Q-002",
+        target: "concept:wiki/concepts/method-of-images.md",
         kind: "bounty",
       },
     ],

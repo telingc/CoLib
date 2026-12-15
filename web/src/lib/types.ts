@@ -24,6 +24,7 @@ export interface BountyEntry {
   title: string;
   citation: string;
   created_at: string;
+  image?: string | null;
 }
 
 export interface CatalogChapter {

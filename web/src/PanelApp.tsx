@@ -4,7 +4,7 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
-import { Flame, Moon, RotateCcw, Sun, Users } from "lucide-react";
+import { Moon, RotateCcw, Sun } from "lucide-react";
 import { BountiesCard } from "@/components/BountiesCard";
 import { HeatmapCard } from "@/components/HeatmapCard";
 import { KnowledgeGraphCard } from "@/components/KnowledgeGraphCard";
@@ -15,14 +15,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { FALLBACK_DASHBOARD } from "@/lib/sampleData";
-import {
-  countDistinctMembers,
-  type DashboardData,
-  type DashboardMember,
-  type InspectPayload,
-  type PdfPageResponse,
-  type PdfViewPayload,
+import type {
+  DashboardData,
+  DashboardMember,
+  InspectPayload,
+  PdfPageResponse,
+  PdfViewPayload,
 } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 type PanelMode = "overview" | "note" | "pdf";
 
@@ -46,6 +46,9 @@ export function PanelApp() {
   const [filterMemberId, setFilterMemberId] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 420,
+  );
 
   const appRef = useRef<App | null>(null);
   const hasToolResultRef = useRef(false);
@@ -53,6 +56,14 @@ export function PanelApp() {
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
   }, [isDark]);
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const isWide = viewportWidth >= 640;
 
   const applyStructuredContent = useCallback((sc: unknown) => {
     if (!sc || typeof sc !== "object") return;
@@ -78,7 +89,7 @@ export function PanelApp() {
       return;
     }
 
-    const app = new App({ name: "CoLib", version: "0.5.0" }, {});
+    const app = new App({ name: "CoLib", version: "0.6.0" }, {});
     appRef.current = app;
 
     app.ontoolinput = () => {
@@ -163,11 +174,6 @@ export function PanelApp() {
     }
     return activeData.today || heatmap[heatmap.length - 1]?.date || "";
   }, [selectedDate, heatmap, activeData.today]);
-
-  const todayCount = useMemo(() => {
-    const last = heatmap[heatmap.length - 1];
-    return last ? countDistinctMembers(last.entries) : 0;
-  }, [heatmap]);
 
   const callDashboard = useCallback(
     async (args: Record<string, unknown>) => {
@@ -260,8 +266,8 @@ export function PanelApp() {
 
   if (activeMode === "pdf" && pdfData) {
     return (
-      <div className="min-h-screen bg-muted/40 p-2">
-        <div className="mx-auto w-full max-w-4xl space-y-2.5">
+      <div className="min-h-screen bg-muted/40 p-2 sm:p-4">
+        <div className="mx-auto w-full max-w-5xl space-y-2.5">
           <div className="flex items-center justify-between px-1">
             <span className="text-xs font-semibold tracking-tight text-muted-foreground">
               CoLib · PDF 馆藏阅读
@@ -298,8 +304,8 @@ export function PanelApp() {
 
   if (activeMode === "note" && noteData) {
     return (
-      <div className="min-h-screen bg-muted/40 p-2">
-        <div className="mx-auto w-full max-w-4xl space-y-2.5">
+      <div className="min-h-screen bg-muted/40 p-2 sm:p-4">
+        <div className="mx-auto w-full max-w-5xl space-y-2.5">
           <div className="flex items-center justify-between px-1">
             <span className="text-xs font-semibold tracking-tight text-muted-foreground">
               CoLib · 原稿 / 润色对照
@@ -332,37 +338,19 @@ export function PanelApp() {
   }
 
   return (
-    <div className="min-h-screen bg-muted/40 p-2">
-      <div className="mx-auto w-full max-w-[380px] space-y-2.5">
-        <Card className="gap-0 overflow-hidden py-0 shadow-none">
-          <div className="flex items-center justify-between px-3.5 py-2.5">
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold tracking-tight">CoLib</span>
-              <Badge
-                variant="secondary"
-                className="gap-1 px-2 py-0.5 font-mono text-[11px] tabular-nums"
-              >
-                <Users className="size-3" />
-                {todayCount}
-              </Badge>
-              <Badge
-                variant="outline"
-                className="gap-1 px-2 py-0.5 font-mono text-[11px] tabular-nums"
-              >
-                <Flame className="size-3" />
-                {activeData.streak || 0}d
-              </Badge>
-            </div>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Toggle theme"
-              onClick={() => setIsDark((v) => !v)}
-            >
-              {isDark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
-            </Button>
-          </div>
-        </Card>
+    <div className="min-h-screen bg-muted/40 p-2 sm:p-4">
+      <div className="mx-auto w-full max-w-6xl space-y-3">
+        <div className="flex items-center justify-between px-1">
+          <span className="text-sm font-semibold tracking-tight">CoLib</span>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Toggle theme"
+            onClick={() => setIsDark((v) => !v)}
+          >
+            {isDark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
+          </Button>
+        </div>
 
         {statusError && (
           <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -375,7 +363,7 @@ export function PanelApp() {
           memberMap={memberMap}
           filterMemberId={filterMemberId}
           isDark={isDark}
-          compact
+          compact={!isWide}
           onInspect={handleInspectPath}
           onOpenBook={(bookSlug) => handleOpenPdf(bookSlug)}
           onAction={(txt) => void sendUserAction(txt)}
@@ -388,35 +376,42 @@ export function PanelApp() {
           filterMemberId={filterMemberId}
           selectedDate={effectiveDate}
           isDark={isDark}
-          compact
+          compact={!isWide}
           onFilterMember={setFilterMemberId}
           onSelectDate={setSelectedDate}
         />
 
-        <BountiesCard
-          bounties={activeData.bounties || []}
-          memberMap={memberMap}
-          isDark={isDark}
-          compact
-          onClaim={(bid) =>
-            void sendUserAction(
-              `请帮我调取悬赏 ${bid} 的关联资料，我想接榜解答。`,
-            )
-          }
-        />
+        <div className={cn(isWide ? "grid items-start gap-3 lg:grid-cols-12" : "space-y-3")}>
+          <div className={cn(isWide && "lg:col-span-7")}>
+            <BountiesCard
+              bounties={activeData.bounties || []}
+              memberMap={memberMap}
+              filterMemberId={filterMemberId}
+              isDark={isDark}
+              compact={!isWide}
+              onClaim={(bid) =>
+                void sendUserAction(
+                  `请帮我调取悬赏 ${bid} 的关联资料，我想接榜解答。`,
+                )
+              }
+            />
+          </div>
 
-        <LibraryCard
-          books={activeData.books || []}
-          memberMap={memberMap}
-          isDark={isDark}
-          compact
-          onOpenBook={(bookId) => handleOpenPdf(bookId)}
-          onIngestChapter={(bookId, chNum) =>
-            void sendUserAction(
-              `请精读入库图书馆书籍 \`${bookId}\` 的第 ${chNum} 章。`,
-            )
-          }
-        />
+          <div className={cn(isWide && "lg:col-span-5")}>
+            <LibraryCard
+              books={activeData.books || []}
+              memberMap={memberMap}
+              isDark={isDark}
+              compact={!isWide}
+              onOpenBook={(bookId) => handleOpenPdf(bookId)}
+              onIngestChapter={(bookId, chNum) =>
+                void sendUserAction(
+                  `请精读入库图书馆书籍 \`${bookId}\` 的第 ${chNum} 章。`,
+                )
+              }
+            />
+          </div>
+        </div>
 
         <Card className="gap-0 overflow-hidden py-0 shadow-none">
           <div className="flex items-center justify-between gap-2 bg-muted/40 px-3.5 py-2 text-[11px]">

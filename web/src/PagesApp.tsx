@@ -63,15 +63,10 @@ export function PagesApp() {
     return last ? countDistinctMembers(last.entries) : 0;
   }, [heatmap]);
 
-  const openCount = useMemo(
-    () => (data.bounties || []).filter((b) => b.status !== "solved").length,
-    [data.bounties],
-  );
-
   return (
     <div className="min-h-screen bg-background text-foreground">
       <header className="sticky top-0 z-20 border-b bg-background/85 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-5 py-3">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-5 py-3">
           <div className="flex items-center gap-2.5">
             <span className="text-base font-semibold tracking-tight">CoLib</span>
             <Separator orientation="vertical" className="h-4" />
@@ -91,35 +86,20 @@ export function PagesApp() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl space-y-5 px-5 py-8">
+      <main className="mx-auto max-w-6xl space-y-5 px-5 py-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-2xl font-semibold tracking-tight tabular-nums">
             今日 {todayCount} 人在学
           </h1>
-          <div className="flex items-center gap-2">
-            <Badge
-              variant="secondary"
-              className="gap-1.5 px-3 py-1 font-mono text-xs tabular-nums"
-            >
-              <Flame className="size-3.5" />
-              连学 {data.streak || 0} 天
-            </Badge>
-            <Badge
-              variant="outline"
-              className="px-3 py-1 font-mono text-xs tabular-nums"
-            >
-              待解 {openCount}
-            </Badge>
-            <Badge
-              variant="outline"
-              className="px-3 py-1 font-mono text-xs tabular-nums"
-            >
-              馆藏 {(data.books || []).length}
-            </Badge>
-          </div>
+          <Badge
+            variant="secondary"
+            className="gap-1.5 px-3 py-1 font-mono text-xs tabular-nums"
+          >
+            <Flame className="size-3.5" />
+            连学 {data.streak || 0} 天
+          </Badge>
         </div>
 
-        {/* 1. Knowledge Graph Card (Top) */}
         <KnowledgeGraphCard
           graph={data.graph}
           memberMap={memberMap}
@@ -127,7 +107,6 @@ export function PagesApp() {
           isDark={isDark}
         />
 
-        {/* 2. Standalone Heatmap Card */}
         <HeatmapCard
           members={data.members || []}
           memberMap={memberMap}
@@ -139,18 +118,22 @@ export function PagesApp() {
           onSelectDate={setSelectedDate}
         />
 
-        {/* 3. Standalone Bounties & Library Cards */}
-        <div className="grid gap-4 md:grid-cols-2">
-          <BountiesCard
-            bounties={data.bounties || []}
-            memberMap={memberMap}
-            isDark={isDark}
-          />
-          <LibraryCard
-            books={data.books || []}
-            memberMap={memberMap}
-            isDark={isDark}
-          />
+        <div className="grid items-start gap-4 lg:grid-cols-12">
+          <div className="lg:col-span-7">
+            <BountiesCard
+              bounties={data.bounties || []}
+              memberMap={memberMap}
+              filterMemberId={filterMemberId}
+              isDark={isDark}
+            />
+          </div>
+          <div className="lg:col-span-5">
+            <LibraryCard
+              books={data.books || []}
+              memberMap={memberMap}
+              isDark={isDark}
+            />
+          </div>
         </div>
       </main>
     </div>

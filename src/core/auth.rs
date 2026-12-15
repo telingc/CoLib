@@ -7,10 +7,10 @@ use subtle::ConstantTimeEq;
 
 /// Curated palette pairs (light_hex, dark_hex) cycling automatically for any N members.
 pub const DEFAULT_COLOR_PALETTE: &[(&str, &str)] = &[
-    ("#0969da", "#4493f8"), // Cobalt Blue
-    ("#d95c0f", "#f0883e"), // Warm Orange
-    ("#1f883d", "#3fb950"), // Forest Green
-    ("#8250df", "#ab7df8"), // Violet
+    ("#16a34a", "#4ade80"), // Emerald Green (Conway)
+    ("#2563eb", "#60a5fa"), // Cobalt Blue (Xavier)
+    ("#ea580c", "#fb923c"), // Warm Orange (Yukawa)
+    ("#7c3aed", "#a78bfa"), // Violet (Zermelo)
     ("#bf3989", "#f778ba"), // Rose Magenta
     ("#007d79", "#08bdba"), // Teal
     ("#b54708", "#f79009"), // Amber
