@@ -1,8 +1,7 @@
-import { useMemo, useState } from "react";
-import { ArrowLeftRight, BookOpen, Network } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeftRight, BookOpen, Compass, PlusCircle, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type {
   DashboardGraph,
   DashboardGraphNode,
@@ -14,10 +13,18 @@ interface KnowledgeGraphCardProps {
   graph?: DashboardGraph;
   memberMap: Record<string, DashboardMember>;
   filterMemberId: string | null;
+  hoveredMemberId?: string | null;
+  activeDate?: string | null;
+  selectedNodeId?: string | null;
   isDark: boolean;
   compact?: boolean;
+  canAttachContext?: boolean;
+  onSelectNode?: (nodeId: string | null) => void;
   onInspect?: (path: string) => void;
   onOpenBook?: (bookSlug: string) => void;
+  onOpenGapBounty?: (gapSlug: string) => void;
+  onAttachContext?: (label: string, text: string) => void;
+  onEnterExplore?: (focusSlug?: string) => void;
   onAction?: (promptText: string) => void;
 }
 
@@ -25,6 +32,7 @@ interface PositionedNode {
   node: DashboardGraphNode;
   x: number;
   y: number;
+  isHub: boolean;
 }
 
 function shortLabel(label: string, maxLen: number): string {
@@ -32,69 +40,180 @@ function shortLabel(label: string, maxLen: number): string {
   return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
 }
 
+function bezierPath(x1: number, y1: number, x2: number, y2: number): string {
+  const dy = y2 - y1;
+  const dx = x2 - x1;
+  const bend = Math.min(64, Math.max(22, Math.abs(dy) * 0.42 + Math.abs(dx) * 0.16));
+  const cy1 = y1 + (dy >= 0 ? bend : -bend) * 0.65;
+  const cy2 = y2 - (dy >= 0 ? bend : -bend) * 0.65;
+  return `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx * 0.18).toFixed(1)} ${cy1.toFixed(1)}, ${(x2 - dx * 0.18).toFixed(1)} ${cy2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+}
+
+function spreadVerticalSlots(items: Array<{ id: string; desiredY: number }>, minGap: number, minY: number, maxY: number): Record<string, number> {
+  const sorted = [...items].sort((a, b) => a.desiredY - b.desiredY);
+  const ys = sorted.map((it) => Math.max(minY, Math.min(maxY, it.desiredY)));
+  for (let i = 1; i < ys.length; i++) {
+    if (ys[i] - ys[i - 1] < minGap) {
+      ys[i] = ys[i - 1] + minGap;
+    }
+  }
+  for (let i = ys.length - 1; i >= 0; i--) {
+    if (ys[i] > maxY) ys[i] = maxY;
+    if (i > 0 && ys[i] - ys[i - 1] < minGap) {
+      ys[i - 1] = ys[i] - minGap;
+    }
+  }
+  const out: Record<string, number> = {};
+  sorted.forEach((it, idx) => {
+    out[it.id] = Math.max(minY, Math.min(maxY, ys[idx]));
+  });
+  return out;
+}
+
 export function KnowledgeGraphCard({
   graph,
   memberMap,
   filterMemberId,
+  hoveredMemberId = null,
+  activeDate = null,
+  selectedNodeId = null,
   isDark,
   compact = false,
+  canAttachContext = false,
+  onSelectNode,
   onInspect,
   onOpenBook,
+  onOpenGapBounty,
+  onAttachContext,
+  onEnterExplore,
   onAction,
 }: KnowledgeGraphCardProps) {
   const nodes = useMemo(() => graph?.nodes ?? [], [graph]);
   const edges = useMemo(() => graph?.edges ?? [], [graph]);
 
-  const [selectedId, setSelectedId] = useState<string>("");
+  const [internalSelectedId, setInternalSelectedId] = useState<string>("");
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const scrollWrapRef = useRef<HTMLDivElement | null>(null);
 
-  const width = compact ? 420 : 760;
-  const height = compact ? 245 : 340;
+  const selectedId = selectedNodeId ?? internalSelectedId;
+  const setSelectedId = (id: string | null) => {
+    setInternalSelectedId(id ?? "");
+    onSelectNode?.(id);
+  };
 
-  const positioned = useMemo(() => {
+  const degreeMap = useMemo(() => {
+    const deg: Record<string, number> = {};
+    for (const e of edges) {
+      deg[e.source] = (deg[e.source] || 0) + 1;
+      deg[e.target] = (deg[e.target] || 0) + 1;
+    }
+    return deg;
+  }, [edges]);
+
+  const width = compact ? 380 : 680;
+  const rowH = compact ? 54 : 58;
+
+  const { positioned, svgHeight, trunkPoints } = useMemo(() => {
     const books = nodes.filter((n) => n.kind === "book");
-    const concepts = nodes.filter((n) => n.kind === "concept");
     const bounties = nodes.filter((n) => n.kind === "bounty");
+    const growth = nodes
+      .filter((n) => n.kind === "concept" || n.kind === "gap")
+      .sort((a, b) => {
+        const da = a.created_at || a.meta || "0000-00-00";
+        const db = b.created_at || b.meta || "0000-00-00";
+        if (da !== db) return da.localeCompare(db);
+        if (a.kind !== b.kind) return a.kind === "concept" ? -1 : 1;
+        return a.label.localeCompare(b.label);
+      });
+
+    const totalRows = Math.max(growth.length, books.length, bounties.length, 1);
+    const height = Math.max(256, totalRows * rowH + 64);
 
     const map: Record<string, PositionedNode> = {};
-    const bookX = compact ? 46 : 82;
-    books.forEach((node, idx) => {
-      const y = ((idx + 1) / (books.length + 1)) * (height - 36) + 18;
-      map[node.id] = { node, x: bookX, y };
-    });
+    const centerX = compact ? width * 0.52 : width * 0.5;
+    const laneOffsets = compact ? [0, -56, 56, -28, 34] : [0, -112, 112, -58, 66];
+    const stemCoords: Array<{ id: string; x: number; y: number }> = [];
 
-    const bountyX = compact ? width - 44 : width - 82;
-    bounties.forEach((node, idx) => {
-      const y = ((idx + 1) / (bounties.length + 1)) * (height - 40) + 20;
-      map[node.id] = { node, x: bountyX, y };
-    });
+    // Oldest at the bottom -> newest growing upward at the top
+    const topPad = 36;
+    const bottomY = height - 34;
+    const usableSpan = Math.max(120, bottomY - topPad);
 
-    const cx = compact ? width * 0.51 : width * 0.5;
-    const cy = height * 0.5;
-    const rx = compact ? 104 : 210;
-    const ry = compact ? 86 : 124;
-    const nCount = concepts.length;
-
-    concepts.forEach((node, idx) => {
-      if (nCount === 1) {
-        map[node.id] = { node, x: cx, y: cy };
-        return;
+    growth.forEach((node, idx) => {
+      const t = growth.length <= 1 ? 0.5 : idx / (growth.length - 1);
+      const y = bottomY - t * usableSpan;
+      const lane =
+        node.kind === "gap"
+          ? idx % 2 === 0
+            ? laneOffsets[2] + (compact ? 14 : 26)
+            : laneOffsets[1] - (compact ? 12 : 24)
+          : laneOffsets[idx % laneOffsets.length];
+      const x = centerX + lane;
+      const isHub = (degreeMap[node.id] || 0) >= 3 || node.contributors.length >= 2;
+      map[node.id] = { node, x, y, isHub };
+      if (node.kind === "concept") {
+        stemCoords.push({ id: node.id, x, y });
       }
-      const ring = idx % 2 === 0 ? 1 : 0.56;
-      const angle = (idx / nCount) * Math.PI * 2 - Math.PI / 2;
-      const x = cx + Math.cos(angle) * rx * ring;
-      const y = cy + Math.sin(angle) * ry * ring;
-      map[node.id] = { node, x, y };
     });
 
-    return map;
-  }, [nodes, width, height, compact]);
+    const bookX = compact ? 34 : 68;
+    const desiredBooks = books.map((bk, idx) => {
+      const linkedYs = edges
+        .filter((e) => e.source === bk.id || e.target === bk.id)
+        .map((e) => (e.source === bk.id ? map[e.target]?.y : map[e.source]?.y))
+        .filter((v): v is number => typeof v === "number");
+      const avgY =
+        linkedYs.length > 0
+          ? linkedYs.reduce((a, b) => a + b, 0) / linkedYs.length
+          : bottomY - ((idx + 0.5) / Math.max(1, books.length)) * usableSpan * 0.7;
+      return { id: bk.id, desiredY: avgY };
+    });
+    const bookYs = spreadVerticalSlots(desiredBooks, 44, 34, height - 34);
+    books.forEach((bk) => {
+      map[bk.id] = {
+        node: bk,
+        x: bookX,
+        y: bookYs[bk.id] ?? height * 0.5,
+        isHub: false,
+      };
+    });
+
+    const bountyX = compact ? width - 32 : width - 66;
+    const desiredBounties = bounties.map((b, idx) => {
+      const linkedYs = edges
+        .filter((e) => e.source === b.id || e.target === b.id)
+        .map((e) => (e.source === b.id ? map[e.target]?.y : map[e.source]?.y))
+        .filter((v): v is number => typeof v === "number");
+      const avgY =
+        linkedYs.length > 0
+          ? linkedYs.reduce((a, c) => a + c, 0) / linkedYs.length
+          : topPad + ((idx + 0.5) / Math.max(1, bounties.length)) * usableSpan * 0.7;
+      return { id: b.id, desiredY: avgY };
+    });
+    const bountyYs = spreadVerticalSlots(desiredBounties, 42, 34, height - 34);
+    bounties.forEach((b) => {
+      map[b.id] = {
+        node: b,
+        x: bountyX,
+        y: bountyYs[b.id] ?? height * 0.35,
+        isHub: false,
+      };
+    });
+
+    return { positioned: map, svgHeight: height, trunkPoints: stemCoords };
+  }, [nodes, edges, degreeMap, width, rowH, compact]);
+
+  // Keep the newest top growth tips visible when the graph updates
+  useEffect(() => {
+    if (scrollWrapRef.current) {
+      scrollWrapRef.current.scrollTop = 0;
+    }
+  }, [nodes.length]);
 
   const effectiveSelectedId = useMemo(() => {
     if (selectedId && positioned[selectedId]) return selectedId;
-    const firstConcept = nodes.find((n) => n.kind === "concept");
-    return firstConcept?.id ?? nodes[0]?.id ?? "";
-  }, [selectedId, positioned, nodes]);
+    return "";
+  }, [selectedId, positioned]);
 
   const activeNeighbors = useMemo(() => {
     const set = new Set<string>();
@@ -111,38 +230,64 @@ export function KnowledgeGraphCard({
   const selectedNode = effectiveSelectedId
     ? positioned[effectiveSelectedId]?.node
     : undefined;
-
   const hoveredPos = hoveredId ? positioned[hoveredId] : undefined;
 
+  const activeMember = hoveredMemberId ?? filterMemberId;
   const isNodeVisibleByMember = (node: DashboardGraphNode) => {
-    if (!filterMemberId) return true;
-    return node.contributors.includes(filterMemberId);
+    if (!activeMember) return true;
+    return node.contributors.includes(activeMember);
   };
 
-  return (
-    <Card className={cn("gap-0 overflow-hidden py-0", compact ? "shadow-none" : "shadow-xs")}>
-      <CardHeader className={cn("border-b", compact ? "px-3.5 py-2.5" : "px-5 py-3.5")}>
-        <CardTitle className="flex items-center gap-1.5 text-xs font-semibold sm:text-sm">
-          <Network className="size-3.5 text-muted-foreground" />
-          <span>知识图谱</span>
-        </CardTitle>
-      </CardHeader>
+  const hasDateMatch = useMemo(() => {
+    if (!activeDate) return false;
+    return nodes.some((n) => n.active_dates?.includes(activeDate));
+  }, [nodes, activeDate]);
 
-      <CardContent className={cn("space-y-2.5", compact ? "p-3" : "p-4")}>
-        {nodes.length === 0 ? (
-          <div className="py-10 text-center text-xs text-muted-foreground">
-            暂无知识节点
-          </div>
-        ) : (
-          <>
-            <div className="relative overflow-hidden rounded-lg border bg-muted/20">
+  return (
+    <section
+      aria-label="知识图谱"
+      className={cn(
+        "rounded-xl bg-card/55",
+        compact ? "space-y-2 p-2.5" : "space-y-2.5 p-3.5",
+      )}
+    >
+      {nodes.length === 0 ? (
+        <div
+          onClick={() => onEnterExplore?.()}
+          className="flex h-44 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg bg-muted/25 text-xs text-muted-foreground transition-colors hover:bg-muted/40"
+        >
+          <Compass className="size-4 opacity-70" />
+          <span>暂无知识节点 · 点击进入探索大陆</span>
+        </div>
+      ) : (
+        <>
+          <div className="group relative overflow-hidden rounded-lg bg-muted/25">
+            {onEnterExplore && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEnterExplore(selectedNode?.slug ?? undefined);
+                }}
+                className="absolute top-2 right-2 z-20 inline-flex cursor-pointer items-center gap-1 rounded-full bg-background/80 px-2.5 py-1 text-[10px] font-medium text-muted-foreground opacity-80 backdrop-blur-xs transition-all group-hover:opacity-100 hover:bg-background hover:text-foreground"
+              >
+                <Compass className="size-3" />
+                <span>探索模式</span>
+              </button>
+            )}
+
+            <div
+              ref={scrollWrapRef}
+              className={cn(
+                "relative overflow-y-auto overflow-x-hidden",
+                compact ? "max-h-[268px]" : "max-h-[340px]",
+              )}
+            >
               <svg
-                viewBox={`0 0 ${width} ${height}`}
+                viewBox={`0 0 ${width} ${svgHeight}`}
+                style={{ height: svgHeight }}
                 preserveAspectRatio="xMidYMid meet"
-                className={cn(
-                  "block w-full select-none",
-                  compact ? "h-[245px]" : "h-[340px]",
-                )}
+                className="block w-full select-none"
               >
                 <defs>
                   {nodes.map((node) => {
@@ -173,7 +318,36 @@ export function KnowledgeGraphCard({
                   })}
                 </defs>
 
-                {/* Edges */}
+                {/* Clicking blank background enters pixel RPG explore mode */}
+                <rect
+                  x={0}
+                  y={0}
+                  width={width}
+                  height={svgHeight}
+                  fill="transparent"
+                  className={cn(onEnterExplore && "cursor-pointer")}
+                  onClick={() => onEnterExplore?.()}
+                />
+
+                {/* Upward chronological trunk (straight line segments bottom -> top) */}
+                {trunkPoints.length >= 2 &&
+                  trunkPoints.slice(0, -1).map((pt, idx) => {
+                    const next = trunkPoints[idx + 1];
+                    return (
+                      <line
+                        key={`stem-${pt.id}-${next.id}`}
+                        x1={pt.x}
+                        y1={pt.y}
+                        x2={next.x}
+                        y2={next.y}
+                        stroke="currentColor"
+                        strokeWidth={1.1}
+                        className="pointer-events-none text-foreground/12"
+                      />
+                    );
+                  })}
+
+                {/* Cross-branch curved links (Bezier curves + dashed gaps/bounties) */}
                 {edges.map((e, idx) => {
                   const s = positioned[e.source];
                   const t = positioned[e.target];
@@ -181,41 +355,63 @@ export function KnowledgeGraphCard({
                   const focusId = hoveredId || effectiveSelectedId;
                   const touchesFocus = e.source === focusId || e.target === focusId;
                   const memberDim =
-                    filterMemberId &&
+                    activeMember &&
                     !isNodeVisibleByMember(s.node) &&
                     !isNodeVisibleByMember(t.node);
+                  const dateHighlight =
+                    activeDate &&
+                    ((s.node.active_dates?.includes(activeDate) ?? false) ||
+                      (t.node.active_dates?.includes(activeDate) ?? false));
+
                   return (
-                    <line
+                    <path
                       key={`${e.source}-${e.target}-${idx}`}
-                      x1={s.x}
-                      y1={s.y}
-                      x2={t.x}
-                      y2={t.y}
+                      d={bezierPath(s.x, s.y, t.x, t.y)}
+                      fill="none"
                       stroke="currentColor"
                       strokeDasharray={
-                        e.kind === "bounty" ? "3 3" : e.kind === "section" ? "2 2" : undefined
+                        e.kind === "gap" || e.kind === "bounty"
+                          ? "4 3"
+                          : e.kind === "section"
+                            ? "2 2"
+                            : undefined
                       }
-                      strokeWidth={touchesFocus ? 1.8 : 1}
+                      strokeWidth={touchesFocus || dateHighlight ? 1.75 : 1}
                       className={cn(
-                        "transition-opacity duration-150",
-                        touchesFocus ? "text-foreground/75" : "text-border",
+                        "pointer-events-none transition-opacity duration-150",
+                        touchesFocus || dateHighlight
+                          ? "text-foreground/70"
+                          : e.kind === "gap"
+                            ? "text-muted-foreground/45"
+                            : "text-border",
                         memberDim && "opacity-15",
                       )}
                     />
                   );
                 })}
 
-                {/* Nodes: pure geometry (Color = Member, Shape = Object) */}
+                {/* Nodes */}
                 {nodes.map((node) => {
                   const pos = positioned[node.id];
                   if (!pos) return null;
                   const isSel = node.id === effectiveSelectedId;
                   const isHovered = node.id === hoveredId;
                   const isNeighbor = activeNeighbors.has(node.id);
-                  const dimmed =
-                    (filterMemberId && !isNodeVisibleByMember(node)) ||
-                    (!hoveredId && Boolean(effectiveSelectedId) && !isNeighbor) ||
-                    (Boolean(hoveredId) && !isNeighbor);
+                  const dateMatch = Boolean(
+                    activeDate && node.active_dates?.includes(activeDate),
+                  );
+                  const memberDimmed = Boolean(activeMember && !isNodeVisibleByMember(node));
+                  const focusDimmed =
+                    Boolean(hoveredId || effectiveSelectedId) &&
+                    !isNeighbor &&
+                    !dateMatch;
+                  const dateDimmed =
+                    !hoveredId &&
+                    !effectiveSelectedId &&
+                    hasDateMatch &&
+                    !dateMatch &&
+                    node.kind !== "book";
+                  const dimmed = memberDimmed || focusDimmed || dateDimmed;
 
                   const gradId = `grad-${node.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
                   const singleMember = node.contributors[0]
@@ -226,51 +422,68 @@ export function KnowledgeGraphCard({
                       ? singleMember.dark_color
                       : singleMember.light_color
                     : "var(--muted-foreground)";
-                  const fillColor =
+                  const hasCoAuthors =
                     node.contributors.length >= 2 &&
-                    node.contributors.filter((id) => memberMap[id]).length >= 2
-                      ? `url(#${gradId})`
-                      : memberColor;
+                    node.contributors.filter((id) => memberMap[id]).length >= 2;
+                  const fillColor = hasCoAuthors ? `url(#${gradId})` : memberColor;
+                  const baseR = pos.isHub ? (compact ? 7.5 : 8.5) : compact ? 5.8 : 6.8;
 
                   return (
                     <g
                       key={node.id}
                       transform={`translate(${pos.x}, ${pos.y})`}
-                      onClick={() => setSelectedId(node.id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedId(isSel ? null : node.id);
+                      }}
                       onMouseEnter={() => setHoveredId(node.id)}
-                      onMouseLeave={() => setHoveredId((prev) => (prev === node.id ? null : prev))}
+                      onMouseLeave={() =>
+                        setHoveredId((prev) => (prev === node.id ? null : prev))
+                      }
                       tabIndex={0}
                       onFocus={() => setHoveredId(node.id)}
-                      onBlur={() => setHoveredId((prev) => (prev === node.id ? null : prev))}
+                      onBlur={() =>
+                        setHoveredId((prev) => (prev === node.id ? null : prev))
+                      }
                       className={cn(
                         "cursor-pointer outline-none transition-opacity duration-150",
-                        dimmed ? "opacity-25" : "opacity-100",
+                        dimmed ? "opacity-20" : "opacity-100",
                       )}
                     >
-                      {/* Generous invisible hit target for effortless hover/click */}
-                      <circle r={compact ? 13 : 16} fill="transparent" />
+                      <circle r={compact ? 14 : 17} fill="transparent" />
+
+                      {/* Heatmap date cross-highlight pulse ring */}
+                      {dateMatch && (
+                        <circle
+                          r={baseR + 5.5}
+                          fill="none"
+                          stroke={memberColor}
+                          strokeOpacity={0.75}
+                          strokeWidth={1.4}
+                        />
+                      )}
 
                       {node.kind === "book" && (
                         <>
                           {isSel && (
                             <rect
-                              x={compact ? -11 : -13}
-                              y={compact ? -11 : -13}
-                              width={compact ? 22 : 26}
-                              height={compact ? 22 : 26}
+                              x={-11}
+                              y={-11}
+                              width={22}
+                              height={22}
                               rx={6}
-                              className="fill-none stroke-foreground/70"
+                              className="fill-none stroke-foreground/75"
                               strokeWidth={1.3}
                             />
                           )}
                           <rect
-                            x={compact ? -8 : -10}
-                            y={compact ? -8 : -10}
-                            width={compact ? 16 : 20}
-                            height={compact ? 16 : 20}
+                            x={-8}
+                            y={-8}
+                            width={16}
+                            height={16}
                             rx={4}
                             className="fill-card stroke-foreground/65"
-                            strokeWidth={isSel || isHovered ? 2 : 1.25}
+                            strokeWidth={isSel || isHovered ? 1.8 : 1.2}
                           />
                           <text
                             textAnchor="middle"
@@ -284,15 +497,21 @@ export function KnowledgeGraphCard({
 
                       {node.kind === "concept" && (
                         <>
-                          {(isSel || isHovered) && (
+                          {(isSel || isHovered || hasCoAuthors) && (
                             <circle
-                              r={compact ? 9.5 : 11.5}
-                              className="fill-none stroke-foreground/80"
-                              strokeWidth={1.5}
+                              r={baseR + 2.6}
+                              fill="none"
+                              stroke={
+                                isSel || isHovered
+                                  ? "var(--foreground)"
+                                  : `url(#${gradId})`
+                              }
+                              strokeOpacity={isSel || isHovered ? 0.85 : 0.7}
+                              strokeWidth={isSel || isHovered ? 1.4 : 1.5}
                             />
                           )}
                           <circle
-                            r={compact ? 6 : 7.5}
+                            r={baseR}
                             fill={fillColor}
                             className="stroke-background"
                             strokeWidth={1.5}
@@ -300,13 +519,39 @@ export function KnowledgeGraphCard({
                         </>
                       )}
 
+                      {node.kind === "gap" && (
+                        <>
+                          {(isSel || isHovered) && (
+                            <circle
+                              r={baseR + 4}
+                              fill="none"
+                              className="stroke-foreground/60"
+                              strokeWidth={1.2}
+                            />
+                          )}
+                          <circle
+                            r={baseR + 1}
+                            fill="var(--background)"
+                            fillOpacity={0.65}
+                            stroke="var(--muted-foreground)"
+                            strokeOpacity={isSel || isHovered ? 0.9 : 0.55}
+                            strokeWidth={1.3}
+                            strokeDasharray="3 2.5"
+                          />
+                          <circle
+                            r={2}
+                            className="fill-muted-foreground/60 pointer-events-none"
+                          />
+                        </>
+                      )}
+
                       {node.kind === "bounty" && (
                         <>
                           <circle
-                            r={compact ? 7.5 : 9}
+                            r={compact ? 7 : 8.5}
                             fill="var(--background)"
                             stroke={memberColor}
-                            strokeWidth={isSel || isHovered ? 2 : 1.4}
+                            strokeWidth={isSel || isHovered ? 1.9 : 1.35}
                             strokeDasharray="3 2"
                           />
                           <text
@@ -324,17 +569,17 @@ export function KnowledgeGraphCard({
                 })}
               </svg>
 
-              {/* Floating single-line hover label (replaces permanent gray text under nodes) */}
+              {/* Floating single-line hover label */}
               {hoveredPos && (
                 <div
                   style={{
-                    left: `${Math.min(82, Math.max(18, (hoveredPos.x / width) * 100))}%`,
-                    top: `${(hoveredPos.y / height) * 100}%`,
+                    left: `${Math.min(78, Math.max(22, (hoveredPos.x / width) * 100))}%`,
+                    top: hoveredPos.y,
                   }}
                   className={cn(
-                    "pointer-events-none absolute z-10 flex max-w-[230px] -translate-x-1/2 items-center gap-1.5 rounded-full border bg-popover/95 px-2.5 py-1 text-[11px] font-medium text-popover-foreground shadow-sm backdrop-blur-xs",
-                    hoveredPos.y < height * 0.28
-                      ? "translate-y-3.5"
+                    "pointer-events-none absolute z-10 flex max-w-[220px] -translate-x-1/2 items-center gap-1.5 rounded-full bg-popover/95 px-2.5 py-1 text-[11px] font-medium text-popover-foreground shadow-sm backdrop-blur-xs",
+                    hoveredPos.y < 52
+                      ? "translate-y-4"
                       : "-translate-y-[calc(100%+12px)]",
                   )}
                 >
@@ -353,97 +598,122 @@ export function KnowledgeGraphCard({
                       );
                     })}
                   </div>
-                  <span className="truncate">{hoveredPos.node.label}</span>
+                  <span className="truncate">
+                    {hoveredPos.node.kind === "gap"
+                      ? `缺口 · ${hoveredPos.node.label}`
+                      : hoveredPos.node.label}
+                  </span>
                 </div>
               )}
             </div>
+          </div>
 
-            {selectedNode && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/35 px-2.5 py-2">
-                <div className="flex min-w-0 flex-1 items-center gap-2">
-                  <Badge variant="outline" className="shrink-0 font-mono text-[10px]">
-                    {selectedNode.kind === "book"
-                      ? "教材"
-                      : selectedNode.kind === "bounty"
-                        ? "悬赏"
+          {selectedNode && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/45 px-2.5 py-1.5">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <Badge
+                  variant="secondary"
+                  className="shrink-0 px-1.5 py-0 font-mono text-[10px]"
+                >
+                  {selectedNode.kind === "book"
+                    ? "教材"
+                    : selectedNode.kind === "bounty"
+                      ? "悬赏"
+                      : selectedNode.kind === "gap"
+                        ? "缺口"
                         : "概念"}
-                  </Badge>
-                  <span className="truncate text-xs font-medium">
-                    {selectedNode.label}
+                </Badge>
+                <span className="truncate text-xs font-medium">
+                  {selectedNode.label}
+                </span>
+                {selectedNode.citation && (
+                  <span className="hidden truncate font-mono text-[10px] text-muted-foreground sm:inline">
+                    {shortLabel(selectedNode.citation, 22)}
                   </span>
-                  {selectedNode.citation && (
-                    <Badge
-                      variant="secondary"
-                      className="hidden shrink-0 font-mono text-[10px] sm:inline-flex"
-                    >
-                      {shortLabel(selectedNode.citation, 24)}
-                    </Badge>
-                  )}
-                  <div className="flex shrink-0 items-center gap-1">
-                    {selectedNode.contributors.map((cid) => {
-                      const m = memberMap[cid];
-                      if (!m) return null;
-                      return (
-                        <span
-                          key={cid}
-                          title={m.display_name}
-                          className="size-2 rounded-full"
-                          style={{
-                            background: isDark ? m.dark_color : m.light_color,
-                          }}
-                        />
-                      );
-                    })}
-                  </div>
-                </div>
+                )}
+              </div>
 
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {onInspect &&
-                    selectedNode.kind === "concept" &&
-                    selectedNode.path && (
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        className="h-6 gap-1 px-2 text-[11px]"
-                        onClick={() => onInspect(selectedNode.path!)}
-                      >
-                        <ArrowLeftRight className="size-3" />
-                        对照原稿
-                      </Button>
-                    )}
-                  {onOpenBook && selectedNode.kind === "book" && (
+              <div className="flex shrink-0 items-center gap-1">
+                {canAttachContext && onAttachContext && (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="h-6 gap-1 px-2 text-[11px]"
+                    onClick={() =>
+                      onAttachContext(
+                        selectedNode.label,
+                        selectedNode.kind === "gap"
+                          ? `CoLib 知识缺口：\`${selectedNode.slug ?? selectedNode.label}\`（${selectedNode.meta ?? "待补充"}）`
+                          : `CoLib 节点：${selectedNode.label}${selectedNode.path ? ` (\`${selectedNode.path}\`)` : ""}`,
+                      )
+                    }
+                  >
+                    <Sparkles className="size-3" />
+                    挂上下文
+                  </Button>
+                )}
+
+                {onInspect &&
+                  selectedNode.kind === "concept" &&
+                  selectedNode.path && (
                     <Button
                       variant="secondary"
                       size="xs"
                       className="h-6 gap-1 px-2 text-[11px]"
-                      onClick={() =>
-                        onOpenBook(selectedNode.id.replace(/^book:/, ""))
-                      }
+                      onClick={() => onInspect(selectedNode.path!)}
                     >
-                      <BookOpen className="size-3" />
-                      打开 PDF
+                      <ArrowLeftRight className="size-3" />
+                      对照原稿
                     </Button>
                   )}
-                  {onAction && selectedNode.kind === "bounty" && (
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      className="h-6 px-2 text-[11px]"
-                      onClick={() =>
-                        onAction(
-                          `请帮我调取 ${selectedNode.label} 的关联资料，我想接榜解答。`,
-                        )
-                      }
-                    >
-                      接榜
-                    </Button>
-                  )}
-                </div>
+
+                {onOpenBook && selectedNode.kind === "book" && (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    className="h-6 gap-1 px-2 text-[11px]"
+                    onClick={() =>
+                      onOpenBook(selectedNode.id.replace(/^book:/, ""))
+                    }
+                  >
+                    <BookOpen className="size-3" />
+                    打开 PDF
+                  </Button>
+                )}
+
+                {onOpenGapBounty && selectedNode.kind === "gap" && (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    className="h-6 gap-1 px-2 text-[11px]"
+                    onClick={() =>
+                      onOpenGapBounty(selectedNode.slug ?? selectedNode.label)
+                    }
+                  >
+                    <PlusCircle className="size-3" />
+                    发起悬赏
+                  </Button>
+                )}
+
+                {onAction && selectedNode.kind === "bounty" && (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() =>
+                      onAction(
+                        `请帮我调取 ${selectedNode.label} 的关联资料，我想接榜解答。`,
+                      )
+                    }
+                  >
+                    接榜
+                  </Button>
+                )}
               </div>
-            )}
-          </>
-        )}
-      </CardContent>
-    </Card>
+            </div>
+          )}
+        </>
+      )}
+    </section>
   );
 }

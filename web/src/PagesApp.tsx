@@ -32,10 +32,14 @@ export function PagesApp() {
   const [data] = useState<DashboardData>(() => readEmbeddedDashboard());
   const [isDark, setIsDark] = useState(false);
   const [filterMemberId, setFilterMemberId] = useState<string | null>(null);
+  const [hoveredMemberId, setHoveredMemberId] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string>(() => {
     const initial = readEmbeddedDashboard();
     return initial.today || initial.heatmap?.[initial.heatmap.length - 1]?.date || "";
   });
+  const [hoveredDate, setHoveredDate] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [activeBountyId, setActiveBountyId] = useState<string | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
@@ -65,7 +69,7 @@ export function PagesApp() {
 
   return (
     <div className="min-h-screen bg-background text-foreground">
-      <header className="sticky top-0 z-20 border-b bg-background/85 backdrop-blur-sm">
+      <header className="sticky top-0 z-20 bg-background/85 backdrop-blur-sm">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-5 py-3">
           <div className="flex items-center gap-2.5">
             <span className="text-base font-semibold tracking-tight">CoLib</span>
@@ -75,7 +79,7 @@ export function PagesApp() {
             </span>
           </div>
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
             className="gap-1.5"
             onClick={() => setIsDark((v) => !v)}
@@ -86,7 +90,7 @@ export function PagesApp() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl space-y-5 px-5 py-8">
+      <main className="mx-auto max-w-6xl space-y-5 px-5 py-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-2xl font-semibold tracking-tight tabular-nums">
             今日 {todayCount} 人在学
@@ -104,18 +108,27 @@ export function PagesApp() {
           graph={data.graph}
           memberMap={memberMap}
           filterMemberId={filterMemberId}
+          hoveredMemberId={hoveredMemberId}
+          activeDate={hoveredDate || selectedDate || null}
+          selectedNodeId={selectedNodeId}
           isDark={isDark}
+          onSelectNode={setSelectedNodeId}
         />
 
         <HeatmapCard
           members={data.members || []}
           memberMap={memberMap}
           heatmap={heatmap}
+          activities={data.activities || []}
           filterMemberId={filterMemberId}
+          hoveredMemberId={hoveredMemberId}
           selectedDate={effectiveDate}
+          hoveredDate={hoveredDate}
           isDark={isDark}
           onFilterMember={setFilterMemberId}
+          onHoverMember={setHoveredMemberId}
           onSelectDate={setSelectedDate}
+          onHoverDate={setHoveredDate}
         />
 
         <div className="grid items-start gap-4 lg:grid-cols-12">
@@ -124,7 +137,13 @@ export function PagesApp() {
               bounties={data.bounties || []}
               memberMap={memberMap}
               filterMemberId={filterMemberId}
+              hoveredMemberId={hoveredMemberId}
+              activeBountyId={activeBountyId}
               isDark={isDark}
+              onSelectBounty={(bid) => {
+                setActiveBountyId((prev) => (prev === bid ? null : bid));
+                setSelectedNodeId(`bounty:${bid}`);
+              }}
             />
           </div>
           <div className="lg:col-span-5">

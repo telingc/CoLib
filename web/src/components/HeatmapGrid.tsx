@@ -17,10 +17,15 @@ interface HeatmapGridProps {
   memberMap: Record<string, DashboardMember>;
   filterMemberId: string | null;
   selectedDate: string;
+  hoveredDate?: string | null;
   isDark: boolean;
-  compact?: boolean;
   onSelectDate: (date: string) => void;
+  onHoverDate?: (date: string | null) => void;
 }
+
+const CELL_PX = 11;
+const GAP_PX = 3;
+const STEP_PX = CELL_PX + GAP_PX;
 
 function isoWeekdayMondayFirst(dateStr: string): number {
   const parsed = new Date(`${dateStr}T00:00:00Z`);
@@ -28,29 +33,23 @@ function isoWeekdayMondayFirst(dateStr: string): number {
   return (parsed.getUTCDay() + 6) % 7;
 }
 
-function pickWeekCount(width: number, compact: boolean): number {
-  if (width <= 0) return compact ? 12 : 20;
-  if (width < 340) return 10;
-  if (width < 520) return 13;
-  if (width < 760) return 18;
-  return 24;
-}
-
 export function HeatmapGrid({
   heatmap,
   memberMap,
   filterMemberId,
   selectedDate,
+  hoveredDate = null,
   isDark,
-  compact = false,
   onSelectDate,
+  onHoverDate,
 }: HeatmapGridProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [containerWidth, setContainerWidth] = useState<number>(compact ? 360 : 760);
+  const [containerWidth, setContainerWidth] = useState<number>(340);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
+    setContainerWidth(el.getBoundingClientRect().width || 340);
     const obs = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width;
       if (w && w > 0) setContainerWidth(w);
@@ -59,7 +58,10 @@ export function HeatmapGrid({
     return () => obs.disconnect();
   }, []);
 
-  const weekCount = pickWeekCount(containerWidth, compact);
+  const weekCount = Math.max(
+    12,
+    Math.min(36, Math.floor(Math.max(containerWidth - 2, 168) / STEP_PX)),
+  );
 
   const visibleWeeks = useMemo(() => {
     if (!heatmap.length) return [];
@@ -86,12 +88,13 @@ export function HeatmapGrid({
   }, [heatmap, weekCount]);
 
   return (
-    <TooltipProvider delayDuration={120}>
-      <div ref={containerRef} className="w-full">
+    <TooltipProvider delayDuration={100}>
+      <div ref={containerRef} className="w-full overflow-hidden">
         <div
-          className="grid w-full gap-1"
+          className="mx-auto grid w-fit"
           style={{
-            gridTemplateColumns: `repeat(${Math.max(1, visibleWeeks.length)}, minmax(0, 1fr))`,
+            gridTemplateColumns: `repeat(${Math.max(1, visibleWeeks.length)}, ${CELL_PX}px)`,
+            gap: `${GAP_PX}px`,
           }}
         >
           {visibleWeeks.map((wk, wIdx) => {
@@ -99,7 +102,8 @@ export function HeatmapGrid({
             return (
               <div
                 key={firstReal?.date ?? `wk-${wIdx}`}
-                className="grid grid-rows-7 gap-1"
+                className="grid grid-rows-7"
+                style={{ gap: `${GAP_PX}px` }}
               >
                 {wk.map((day, rowIdx) => {
                   if (!day) {
@@ -107,7 +111,7 @@ export function HeatmapGrid({
                       <div
                         key={`pad-${wIdx}-${rowIdx}`}
                         aria-hidden="true"
-                        className="aspect-square w-full"
+                        style={{ width: CELL_PX, height: CELL_PX }}
                       />
                     );
                   }
@@ -122,6 +126,7 @@ export function HeatmapGrid({
                     day.entries.length > 0 &&
                     matchedIds.length === 0;
                   const selected = day.date === selectedDate;
+                  const hovered = day.date === hoveredDate;
                   const label = day.entries.length
                     ? `${day.date} · ${day.entries
                         .map((e) => {
@@ -138,17 +143,28 @@ export function HeatmapGrid({
                           type="button"
                           aria-label={label}
                           onClick={() => onSelectDate(day.date)}
-                          style={{ background: bg }}
+                          onMouseEnter={() => onHoverDate?.(day.date)}
+                          onMouseLeave={() => onHoverDate?.(null)}
+                          onFocus={() => onHoverDate?.(day.date)}
+                          onBlur={() => onHoverDate?.(null)}
+                          style={{
+                            width: CELL_PX,
+                            height: CELL_PX,
+                            background: bg,
+                          }}
                           className={cn(
-                            "aspect-square w-full min-w-0 cursor-pointer rounded-[3px] border-0 transition-opacity focus-visible:outline-2 focus-visible:outline-ring sm:rounded-[4px]",
+                            "block shrink-0 cursor-pointer rounded-[2.5px] border-0 transition-opacity focus-visible:outline-2 focus-visible:outline-ring",
                             selected &&
-                              "ring-2 ring-foreground ring-offset-1 ring-offset-background",
+                              "ring-[1.5px] ring-foreground ring-offset-1 ring-offset-background",
+                            !selected &&
+                              hovered &&
+                              "ring-1 ring-foreground/75",
                             dimmed && "opacity-20",
                           )}
                         />
                       </TooltipTrigger>
                       <TooltipContent side="top" className="max-w-xs">
-                        <span className="font-mono">{label}</span>
+                        <span className="font-mono text-[11px]">{label}</span>
                       </TooltipContent>
                     </Tooltip>
                   );
