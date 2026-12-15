@@ -4,13 +4,14 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
-import { ArrowLeft, Compass, Moon, RotateCcw, Sun, X } from "lucide-react";
+import { Moon, RotateCcw, Sun, X } from "lucide-react";
 import { BountiesCard } from "@/components/BountiesCard";
 import { HeatmapCard } from "@/components/HeatmapCard";
 import { KnowledgeGraphCard } from "@/components/KnowledgeGraphCard";
 import { LibraryCard } from "@/components/LibraryCard";
 import { NoteCompareView } from "@/components/NoteCompareView";
 import { PdfViewer } from "@/components/PdfViewer";
+import { PixelWorldExplore } from "@/components/PixelWorldExplore";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { FALLBACK_DASHBOARD } from "@/lib/sampleData";
@@ -59,6 +60,7 @@ export function PanelApp() {
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [activeBountyId, setActiveBountyId] = useState<string | null>(null);
+  const [exploreFocusSlug, setExploreFocusSlug] = useState<string | undefined>(undefined);
 
   // Gap -> bounty inline composer
   const [gapModalSlug, setGapModalSlug] = useState<string | null>(null);
@@ -119,6 +121,7 @@ export function PanelApp() {
       const dd = sc as DashboardData;
       setDashData(dd);
       if (dd.mode === "explore") {
+        setExploreFocusSlug(dd.focus_slug);
         setActiveMode("explore");
       } else {
         setActiveMode("overview");
@@ -396,39 +399,34 @@ export function PanelApp() {
     setGapCitation("");
   }, []);
 
-  const handleSubmitGapBounty = useCallback(async () => {
-    if (!gapModalSlug || !gapTitle.trim()) return;
-    const app = appRef.current;
-    if (!app) {
-      // Standalone browser preview fallback
-      const nextId = `Q-${String((activeData.bounties?.length ?? 0) + 1).padStart(3, "0")}`;
-      const newBounty: BountyEntry = {
-        id: nextId,
-        status: "open",
-        author_id: activeData.members?.[0]?.id ?? "conway",
-        solved_by: null,
-        title: gapTitle.trim(),
-        citation: gapCitation.trim(),
-        created_at: activeData.today,
-      };
-      setDashData({
-        ...activeData,
-        bounties: [newBounty, ...(activeData.bounties || [])],
-      });
-      setGapModalSlug(null);
-      flashNotice(`已发起悬赏 ${nextId}`);
-      return;
-    }
+  const handleSubmitGapBountyDirect = useCallback(
+    async (gapSlug: string, title: string, citation?: string) => {
+      const app = appRef.current;
+      if (!app) {
+        const nextId = `Q-${String((activeData.bounties?.length ?? 0) + 1).padStart(3, "0")}`;
+        const newBounty: BountyEntry = {
+          id: nextId,
+          status: "open",
+          author_id: activeData.members?.[0]?.id ?? "conway",
+          solved_by: null,
+          title,
+          citation: citation ?? "",
+          created_at: activeData.today,
+        };
+        setDashData({
+          ...activeData,
+          bounties: [newBounty, ...(activeData.bounties || [])],
+        });
+        flashNotice(`已发起悬赏 ${nextId}`);
+        return;
+      }
 
-    setGapSubmitting(true);
-    setStatusError(null);
-    try {
       const res = await app.callServerTool({
         name: "app_open_bounty",
         arguments: {
-          title: gapTitle.trim(),
-          citation: gapCitation.trim() || undefined,
-          gap_slug: gapModalSlug,
+          title,
+          citation: citation || undefined,
+          gap_slug: gapSlug,
         },
       });
       if (res.isError) {
@@ -437,7 +435,7 @@ export function PanelApp() {
             ? String(res.content[0].text)
             : "发起悬赏失败";
         setStatusError(msg);
-        return;
+        throw new Error(msg);
       }
       const sc = res.structuredContent as
         | { bounty_id?: string; dashboard?: DashboardData }
@@ -445,14 +443,74 @@ export function PanelApp() {
       if (sc?.dashboard) {
         setDashData(sc.dashboard);
       }
-      setGapModalSlug(null);
       flashNotice(`已发布悬赏 ${sc?.bounty_id ?? ""}`.trim());
-    } catch (e) {
-      setStatusError(e instanceof Error ? e.message : String(e));
+    },
+    [activeData, flashNotice],
+  );
+
+  const loadNoteForDrawer = useCallback(
+    async (path: string): Promise<InspectPayload> => {
+      const app = appRef.current;
+      if (!app) {
+        throw new Error("请在 Antigravity / Codex 宿主环境中打开以查看完整笔记对照");
+      }
+      const res = await app.callServerTool({
+        name: "dashboard",
+        arguments: { view: "note", path },
+      });
+      if (res.isError || !res.structuredContent) {
+        const msg =
+          res.content?.[0] && "text" in res.content[0]
+            ? String(res.content[0].text)
+            : "无法加载笔记";
+        throw new Error(msg);
+      }
+      return res.structuredContent as unknown as InspectPayload;
+    },
+    [],
+  );
+
+  const loadPdfForDrawer = useCallback(
+    async (bookSlug: string, page?: number): Promise<PdfViewPayload> => {
+      const app = appRef.current;
+      if (!app) {
+        throw new Error("请在 Antigravity / Codex 宿主环境中打开以在线预览 PDF");
+      }
+      const args: Record<string, unknown> = { view: "pdf", book_slug: bookSlug };
+      if (page && page >= 1) args.page = page;
+      const res = await app.callServerTool({
+        name: "dashboard",
+        arguments: args,
+      });
+      if (res.isError || !res.structuredContent) {
+        const msg =
+          res.content?.[0] && "text" in res.content[0]
+            ? String(res.content[0].text)
+            : "无法加载 PDF 视图";
+        throw new Error(msg);
+      }
+      return res.structuredContent as unknown as PdfViewPayload;
+    },
+    [],
+  );
+
+  const handleSubmitGapBounty = useCallback(async () => {
+    if (!gapModalSlug || !gapTitle.trim()) return;
+    setGapSubmitting(true);
+    setStatusError(null);
+    try {
+      await handleSubmitGapBountyDirect(
+        gapModalSlug,
+        gapTitle.trim(),
+        gapCitation.trim() || undefined,
+      );
+      setGapModalSlug(null);
+    } catch {
+      // Error surfaced via statusError
     } finally {
       setGapSubmitting(false);
     }
-  }, [gapModalSlug, gapTitle, gapCitation, activeData, flashNotice]);
+  }, [gapModalSlug, gapTitle, gapCitation, handleSubmitGapBountyDirect]);
 
   const handleDirectRevert = useCallback(
     async (commitHash: string) => {
@@ -520,19 +578,33 @@ export function PanelApp() {
 
   if (activeMode === "explore") {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background p-6 text-foreground">
-        <Compass className="size-8 text-muted-foreground" />
-        <p className="text-sm font-medium">像素 RPG 探索模式就绪中</p>
-        <Button
-          variant="secondary"
-          size="sm"
-          className="gap-1.5"
-          onClick={handleBackToOverview}
-        >
-          <ArrowLeft className="size-3.5" />
-          切回看板
-        </Button>
-      </div>
+      <PixelWorldExplore
+        data={activeData}
+        memberMap={memberMap}
+        isDark={isDark}
+        focusSlug={exploreFocusSlug}
+        onExitExplore={handleBackToOverview}
+        onLoadNote={appRef.current ? loadNoteForDrawer : undefined}
+        onFetchRaw={appRef.current ? fetchRawNote : undefined}
+        onLoadPdf={appRef.current ? loadPdfForDrawer : undefined}
+        onFetchPdfPage={appRef.current ? fetchPdfPage : undefined}
+        onDownloadBook={(bookId) =>
+          void sendUserAction(
+            `请用 CoLib 下载脚本把书籍 \`${bookId}\` 下载到我本地。`,
+          )
+        }
+        onOpenGapBounty={handleSubmitGapBountyDirect}
+        onClaimBounty={(bid) =>
+          void sendUserAction(
+            `请帮我调取悬赏 ${bid} 的关联资料，我想接榜解答。`,
+          )
+        }
+        onAttachContext={
+          hostCaps.canUpdateModelContext
+            ? (label, text) => void attachModelContext(label, text)
+            : undefined
+        }
+      />
     );
   }
 
@@ -627,7 +699,10 @@ export function PanelApp() {
           onOpenBook={(bookSlug) => handleOpenPdf(bookSlug)}
           onOpenGapBounty={handleOpenGapModal}
           onAttachContext={(label, text) => void attachModelContext(label, text)}
-          onEnterExplore={() => setActiveMode("explore")}
+          onEnterExplore={(slug) => {
+            setExploreFocusSlug(slug);
+            setActiveMode("explore");
+          }}
           onAction={(txt) => void sendUserAction(txt)}
         />
 

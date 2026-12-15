@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { Flame, Moon, Sun } from "lucide-react";
+import { Compass, Flame, Moon, Sun } from "lucide-react";
 import { BountiesCard } from "@/components/BountiesCard";
 import { HeatmapCard } from "@/components/HeatmapCard";
 import { KnowledgeGraphCard } from "@/components/KnowledgeGraphCard";
 import { LibraryCard } from "@/components/LibraryCard";
+import { PixelWorldExplore } from "@/components/PixelWorldExplore";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -40,6 +41,8 @@ export function PagesApp() {
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [activeBountyId, setActiveBountyId] = useState<string | null>(null);
+  const [exploreMode, setExploreMode] = useState(false);
+  const [exploreFocusSlug, setExploreFocusSlug] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
@@ -67,6 +70,18 @@ export function PagesApp() {
     return last ? countDistinctMembers(last.entries) : 0;
   }, [heatmap]);
 
+  if (exploreMode) {
+    return (
+      <PixelWorldExplore
+        data={data}
+        memberMap={memberMap}
+        isDark={isDark}
+        focusSlug={exploreFocusSlug}
+        onExitExplore={() => setExploreMode(false)}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-background text-foreground">
       <header className="sticky top-0 z-20 bg-background/85 backdrop-blur-sm">
@@ -78,15 +93,29 @@ export function PagesApp() {
               {data.today || "—"}
             </span>
           </div>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="gap-1.5"
-            onClick={() => setIsDark((v) => !v)}
-          >
-            {isDark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
-            <span>{isDark ? "浅色" : "深色"}</span>
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              className="gap-1.5"
+              onClick={() => {
+                setExploreFocusSlug(undefined);
+                setExploreMode(true);
+              }}
+            >
+              <Compass className="size-3.5" />
+              <span>探索像素大陆</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="gap-1.5"
+              onClick={() => setIsDark((v) => !v)}
+            >
+              {isDark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
+              <span>{isDark ? "浅色" : "深色"}</span>
+            </Button>
+          </div>
         </div>
       </header>
 
@@ -113,6 +142,10 @@ export function PagesApp() {
           selectedNodeId={selectedNodeId}
           isDark={isDark}
           onSelectNode={setSelectedNodeId}
+          onEnterExplore={(slug) => {
+            setExploreFocusSlug(slug);
+            setExploreMode(true);
+          }}
         />
 
         <HeatmapCard
