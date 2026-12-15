@@ -37,6 +37,7 @@ pub struct ConceptUpdate {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompilePlan {
+    #[serde(default)]
     pub source_summary: String,
     #[serde(default)]
     pub source_tags: Vec<String>,
@@ -48,7 +49,63 @@ pub struct CompilePlan {
     pub new_bounty_citation: Option<String>,
     #[serde(default)]
     pub resolves_bounty_id: Option<String>,
+    #[serde(default)]
     pub log_summary: String,
+}
+
+/// Gemini `generationConfig.responseSchema` enforcing `CompilePlan` field names and types.
+pub fn compile_plan_response_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "OBJECT",
+        "properties": {
+            "source_summary": { "type": "STRING" },
+            "source_tags": {
+                "type": "ARRAY",
+                "items": { "type": "STRING" }
+            },
+            "concept_updates": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "path": { "type": "STRING" },
+                        "title": { "type": "STRING" },
+                        "summary": { "type": "STRING" },
+                        "tags": {
+                            "type": "ARRAY",
+                            "items": { "type": "STRING" }
+                        },
+                        "markdown_body": { "type": "STRING" }
+                    },
+                    "required": ["path", "title", "summary", "tags", "markdown_body"]
+                }
+            },
+            "new_bounty_title": { "type": "STRING", "nullable": true },
+            "new_bounty_citation": { "type": "STRING", "nullable": true },
+            "resolves_bounty_id": { "type": "STRING", "nullable": true },
+            "log_summary": { "type": "STRING" }
+        },
+        "required": ["source_summary", "source_tags", "concept_updates", "log_summary"]
+    })
+}
+
+/// Parse `CompilePlan` from raw LLM text, stripping optional Markdown code fences.
+pub fn parse_compile_plan_json(raw: &str) -> Result<CompilePlan> {
+    let trimmed = raw.trim();
+    let unwrapped = if trimmed.starts_with("```") {
+        let mut lines = trimmed.lines();
+        let _first = lines.next();
+        let rest: Vec<&str> = lines.collect();
+        if rest.last().is_some_and(|l| l.trim().starts_with("```")) {
+            rest[..rest.len() - 1].join("\n")
+        } else {
+            rest.join("\n")
+        }
+    } else {
+        trimmed.to_string()
+    };
+    serde_json::from_str(unwrapped.trim())
+        .with_context(|| format!("failed to parse CompilePlan JSON: {raw}"))
 }
 
 #[derive(Debug, Clone)]
@@ -227,16 +284,15 @@ impl AiBackend for GeminiClient {
                 "contents": [{ "parts": [{ "text": prompt }] }],
                 "generationConfig": {
                     "temperature": 0.2,
-                    "responseMimeType": "application/json"
+                    "responseMimeType": "application/json",
+                    "responseSchema": compile_plan_response_schema()
                 }
             });
             let json = self.post_with_retry(&url, &body).await?;
             let raw_text = json["candidates"][0]["content"]["parts"][0]["text"]
                 .as_str()
                 .context("missing JSON text in Gemini compile_wiki response")?;
-            let plan: CompilePlan = serde_json::from_str(raw_text)
-                .with_context(|| format!("failed to parse CompilePlan JSON: {raw_text}"))?;
-            Ok(plan)
+            parse_compile_plan_json(raw_text)
         })
     }
 

@@ -964,3 +964,105 @@ fn test_open_questions_optional_image_parsing() {
     );
     assert_eq!(parsed[1].title, "接地平面镜像法唯一性");
 }
+
+#[test]
+fn test_gemini_compile_schema_and_json_parsing() {
+    let schema = colib::core::gemini::compile_plan_response_schema();
+    assert_eq!(schema["type"], "OBJECT");
+    assert!(schema["properties"]["concept_updates"]["items"]["properties"]["markdown_body"].is_object());
+
+    let raw = r##"```json
+{
+  "source_summary": "测试总结",
+  "source_tags": ["electrostatics"],
+  "concept_updates": [
+    {
+      "path": "wiki/concepts/test-concept.md",
+      "title": "Test Concept",
+      "summary": "简明定义",
+      "tags": ["note"],
+      "markdown_body": "# Test Concept\n\n## 馆藏权威出处\n- [《Griffiths 4e》]\n\n## 小组共学理解\n- [@conway, 2026-12-15]"
+    }
+  ],
+  "new_bounty_title": null,
+  "new_bounty_citation": null,
+  "resolves_bounty_id": null,
+  "log_summary": "整合测试笔记"
+}
+```"##;
+    let plan = colib::core::gemini::parse_compile_plan_json(raw).unwrap();
+    assert_eq!(plan.source_summary, "测试总结");
+    assert_eq!(plan.concept_updates.len(), 1);
+    assert_eq!(plan.concept_updates[0].path, "wiki/concepts/test-concept.md");
+    assert_eq!(plan.log_summary, "整合测试笔记");
+}
+
+#[test]
+fn test_db_recover_stale_processing_jobs() {
+    let db = Db::open_in_memory().unwrap();
+    db.enqueue_job("job-1", "ingest_md", "conway", "{}").unwrap();
+    let claimed = db.claim_next_job().unwrap().unwrap();
+    assert_eq!(claimed.status, "processing");
+    assert!(db.claim_next_job().unwrap().is_none());
+
+    let recovered = db.recover_stale_processing_jobs().unwrap();
+    assert_eq!(recovered, 1);
+
+    let reclaimed = db.claim_next_job().unwrap().unwrap();
+    assert_eq!(reclaimed.id, "job-1");
+    assert_eq!(reclaimed.status, "processing");
+}
+
+#[test]
+fn test_git_commit_and_push_with_bare_remote_rebase() {
+    let tmp = TempDir::new().unwrap();
+    let bare = tmp.path().join("remote.git");
+    let clone_a = tmp.path().join("clone_a");
+    let clone_b = tmp.path().join("clone_b");
+
+    std::process::Command::new("git")
+        .args(["init", "--bare", "-b", "main"])
+        .arg(&bare)
+        .output()
+        .unwrap();
+
+    let remote_url = bare.to_string_lossy().into_owned();
+
+    // Seed initial commit from clone A to bare remote
+    init_vault(&clone_a).unwrap();
+    let h0 = git::commit_and_push(&clone_a, "main", Some(&remote_url), true, "init vault")
+        .unwrap()
+        .unwrap();
+    assert!(!h0.is_empty());
+
+    // Clone B pulls and pushes a concurrent commit directly to bare remote
+    let clone_out = std::process::Command::new("git")
+        .args(["clone", "-b", "main"])
+        .arg(&bare)
+        .arg(&clone_b)
+        .output()
+        .unwrap();
+    assert!(clone_out.status.success(), "{:?}", clone_out);
+    for args in [
+        &["config", "user.name", "Xavier"][..],
+        &["config", "user.email", "xavier@colib.local"][..],
+    ] {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&clone_b)
+            .output()
+            .unwrap();
+    }
+    fs::write(clone_b.join("concurrent.md"), "from peer").unwrap();
+    let _ = git::commit_and_push(&clone_b, "main", Some(&remote_url), true, "peer commit").unwrap();
+
+    // Clone A makes a local change and calls commit_and_push: should rebase over peer commit and push cleanly
+    fs::write(clone_a.join("local.md"), "from librarian").unwrap();
+    let post_rebase_hash =
+        git::commit_and_push(&clone_a, "main", Some(&remote_url), true, "librarian commit")
+            .unwrap()
+            .unwrap();
+    assert!(!post_rebase_hash.is_empty());
+    assert!(clone_a.join("concurrent.md").is_file());
+    assert!(clone_a.join("local.md").is_file());
+}

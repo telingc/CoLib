@@ -435,11 +435,6 @@ impl CoreService {
                 member_id: member.id.clone(),
             })
         } else {
-            let _ = git::ensure_repo(
-                &self.config.vault_dir,
-                &self.config.git_branch,
-                self.config.git_remote.as_deref(),
-            );
             let _ = rebuild_derived_files(&self.config.vault_dir, &self.db);
             let _ = index_single_markdown(
                 &self.config.vault_dir,
@@ -448,20 +443,22 @@ impl CoreService {
                 &format!("library/books/{book_slug}/CATALOG.md"),
             )
             .await;
-            let commit_hash = git::commit_all(
+            let commit_hash = match git::commit_and_push(
                 &self.config.vault_dir,
+                &self.config.git_branch,
+                self.config.git_remote.as_deref(),
+                self.config.git_auto_push,
                 &format!(
                     "librarian(catalog): @{} cataloged \"{}\" ({} pages)",
                     member.id, display_title, inspection.page_count
                 ),
-            )
-            .ok()
-            .flatten();
-            let _ = git::push(
-                &self.config.vault_dir,
-                &self.config.git_branch,
-                self.config.git_auto_push,
-            );
+            ) {
+                Ok(h) => h,
+                Err(e) => {
+                    tracing::warn!(error = %e, "git sync failed after cataloging textbook");
+                    None
+                }
+            };
 
             Ok(UploadPdfResult::LongOnDemand {
                 book_slug,

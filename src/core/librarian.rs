@@ -77,6 +77,15 @@ pub fn spawn_librarian_worker(
 
     tokio::spawn(async move {
         info!("Colib single-writer Librarian worker started");
+        match db.recover_stale_processing_jobs() {
+            Ok(recovered) if recovered > 0 => {
+                warn!(recovered, "recovered interrupted processing jobs back to queued");
+            }
+            Ok(_) => {}
+            Err(e) => {
+                warn!(error = %e, "failed to recover stale processing jobs");
+            }
+        }
         loop {
             match db.claim_next_job() {
                 Ok(Some(job)) => {
@@ -118,8 +127,9 @@ pub async fn process_job(
     job: &JobRecord,
 ) -> Result<JobResultSummary> {
     let vault_dir = &config.vault_dir;
-    git::ensure_repo(vault_dir, &config.git_branch, config.git_remote.as_deref())?;
-    let _ = git::pull_rebase(vault_dir, &config.git_branch, config.git_remote.is_some());
+    if let Err(e) = git::ensure_repo(vault_dir, &config.git_branch, config.git_remote.as_deref()) {
+        warn!(error = %e, "git ensure_repo warning");
+    }
 
     match job.kind.as_str() {
         "ingest_md" => {
@@ -157,8 +167,13 @@ pub async fn process_job(
                 "librarian(ingest): integrate @{} \"{}\" [{}]",
                 job.member_id, payload.title, job.id
             );
-            let commit_hash = git::commit_all(vault_dir, &msg)?;
-            git::push(vault_dir, &config.git_branch, config.git_auto_push)?;
+            let commit_hash = git::commit_and_push(
+                vault_dir,
+                &config.git_branch,
+                config.git_remote.as_deref(),
+                config.git_auto_push,
+                &msg,
+            )?;
 
             Ok(JobResultSummary {
                 summary: format!("已归档《{}》并更新 {} 个页面", payload.title, affected.len()),
@@ -236,8 +251,13 @@ pub async fn process_job(
                 "librarian(pdf): transcribe @{} \"{}\" [{}]",
                 job.member_id, payload.title, job.id
             );
-            let commit_hash = git::commit_all(vault_dir, &msg)?;
-            git::push(vault_dir, &config.git_branch, config.git_auto_push)?;
+            let commit_hash = git::commit_and_push(
+                vault_dir,
+                &config.git_branch,
+                config.git_remote.as_deref(),
+                config.git_auto_push,
+                &msg,
+            )?;
 
             Ok(JobResultSummary {
                 summary: format!("短 PDF《{}》({} 页) 已高保真转写入库", payload.title, payload.page_count),
@@ -338,8 +358,13 @@ pub async fn process_job(
                 "librarian(chapter): @{} ingested {} Ch.{} [{}]",
                 job.member_id, payload.book_slug, target_ch.num, job.id
             );
-            let commit_hash = git::commit_all(vault_dir, &msg)?;
-            git::push(vault_dir, &config.git_branch, config.git_auto_push)?;
+            let commit_hash = git::commit_and_push(
+                vault_dir,
+                &config.git_branch,
+                config.git_remote.as_deref(),
+                config.git_auto_push,
+                &msg,
+            )?;
 
             Ok(JobResultSummary {
                 summary: format!(
@@ -355,8 +380,13 @@ pub async fn process_job(
                 .unwrap_or(LintPayload { full_semantic: false });
             let (report_rel, summary) = run_lint(vault_dir, db, ai, payload.full_semantic).await?;
             let msg = format!("librarian(lint): health patrol [{}]", job.id);
-            let commit_hash = git::commit_all(vault_dir, &msg)?;
-            git::push(vault_dir, &config.git_branch, config.git_auto_push)?;
+            let commit_hash = git::commit_and_push(
+                vault_dir,
+                &config.git_branch,
+                config.git_remote.as_deref(),
+                config.git_auto_push,
+                &msg,
+            )?;
             Ok(JobResultSummary {
                 summary,
                 affected_pages: vec![report_rel],
@@ -684,11 +714,13 @@ pub async fn revert_commit_safe(
 
     rebuild_derived_files(vault_dir, db)?;
     let _ = reindex_vault(vault_dir, db, ai, true).await?;
-    let _ = git::commit_all(
+    let _ = git::commit_and_push(
         vault_dir,
+        &config.git_branch,
+        config.git_remote.as_deref(),
+        config.git_auto_push,
         &format!("librarian(revert): rebuild derived indexes after reverting {resolved_hash}"),
-    );
-    git::push(vault_dir, &config.git_branch, config.git_auto_push)?;
+    )?;
 
     Ok((resolved_hash, revert_hash))
 }

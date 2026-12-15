@@ -1,6 +1,7 @@
 use anyhow::{bail, Context, Result};
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 #[derive(Debug, Clone)]
 pub struct GitCommitInfo {
@@ -9,9 +10,20 @@ pub struct GitCommitInfo {
     pub message: String,
 }
 
+static GIT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn lock_git() -> MutexGuard<'static, ()> {
+    GIT_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn run_git(repo_dir: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
         .current_dir(repo_dir)
         .output()
         .with_context(|| format!("failed to spawn git {:?}", args))?;
@@ -32,6 +44,11 @@ fn run_git(repo_dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 pub fn ensure_repo(repo_dir: &Path, branch: &str, remote_url: Option<&str>) -> Result<()> {
+    let _guard = lock_git();
+    ensure_repo_unlocked(repo_dir, branch, remote_url)
+}
+
+fn ensure_repo_unlocked(repo_dir: &Path, branch: &str, remote_url: Option<&str>) -> Result<()> {
     std::fs::create_dir_all(repo_dir)?;
     if !repo_dir.join(".git").exists() {
         run_git(repo_dir, &["init", "-b", branch])?;
@@ -57,6 +74,11 @@ pub fn ensure_repo(repo_dir: &Path, branch: &str, remote_url: Option<&str>) -> R
 }
 
 pub fn pull_rebase(repo_dir: &Path, branch: &str, has_remote: bool) -> Result<()> {
+    let _guard = lock_git();
+    pull_rebase_unlocked(repo_dir, branch, has_remote)
+}
+
+fn pull_rebase_unlocked(repo_dir: &Path, branch: &str, has_remote: bool) -> Result<()> {
     if !has_remote {
         return Ok(());
     }
@@ -64,11 +86,19 @@ pub fn pull_rebase(repo_dir: &Path, branch: &str, has_remote: bool) -> Result<()
     if run_git(repo_dir, &["ls-remote", "--exit-code", "--heads", "origin", branch]).is_err() {
         return Ok(());
     }
-    run_git(repo_dir, &["pull", "--rebase", "origin", branch])?;
+    if let Err(e) = run_git(repo_dir, &["pull", "--rebase", "--autostash", "origin", branch]) {
+        let _ = run_git(repo_dir, &["rebase", "--abort"]);
+        return Err(e);
+    }
     Ok(())
 }
 
 pub fn commit_all(repo_dir: &Path, message: &str) -> Result<Option<String>> {
+    let _guard = lock_git();
+    commit_all_unlocked(repo_dir, message)
+}
+
+fn commit_all_unlocked(repo_dir: &Path, message: &str) -> Result<Option<String>> {
     run_git(repo_dir, &["add", "-A"])?;
     let status = run_git(repo_dir, &["status", "--porcelain"])?;
     if status.is_empty() {
@@ -80,6 +110,11 @@ pub fn commit_all(repo_dir: &Path, message: &str) -> Result<Option<String>> {
 }
 
 pub fn push(repo_dir: &Path, branch: &str, should_push: bool) -> Result<()> {
+    let _guard = lock_git();
+    push_unlocked(repo_dir, branch, should_push)
+}
+
+fn push_unlocked(repo_dir: &Path, branch: &str, should_push: bool) -> Result<()> {
     if !should_push {
         return Ok(());
     }
@@ -87,7 +122,31 @@ pub fn push(repo_dir: &Path, branch: &str, should_push: bool) -> Result<()> {
     Ok(())
 }
 
+/// Atomically stage/commit all changes, rebase onto remote (if configured), push, and return post-rebase HEAD hash.
+pub fn commit_and_push(
+    repo_dir: &Path,
+    branch: &str,
+    remote_url: Option<&str>,
+    should_push: bool,
+    message: &str,
+) -> Result<Option<String>> {
+    let _guard = lock_git();
+    ensure_repo_unlocked(repo_dir, branch, remote_url)?;
+    let committed = commit_all_unlocked(repo_dir, message)?;
+    if should_push && remote_url.is_some() {
+        pull_rebase_unlocked(repo_dir, branch, true)?;
+        push_unlocked(repo_dir, branch, true)?;
+    }
+    if committed.is_some() {
+        let head = run_git(repo_dir, &["rev-parse", "--short", "HEAD"])?;
+        Ok(Some(head))
+    } else {
+        Ok(None)
+    }
+}
+
 pub fn revert_commit(repo_dir: &Path, commit_hash: &str) -> Result<String> {
+    let _guard = lock_git();
     let ok = run_git(repo_dir, &["revert", "--no-commit", commit_hash]).is_ok();
     if !ok {
         let unmerged = run_git(repo_dir, &["diff", "--name-only", "--diff-filter=U"])
@@ -137,6 +196,7 @@ pub fn revert_commit(repo_dir: &Path, commit_hash: &str) -> Result<String> {
 }
 
 pub fn recent_commits(repo_dir: &Path, limit: usize) -> Result<Vec<GitCommitInfo>> {
+    let _guard = lock_git();
     if run_git(repo_dir, &["rev-parse", "--verify", "HEAD"]).is_err() {
         return Ok(Vec::new());
     }

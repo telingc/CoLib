@@ -8,9 +8,20 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - name: Verify frontend TypeScript & bundle assets
+        run: |
+          npm --prefix web ci
+          ./web/node_modules/.bin/tsc -p web/tsconfig.json --noEmit
+          test -s web/dist/panel.html
+          test -s web/dist/pages.html
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked

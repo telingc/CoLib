@@ -100,6 +100,7 @@ impl Db {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
+            PRAGMA busy_timeout = 5000;
             PRAGMA synchronous = NORMAL;
             PRAGMA foreign_keys = ON;
 
@@ -273,6 +274,17 @@ impl Db {
             params![id, kind, member_id, payload_json, now, now],
         )?;
         Ok(())
+    }
+
+    /// Requeue any jobs left in `processing` state after an unclean process restart.
+    pub fn recover_stale_processing_jobs(&self) -> Result<usize> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute(
+            "UPDATE jobs SET status = 'queued', updated_at = ?1 WHERE status = 'processing'",
+            [&now],
+        )?;
+        Ok(affected)
     }
 
     pub fn claim_next_job(&self) -> Result<Option<JobRecord>> {

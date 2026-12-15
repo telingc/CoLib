@@ -3,7 +3,7 @@ use clap::{Parser, Subcommand};
 use colib::adapters::client_pack::{export_client_pack_with_options, LocalStdioSpec};
 use colib::adapters::http::build_router;
 use colib::adapters::mcp_stdio::run_stdio;
-use colib::adapters::ui::render_github_pages_html;
+use colib::adapters::ui::{render_github_pages_html, render_github_pages_template};
 use colib::core::auth::{authenticate_bearer, create_or_rotate_member};
 use colib::core::config::AppConfig;
 use colib::core::db::Db;
@@ -87,6 +87,8 @@ enum Commands {
     BuildPages {
         #[arg(long, default_value = "./dist")]
         out: PathBuf,
+        #[arg(long)]
+        template_only: bool,
     },
     /// Export zero-config onboarding pack (Antigravity Plugin, Codex, SKILL.md, drag-drop .cmd)
     ExportClient {
@@ -328,15 +330,29 @@ async fn main() -> Result<()> {
                 revert_commit_safe(&config, &db, ai.as_ref(), &actor, &target).await?;
             println!("Reverted {reverted} -> {new_hash}");
         }
-        Commands::BuildPages { out } => {
-            let db = Db::open(&config.db_path)?;
-            let dash = rebuild_derived_files(&config.vault_dir, &db)?;
-            let json_str = serde_json::to_string(&dash)?;
-            let html = render_github_pages_html(&json_str);
+        Commands::BuildPages { out, template_only } => {
             fs::create_dir_all(&out)?;
-            fs::write(out.join("index.html"), html)?;
-            fs::write(out.join("dashboard-data.json"), serde_json::to_string_pretty(&dash)?)?;
-            println!("Built sanitized shadcn/ui GitHub Pages site in {}", out.display());
+            if template_only {
+                fs::write(out.join("pages-template.html"), render_github_pages_template())?;
+                println!(
+                    "Wrote pages-template.html for GitHub Pages workflow in {}",
+                    out.display()
+                );
+            } else {
+                let db = Db::open(&config.db_path)?;
+                let dash = rebuild_derived_files(&config.vault_dir, &db)?;
+                let json_str = serde_json::to_string(&dash)?;
+                let html = render_github_pages_html(&json_str);
+                fs::write(out.join("index.html"), html)?;
+                fs::write(
+                    out.join("dashboard-data.json"),
+                    serde_json::to_string_pretty(&dash)?,
+                )?;
+                println!(
+                    "Built sanitized shadcn/ui GitHub Pages site in {}",
+                    out.display()
+                );
+            }
         }
         Commands::ExportClient {
             member,

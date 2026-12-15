@@ -8,14 +8,19 @@ on:
 
 jobs:
   build-linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      - name: Verify prebuilt singlefile UI assets exist
+        run: |
+          test -s web/dist/panel.html
+          test -s web/dist/pages.html
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-gnu
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --target x86_64-unknown-linux-gnu
+      - run: cargo test --locked
+      - run: cargo build --release --locked --target x86_64-unknown-linux-gnu
       - uses: actions/upload-artifact@v4
         with:
           name: colib-linux-x86_64
