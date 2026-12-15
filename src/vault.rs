@@ -177,6 +177,18 @@ pub struct InspectPayload {
     pub members: Vec<DashboardMember>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfViewPayload {
+    pub mode: String,
+    pub book_slug: String,
+    pub title: String,
+    pub page: u32,
+    pub total_pages: u32,
+    pub chapters: Vec<CatalogChapter>,
+    pub ingested_markdown: Option<String>,
+    pub members: Vec<DashboardMember>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ParsedChunk {
     pub heading: String,
@@ -1543,10 +1555,117 @@ pub fn inspect_note_pair(vault_dir: &Path, db: &Db, target_path: &str) -> Result
         .collect();
 
     Ok(InspectPayload {
-        mode: "inspect".to_string(),
+        mode: "note".to_string(),
         polished,
         raw_notes,
         related,
+        members: dash.members,
+    })
+}
+
+pub fn parse_catalog_chapters(catalog_path: &Path) -> Result<Vec<CatalogChapter>> {
+    let text = fs::read_to_string(catalog_path)?;
+    let row_re = Regex::new(
+        r"^\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|\s*pp\.\s*(\d+)-(\d+)\s*\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|$",
+    )
+    .unwrap();
+    let mut chapters = Vec::new();
+    for line in text.lines() {
+        if let Some(cap) = row_re.captures(line.trim()) {
+            chapters.push(CatalogChapter {
+                num: cap[1].parse().unwrap_or(1),
+                title: cap[2].trim().to_string(),
+                start_page: cap[3].parse().unwrap_or(1),
+                end_page: cap[4].parse().unwrap_or(1),
+                status: cap[5].trim().to_string(),
+                concepts_count: cap[6].parse().unwrap_or(0),
+            });
+        }
+    }
+    Ok(chapters)
+}
+
+pub fn build_pdf_view(
+    vault_dir: &Path,
+    db: &Db,
+    book_slug: &str,
+    requested_page: Option<u32>,
+    requested_chapter: Option<u32>,
+) -> Result<PdfViewPayload> {
+    if book_slug.is_empty()
+        || book_slug.contains("..")
+        || book_slug.contains('/')
+        || book_slug.contains('\\')
+    {
+        bail!("invalid book_slug '{book_slug}'");
+    }
+    let catalog_path = vault_dir
+        .join("library")
+        .join("books")
+        .join(book_slug)
+        .join("CATALOG.md");
+    let book = parse_book_catalog(&catalog_path)?
+        .with_context(|| format!("book '{book_slug}' not found in library"))?;
+    let chapters = parse_catalog_chapters(&catalog_path)?;
+
+    let mut page = requested_page.unwrap_or(1);
+    if let Some(ch_num) = requested_chapter {
+        if let Some(ch) = chapters.iter().find(|c| c.num == ch_num) {
+            page = ch.start_page;
+        }
+    }
+    let total_pages = book.pages.max(1);
+    page = page.clamp(1, total_pages);
+
+    // Find ingested chapter markdown if available
+    let active_ch = chapters
+        .iter()
+        .find(|c| page >= c.start_page && page <= c.end_page);
+    let chapters_dir = vault_dir
+        .join("library")
+        .join("books")
+        .join(book_slug)
+        .join("chapters");
+    let mut ingested_markdown: Option<String> = None;
+    if chapters_dir.exists() {
+        let mut candidate_file = None;
+        if let Some(ch) = active_ch {
+            let prefix = format!("ch{:02}-", ch.num);
+            if let Ok(rd) = fs::read_dir(&chapters_dir) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
+                        if fname.starts_with(&prefix) && fname.ends_with(".md") {
+                            candidate_file = Some(p);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if candidate_file.is_none() {
+            let full_md = chapters_dir.join("full.md");
+            if full_md.is_file() {
+                candidate_file = Some(full_md);
+            }
+        }
+        if let Some(cf) = candidate_file {
+            if let Ok(raw_md) = fs::read_to_string(cf) {
+                let (_, body) = parse_frontmatter(&raw_md);
+                ingested_markdown = Some(crate::search::truncate_chars(body.trim(), 12000));
+            }
+        }
+    }
+
+    let dash = load_or_build_dashboard(vault_dir, db)?;
+    Ok(PdfViewPayload {
+        mode: "pdf".to_string(),
+        book_slug: book.id,
+        title: book.title,
+        page,
+        total_pages,
+        chapters,
+        ingested_markdown,
         members: dash.members,
     })
 }

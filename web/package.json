@@ -10,10 +10,12 @@
     "build": "npm run build:panel && npm run build:pages"
   },
   "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cn": "^0.5.2",
     "lucide-react": "^0.487.0",
+    "pdfjs-dist": "^6.5.438",
     "radix-ui": "^1.4.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

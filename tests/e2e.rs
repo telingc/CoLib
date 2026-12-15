@@ -1,3 +1,4 @@
+use base64::Engine;
 use colib::auth::{authenticate_bearer, create_or_rotate_member};
 use colib::client_pack::export_client_pack;
 use colib::config::AppConfig;
@@ -280,9 +281,17 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
     assert_eq!(lin_tool_names.len(), 7);
     assert!(!lin_tool_names.contains(&"init"));
     assert!(lin_tool_names.contains(&"browse"));
-    assert!(lin_tool_names.contains(&"inspect"));
+    assert!(lin_tool_names.contains(&"dashboard"));
+    assert!(lin_tool_names.contains(&"app_pdf_page"));
     assert!(lin_tool_names.contains(&"submit"));
     assert!(!lin_tool_names.contains(&"admin"));
+    let app_pdf_tool = batch_resp[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "app_pdf_page")
+        .unwrap();
+    assert_eq!(app_pdf_tool["_meta"]["ui"]["visibility"], json!(["app"]));
 
     // Verify read(path="SCHEMA.md") can be used by Skill init workflow
     let schema_read: Value = client
@@ -323,7 +332,7 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .collect();
     assert_eq!(admin_tool_names.len(), 8);
     assert!(admin_tool_names.contains(&"admin"));
-    assert!(admin_tool_names.contains(&"inspect"));
+    assert!(admin_tool_names.contains(&"dashboard"));
 
     // 3. Submit Markdown as @lin (question -> opens bounty)
     let submit_res: Value = client
@@ -498,7 +507,7 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .unwrap()
         .is_empty());
 
-    // Verify inspect tool returns polished Wiki + linked original raw submission
+    // Verify dashboard(view="note") returns polished Wiki + linked original raw submission
     let inspect_res: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&admin_tok)
@@ -506,7 +515,7 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
             "jsonrpc": "2.0",
             "id": 71,
             "method": "tools/call",
-            "params": { "name": "inspect", "arguments": { "path": &raw_path } }
+            "params": { "name": "dashboard", "arguments": { "view": "note", "path": &raw_path } }
         }))
         .send()
         .await
@@ -514,7 +523,7 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .json()
         .await
         .unwrap();
-    assert_eq!(inspect_res["result"]["structuredContent"]["mode"], "inspect");
+    assert_eq!(inspect_res["result"]["structuredContent"]["mode"], "note");
     assert!(inspect_res["result"]["structuredContent"]["polished"]["path"]
         .as_str()
         .unwrap()
@@ -575,6 +584,57 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
     let upload_json: Value = upload_resp.json().await.unwrap();
     assert_eq!(upload_json["mode"], "long_pdf_on_demand");
     let book_slug = upload_json["book_slug"].as_str().unwrap().to_string();
+
+    // Verify dashboard(view="pdf") and app_pdf_page single-page slice
+    let pdf_view_res: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&admin_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 81,
+            "method": "tools/call",
+            "params": {
+                "name": "dashboard",
+                "arguments": { "view": "pdf", "book_slug": book_slug, "page": 2 }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pdf_view_res["result"]["structuredContent"]["mode"], "pdf");
+    assert_eq!(pdf_view_res["result"]["structuredContent"]["page"], 2);
+    assert_eq!(pdf_view_res["result"]["structuredContent"]["total_pages"], 35);
+
+    let page_slice_res: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&admin_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 82,
+            "method": "tools/call",
+            "params": {
+                "name": "app_pdf_page",
+                "arguments": { "book_slug": book_slug, "page": 2 }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let page_b64 = page_slice_res["result"]["structuredContent"]["pdf_base64"]
+        .as_str()
+        .unwrap();
+    let page_bytes = base64::engine::general_purpose::STANDARD
+        .decode(page_b64)
+        .unwrap();
+    assert!(page_bytes.starts_with(b"%PDF-"));
+    let sliced_doc = Document::load_mem(&page_bytes).unwrap();
+    assert_eq!(sliced_doc.get_pages().len(), 1);
 
     let ch_res: Value = client
         .post(format!("{base}/mcp"))

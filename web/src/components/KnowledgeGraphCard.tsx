@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ArrowLeftRight, Network } from "lucide-react";
+import { ArrowLeftRight, BookOpen, Network } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -17,6 +17,7 @@ interface KnowledgeGraphCardProps {
   isDark: boolean;
   compact?: boolean;
   onInspect?: (path: string) => void;
+  onOpenBook?: (bookSlug: string) => void;
   onAction?: (promptText: string) => void;
 }
 
@@ -38,6 +39,7 @@ export function KnowledgeGraphCard({
   isDark,
   compact = false,
   onInspect,
+  onOpenBook,
   onAction,
 }: KnowledgeGraphCardProps) {
   const nodes = useMemo(() => graph?.nodes ?? [], [graph]);
@@ -388,6 +390,19 @@ export function KnowledgeGraphCard({
                         对照原稿
                       </Button>
                     )}
+                  {onOpenBook && selectedNode.kind === "book" && (
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      className="h-6 gap-1 px-2 text-[11px]"
+                      onClick={() =>
+                        onOpenBook(selectedNode.id.replace(/^book:/, ""))
+                      }
+                    >
+                      <BookOpen className="size-3" />
+                      打开 PDF
+                    </Button>
+                  )}
                   {onAction && selectedNode.kind === "bounty" && (
                     <Button
                       variant="outline"

@@ -106,11 +106,29 @@ export interface RawNoteView {
 }
 
 export interface InspectPayload {
-  mode: "inspect";
+  mode: "note" | "inspect";
   polished?: PolishedNoteView | null;
   raw_notes: RawNoteView[];
   related: DashboardGraphNode[];
   members: DashboardMember[];
+}
+
+export interface PdfViewPayload {
+  mode: "pdf";
+  book_slug: string;
+  title: string;
+  page: number;
+  total_pages: number;
+  chapters: CatalogChapter[];
+  ingested_markdown?: string | null;
+  members: DashboardMember[];
+}
+
+export interface PdfPageResponse {
+  book_slug: string;
+  page: number;
+  pdf_base64: string;
+  byte_len: number;
 }
 
 export function countDistinctMembers(entries: HeatmapEntry[]): number {

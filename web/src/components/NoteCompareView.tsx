@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ArrowLeft, FileText, Sparkles } from "lucide-react";
+import { ArrowLeft, BookOpen, FileText, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,6 +14,7 @@ interface NoteCompareViewProps {
   canGoBack: boolean;
   onBack: () => void;
   onSelectRelated?: (path: string) => void;
+  onOpenPdf?: (bookSlug: string, page?: number) => void;
 }
 
 function MarkdownBlock({ text }: { text: string }) {
@@ -125,6 +126,7 @@ export function NoteCompareView({
   canGoBack,
   onBack,
   onSelectRelated,
+  onOpenPdf,
 }: NoteCompareViewProps) {
   const [rawIdx, setRawIdx] = useState(0);
 
@@ -301,22 +303,43 @@ export function NoteCompareView({
             <Separator />
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] text-muted-foreground">关联：</span>
-              {payload.related.map((node) => (
-                <Button
-                  key={node.id}
-                  variant="outline"
-                  size="xs"
-                  className="h-6 px-2 text-[11px]"
-                  disabled={!(onSelectRelated && node.kind === "concept" && node.path)}
-                  onClick={() => {
-                    if (onSelectRelated && node.kind === "concept" && node.path) {
-                      onSelectRelated(node.path);
-                    }
-                  }}
-                >
-                  {node.label}
-                </Button>
-              ))}
+              {payload.related.map((node) => {
+                if (node.kind === "book" && onOpenPdf) {
+                  const pMatch = polished?.citation?.match(/p\.(\d+)/i);
+                  const citedPage = pMatch ? Number.parseInt(pMatch[1], 10) : undefined;
+                  return (
+                    <Button
+                      key={node.id}
+                      variant="secondary"
+                      size="xs"
+                      className="h-6 gap-1 px-2 text-[11px]"
+                      onClick={() =>
+                        onOpenPdf(node.id.replace(/^book:/, ""), citedPage)
+                      }
+                    >
+                      <BookOpen className="size-3" />
+                      {node.label}
+                      {citedPage ? ` p.${citedPage}` : ""}
+                    </Button>
+                  );
+                }
+                return (
+                  <Button
+                    key={node.id}
+                    variant="outline"
+                    size="xs"
+                    className="h-6 px-2 text-[11px]"
+                    disabled={!(onSelectRelated && node.kind === "concept" && node.path)}
+                    onClick={() => {
+                      if (onSelectRelated && node.kind === "concept" && node.path) {
+                        onSelectRelated(node.path);
+                      }
+                    }}
+                  >
+                    {node.label}
+                  </Button>
+                );
+              })}
             </div>
           </>
         )}

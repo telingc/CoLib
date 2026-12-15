@@ -7,11 +7,12 @@ use crate::librarian::{
 use crate::ui::render_mcp_panel_html;
 use crate::search::{find_study_peers, search_library};
 use crate::vault::{
-    count_distinct_members, extract_wikilinks, inspect_note_pair, load_graph,
+    build_pdf_view, count_distinct_members, extract_wikilinks, inspect_note_pair, load_graph,
     load_or_build_dashboard, normalize_rel_path, parse_book_catalog, parse_frontmatter,
     parse_open_questions, safe_vault_path, slugify, DocFrontmatter,
 };
 use anyhow::{anyhow, Result};
+use base64::Engine;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -24,7 +25,7 @@ const PANEL_URI: &str = "ui://colib/panel.html";
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 const SUPPORTED_PROTOCOLS: [&str; 3] = ["2025-03-26", "2025-06-18", "2025-11-25"];
 
-const SERVER_INSTRUCTIONS: &str = "CoLib 远端共学库：查库用 browse/search/read，同伴与任务用 pulse，投稿与章节精读用 submit，看板用 dashboard，边栏对照原始与润色笔记用 inspect。回答必须区分 [馆藏权威出处] 与 [小组共学理解]。";
+const SERVER_INSTRUCTIONS: &str = "CoLib 远端共学库：查库用 browse/search/read，同伴与任务用 pulse，投稿与章节精读用 submit；用 dashboard(view='overview'|'note'|'pdf') 在边栏持续展示看板、原稿与润色笔记对照或 PDF 原书页面。回答必须区分 [馆藏权威出处] 与 [小组共学理解]。";
 
 #[derive(Debug, Deserialize)]
 pub struct JsonRpcRequest {
@@ -242,8 +243,18 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
         json!({
             "name": "dashboard",
-            "description": "Open the cached 380px shadcn/ui CoLib companion panel (knowledge graph, heatmap, open bounties, bookshelf, latest receipt).",
-            "inputSchema": { "type": "object", "properties": {} },
+            "description": "Drive the persistent CoLib shadcn/ui side pane: view='overview' (knowledge graph, heatmap, bounties, bookshelf), view='note' (original vs polished note comparison), or view='pdf' (interactive PDF textbook/paper reader).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "view": { "type": "string", "enum": ["overview", "note", "pdf"], "default": "overview" },
+                    "path": { "type": "string", "description": "Vault path for view='note' (wiki/concepts/... or raw/...)" },
+                    "query": { "type": "string", "description": "Search keyword for view='note' or book title match for view='pdf'" },
+                    "book_slug": { "type": "string", "description": "Cataloged book slug for view='pdf'" },
+                    "page": { "type": "integer", "description": "1-based PDF page number for view='pdf'" },
+                    "chapter_num": { "type": "integer", "description": "1-based chapter number for view='pdf'" }
+                }
+            },
             "_meta": {
                 "ui": { "resourceUri": PANEL_URI },
                 "com.google.antigravity/ui": {
@@ -254,17 +265,18 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
             }
         }),
         json!({
-            "name": "inspect",
-            "description": "Open the shadcn/ui sidebar comparison view showing a polished Wiki page alongside its original raw member submission(s) so members can inspect how knowledge was processed.",
+            "name": "app_pdf_page",
+            "description": "App-only tool: slice a single page of a cataloged PDF and return base64 PDF bytes for canvas rendering.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Vault path (wiki/concepts/... or raw/...)" },
-                    "query": { "type": "string", "description": "Optional search keyword when exact path is unknown" }
-                }
+                    "book_slug": { "type": "string" },
+                    "page": { "type": "integer" }
+                },
+                "required": ["book_slug", "page"]
             },
             "_meta": {
-                "ui": { "resourceUri": PANEL_URI }
+                "ui": { "visibility": ["app"] }
             }
         }),
     ];
@@ -651,84 +663,222 @@ async fn call_tool(
             }
         }
         "dashboard" => {
-            let dash = load_or_build_dashboard(vault_dir, &db)?;
-            let today_count = dash
-                .heatmap
-                .last()
-                .map(|d| count_distinct_members(&d.entries))
-                .unwrap_or(0);
-            let open_bounties: Vec<_> = dash
-                .bounties
-                .iter()
-                .filter(|b| b.status == "open")
-                .take(3)
-                .collect();
-            let mut summary = format!(
-                "CoLib 共学看板 · 今日 {} 人在学 · 连学 {} 天\n",
-                today_count, dash.streak
-            );
-            if !open_bounties.is_empty() {
-                summary.push_str("\n待解悬赏：\n");
-                for b in open_bounties {
-                    summary.push_str(&format!("- {} (@{}): {}\n", b.id, b.author_id, b.title));
+            let requested_view = args["view"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let effective_view = match requested_view {
+                Some(v) => v,
+                None => {
+                    if args["book_slug"]
+                        .as_str()
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false)
+                        || args["page"].as_u64().is_some()
+                        || args["chapter_num"].as_u64().is_some()
+                    {
+                        "pdf"
+                    } else if args["path"]
+                        .as_str()
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false)
+                        || args["query"]
+                            .as_str()
+                            .map(|s| !s.trim().is_empty())
+                            .unwrap_or(false)
+                    {
+                        "note"
+                    } else {
+                        "overview"
+                    }
                 }
-            }
-            if !dash.books.is_empty() {
-                summary.push_str("\n图书馆：\n");
-                for bk in &dash.books {
-                    summary.push_str(&format!(
-                        "- {} ({}/{} 章)\n",
-                        bk.title, bk.done_chapters, bk.total_chapters
-                    ));
+            };
+
+            match effective_view {
+                "overview" => {
+                    let dash = load_or_build_dashboard(vault_dir, &db)?;
+                    let today_count = dash
+                        .heatmap
+                        .last()
+                        .map(|d| count_distinct_members(&d.entries))
+                        .unwrap_or(0);
+                    let open_bounties: Vec<_> = dash
+                        .bounties
+                        .iter()
+                        .filter(|b| b.status == "open")
+                        .take(3)
+                        .collect();
+                    let mut summary = format!(
+                        "CoLib 共学看板 · 今日 {} 人在学 · 连学 {} 天\n",
+                        today_count, dash.streak
+                    );
+                    if !open_bounties.is_empty() {
+                        summary.push_str("\n待解悬赏：\n");
+                        for b in open_bounties {
+                            summary.push_str(&format!(
+                                "- {} (@{}): {}\n",
+                                b.id, b.author_id, b.title
+                            ));
+                        }
+                    }
+                    if !dash.books.is_empty() {
+                        summary.push_str("\n图书馆：\n");
+                        for bk in &dash.books {
+                            summary.push_str(&format!(
+                                "- {} ({}/{} 章)\n",
+                                bk.title, bk.done_chapters, bk.total_chapters
+                            ));
+                        }
+                    }
+                    let mut sc = serde_json::to_value(&dash)?;
+                    if let Some(obj) = sc.as_object_mut() {
+                        obj.insert("mode".to_string(), json!("overview"));
+                    }
+                    Ok(json!({
+                        "content": [{ "type": "text", "text": summary }],
+                        "structuredContent": sc
+                    }))
                 }
+                "note" => {
+                    let path_opt = args["path"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let target_path = if let Some(p) = path_opt {
+                        p
+                    } else if let Some(q) =
+                        args["query"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                    {
+                        let mut hits =
+                            search_library(vault_dir, &db, ai.as_ref(), q, "hybrid", "wiki", 3)
+                                .await?;
+                        if hits.is_empty() {
+                            hits =
+                                search_library(vault_dir, &db, ai.as_ref(), q, "hybrid", "all", 3)
+                                    .await?;
+                        }
+                        hits.into_iter()
+                            .next()
+                            .map(|h| h.path)
+                            .ok_or_else(|| anyhow!("no matching page found for query '{q}'"))?
+                    } else {
+                        return Err(anyhow!("'path' or 'query' is required for view='note'"));
+                    };
+
+                    let payload = inspect_note_pair(vault_dir, &db, &target_path)?;
+                    let polished_line = payload
+                        .polished
+                        .as_ref()
+                        .map(|p| format!("润色后 Wiki：`{}`（{}）", p.path, p.title))
+                        .unwrap_or_else(|| "润色后 Wiki：暂无对应概念页".to_string());
+                    let raw_desc = if payload.raw_notes.is_empty() {
+                        "原始投稿：暂无关联原稿".to_string()
+                    } else {
+                        let list = payload
+                            .raw_notes
+                            .iter()
+                            .map(|r| format!("@{} (`{}`)", r.member_id, r.path))
+                            .collect::<Vec<_>>()
+                            .join("、");
+                        format!("原始投稿（{} 份）：{}", payload.raw_notes.len(), list)
+                    };
+                    let text = format!("已在 CoLib 边栏展示笔记对照：\n{polished_line}\n{raw_desc}");
+                    Ok(json!({
+                        "content": [{ "type": "text", "text": text }],
+                        "structuredContent": payload
+                    }))
+                }
+                "pdf" => {
+                    let books = collect_books(vault_dir)?;
+                    let resolved_slug = if let Some(slug) = args["book_slug"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if books.iter().any(|b| b.id == slug) {
+                            slug.to_string()
+                        } else {
+                            let sl = slug.to_lowercase();
+                            books
+                                .iter()
+                                .find(|b| {
+                                    b.id.to_lowercase().contains(&sl)
+                                        || b.title.to_lowercase().contains(&sl)
+                                })
+                                .map(|b| b.id.clone())
+                                .unwrap_or_else(|| slug.to_string())
+                        }
+                    } else if let Some(q) =
+                        args["query"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                    {
+                        let ql = q.to_lowercase();
+                        books
+                            .iter()
+                            .find(|b| {
+                                b.id.to_lowercase().contains(&ql)
+                                    || b.title.to_lowercase().contains(&ql)
+                            })
+                            .map(|b| b.id.clone())
+                            .ok_or_else(|| anyhow!("no book matching '{q}' found in library"))?
+                    } else {
+                        books
+                            .first()
+                            .map(|b| b.id.clone())
+                            .ok_or_else(|| anyhow!("library has no books yet"))?
+                    };
+
+                    let req_page = args["page"].as_u64().map(|p| p as u32);
+                    let req_ch = args["chapter_num"].as_u64().map(|c| c as u32);
+                    let payload =
+                        build_pdf_view(vault_dir, &db, &resolved_slug, req_page, req_ch)?;
+                    let text = format!(
+                        "已在 CoLib 边栏打开《{}》（第 {}/{} 页，共 {} 章）",
+                        payload.title,
+                        payload.page,
+                        payload.total_pages,
+                        payload.chapters.len()
+                    );
+                    Ok(json!({
+                        "content": [{ "type": "text", "text": text }],
+                        "structuredContent": payload
+                    }))
+                }
+                other => Err(anyhow!("unknown dashboard view '{other}'")),
             }
-            Ok(json!({
-                "content": [{ "type": "text", "text": summary }],
-                "structuredContent": dash
-            }))
         }
-        "inspect" => {
-            let path_opt = args["path"]
+        "app_pdf_page" => {
+            let book_slug = args["book_slug"]
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            let target_path = if let Some(p) = path_opt {
-                p
-            } else if let Some(q) = args["query"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                let mut hits = search_library(vault_dir, &db, ai.as_ref(), q, "hybrid", "wiki", 3).await?;
-                if hits.is_empty() {
-                    hits = search_library(vault_dir, &db, ai.as_ref(), q, "hybrid", "all", 3).await?;
-                }
-                hits.into_iter()
-                    .next()
-                    .map(|h| h.path)
-                    .ok_or_else(|| anyhow!("no matching page found for query '{q}'"))?
-            } else {
-                return Err(anyhow!("either 'path' or 'query' is required"));
-            };
-
-            let payload = inspect_note_pair(vault_dir, &db, &target_path)?;
-            let polished_line = payload
-                .polished
-                .as_ref()
-                .map(|p| format!("润色后 Wiki：`{}`（{}）", p.path, p.title))
-                .unwrap_or_else(|| "润色后 Wiki：暂无对应概念页".to_string());
-            let raw_desc = if payload.raw_notes.is_empty() {
-                "原始投稿：暂无关联原稿".to_string()
-            } else {
-                let list = payload
-                    .raw_notes
-                    .iter()
-                    .map(|r| format!("@{} (`{}`)", r.member_id, r.path))
-                    .collect::<Vec<_>>()
-                    .join("、");
-                format!("原始投稿（{} 份）：{}", payload.raw_notes.len(), list)
-            };
-            let text = format!("{polished_line}\n{raw_desc}");
+                .ok_or_else(|| anyhow!("book_slug is required"))?;
+            if book_slug.contains("..") || book_slug.contains('/') || book_slug.contains('\\') {
+                return Err(anyhow!("invalid book_slug '{book_slug}'"));
+            }
+            let page = args["page"]
+                .as_u64()
+                .ok_or_else(|| anyhow!("page is required"))? as u32;
+            if page == 0 {
+                return Err(anyhow!("page must be >= 1"));
+            }
+            let pdf_path = config.pdf_dir.join(format!("{book_slug}.pdf"));
+            if !pdf_path.is_file() {
+                return Err(anyhow!("PDF binary not found for '{book_slug}'"));
+            }
+            let slug_owned = book_slug.to_string();
+            let sliced = tokio::task::spawn_blocking(move || {
+                crate::pdf::slice_pdf_pages(&pdf_path, page, page)
+            })
+            .await
+            .map_err(|e| anyhow!("PDF worker join error: {e}"))??;
+            let byte_len = sliced.len();
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&sliced);
             Ok(json!({
-                "content": [{ "type": "text", "text": text }],
-                "structuredContent": payload
+                "content": [{ "type": "text", "text": format!("{slug_owned} p.{page} ({byte_len} bytes)") }],
+                "structuredContent": {
+                    "book_slug": slug_owned,
+                    "page": page,
+                    "pdf_base64": b64,
+                    "byte_len": byte_len
+                }
             }))
         }
         "admin" => {

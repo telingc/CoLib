@@ -11,6 +11,7 @@ interface LibraryCardProps {
   memberMap: Record<string, DashboardMember>;
   isDark: boolean;
   compact?: boolean;
+  onOpenBook?: (bookId: string) => void;
   onIngestChapter?: (bookId: string, chapterNum: number) => void;
 }
 
@@ -19,6 +20,7 @@ export function LibraryCard({
   memberMap,
   isDark,
   compact = false,
+  onOpenBook,
   onIngestChapter,
 }: LibraryCardProps) {
   const list = compact ? books.slice(0, 4) : books;
@@ -87,18 +89,30 @@ export function LibraryCard({
                       );
                     })}
                   </div>
-                  {onIngestChapter && bk.next_chapter && (
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      className="h-6 px-2 text-[11px]"
-                      onClick={() =>
-                        onIngestChapter(bk.id, bk.next_chapter!.num)
-                      }
-                    >
-                      精读 Ch.{bk.next_chapter.num}
-                    </Button>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {onOpenBook && (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="h-6 px-2 text-[11px]"
+                        onClick={() => onOpenBook(bk.id)}
+                      >
+                        看原书
+                      </Button>
+                    )}
+                    {onIngestChapter && bk.next_chapter && (
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        className="h-6 px-2 text-[11px]"
+                        onClick={() =>
+                          onIngestChapter(bk.id, bk.next_chapter!.num)
+                        }
+                      >
+                        精读 Ch.{bk.next_chapter.num}
+                      </Button>
+                    )}
+                  </div>
                 </div>
               </div>
             );
