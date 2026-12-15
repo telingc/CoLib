@@ -6,13 +6,11 @@ use colib::adapters::mcp_stdio::run_stdio;
 use colib::adapters::ui::{render_github_pages_html, render_github_pages_template};
 use colib::core::auth::{authenticate_bearer, create_or_rotate_member};
 use colib::core::config::AppConfig;
-use colib::core::db::Db;
-use colib::core::gemini::{AiBackend, GeminiClient, MockAiClient};
+use colib::core::db::{Db, MemberRecord};
 use colib::core::git;
-use colib::core::librarian::{revert_commit_safe, run_lint, spawn_librarian_worker};
-use colib::core::search::reindex_vault;
+use colib::core::search::sync_wiki_index;
 use colib::core::service::CoreService;
-use colib::core::vault::{init_vault, rebuild_derived_files};
+use colib::core::vault::{init_vault, migrate_flat_wiki, rebuild_derived_files};
 use colib::prompts::PromptStore;
 use std::fs;
 use std::net::SocketAddr;
@@ -21,7 +19,11 @@ use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
-#[command(name = "colib", version, about = "CoLib · Collaborative Librarian Knowledge Base")]
+#[command(
+    name = "colib",
+    version,
+    about = "CoLib · Zero-cloud-AI Markdown + Git Collaborative Knowledge Engine"
+)]
 struct Cli {
     /// Override COLIB_DATA_DIR (updates vault, pdfs, db, and prompts paths together)
     #[arg(long, global = true)]
@@ -38,6 +40,8 @@ enum Commands {
         #[arg(long)]
         path: Option<PathBuf>,
     },
+    /// Migrate legacy wiki/concepts|topics|sources into flat 5-field YAML wiki/<slug>.md
+    MigrateFlatWiki,
     /// Manage group members and Bearer tokens
     Member {
         #[command(subcommand)]
@@ -47,8 +51,6 @@ enum Commands {
     Serve {
         #[arg(long)]
         port: Option<u16>,
-        #[arg(long)]
-        mock_ai: bool,
     },
     /// Run CoLib as a local Stdio MCP server (for Antigravity Plugin lifecycle management)
     McpStdio {
@@ -57,31 +59,20 @@ enum Commands {
         #[arg(long)]
         token: Option<String>,
         #[arg(long)]
-        mock_ai: bool,
-        #[arg(long)]
         http_port: Option<u16>,
     },
-    /// Rebuild SQLite FTS5 & vector index from vault Markdown files
+    /// Rebuild SQLite pure-logic wiki graph & FTS5 index from vault/wiki/*.md
     Reindex {
         #[arg(long)]
         full: bool,
-        #[arg(long)]
-        mock_ai: bool,
     },
-    /// Run health patrol (broken links, orphans, optional semantic duplicate check)
-    Lint {
-        #[arg(long)]
-        full: bool,
-        #[arg(long)]
-        mock_ai: bool,
-    },
-    /// Safely revert a Librarian commit or job_id and rebuild derived indexes
+    /// Run pure-logic health patrol (gaps, orphans, missing tags, broken sources)
+    Lint,
+    /// Safely revert a commit or receipt id and rebuild derived indexes
     Revert {
         target: String,
         #[arg(long, default_value = "admin")]
         actor: String,
-        #[arg(long)]
-        mock_ai: bool,
     },
     /// Generate sanitized shadcn/ui static site for GitHub Pages
     BuildPages {
@@ -104,8 +95,6 @@ enum Commands {
         local_stdio: bool,
         #[arg(long)]
         http_port: Option<u16>,
-        #[arg(long)]
-        mock_ai: bool,
     },
 }
 
@@ -127,19 +116,16 @@ enum MemberAction {
     Revoke { id: String },
 }
 
-fn build_ai_backend(
-    config: &AppConfig,
-    db: Db,
-    prompts: Arc<PromptStore>,
-    force_mock: bool,
-) -> Result<Arc<dyn AiBackend>> {
-    if force_mock || config.mock_ai || config.gemini_api_key.is_none() {
-        if !force_mock && !config.mock_ai && config.gemini_api_key.is_none() {
-            tracing::warn!("GEMINI_API_KEY not set; falling back to MockAiClient");
-        }
-        Ok(Arc::new(MockAiClient::new(config.embed_dim)))
-    } else {
-        Ok(Arc::new(GeminiClient::new(config, db, prompts)?))
+fn cli_admin_actor(id: &str) -> MemberRecord {
+    MemberRecord {
+        id: id.to_string(),
+        display_name: id.to_string(),
+        role: "admin".to_string(),
+        light_color: "#16a34a".to_string(),
+        dark_color: "#4ade80".to_string(),
+        token_hash: String::new(),
+        revoked: false,
+        created_at: String::new(),
     }
 }
 
@@ -166,9 +152,23 @@ async fn main() -> Result<()> {
             init_vault(&target)?;
             git::ensure_repo(&target, &config.git_branch, config.git_remote.as_deref())?;
             let db = Db::open(&config.db_path)?;
+            sync_wiki_index(&target, &db)?;
             rebuild_derived_files(&target, &db)?;
             let _ = git::commit_all(&target, "chore: initialize colib-vault");
             println!("Initialized CoLib vault at {}", target.display());
+        }
+        Commands::MigrateFlatWiki => {
+            let db = Db::open(&config.db_path)?;
+            let report = migrate_flat_wiki(&config.vault_dir)?;
+            let indexed = sync_wiki_index(&config.vault_dir, &db)?;
+            rebuild_derived_files(&config.vault_dir, &db)?;
+            println!(
+                "Migrated {} pages (removed {} legacy files, {} source wrappers). Indexed {} wiki nodes.",
+                report.migrated_pages.len(),
+                report.removed_legacy_files,
+                report.removed_source_wrappers,
+                indexed
+            );
         }
         Commands::Member { action } => {
             let db = Db::open(&config.db_path)?;
@@ -189,7 +189,10 @@ async fn main() -> Result<()> {
                     println!("  id           : {}", rec.id);
                     println!("  display_name : {}", rec.display_name);
                     println!("  role         : {}", rec.role);
-                    println!("  colors       : light={} dark={}", rec.light_color, rec.dark_color);
+                    println!(
+                        "  colors       : light={} dark={}",
+                        rec.light_color, rec.dark_color
+                    );
                     println!("  bearer_token : {}  (shown ONCE — save it now)", token);
                 }
                 MemberAction::List => {
@@ -217,21 +220,16 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Commands::Serve { port, mock_ai } => {
+        Commands::Serve { port } => {
             if let Some(p) = port {
                 config.port = p;
-            }
-            if mock_ai {
-                config.mock_ai = true;
             }
             init_vault(&config.vault_dir)?;
             fs::create_dir_all(&config.pdf_dir)?;
 
             let db = Db::open(&config.db_path)?;
-            let ai = build_ai_backend(&config, db.clone(), prompts.clone(), mock_ai)?;
             let config = Arc::new(config);
-            let librarian = spawn_librarian_worker(config.clone(), db.clone(), ai.clone());
-            let service = CoreService::new(config.clone(), db, ai, librarian, prompts);
+            let service = CoreService::new(config.clone(), db, prompts);
 
             let app = build_router(service.clone());
 
@@ -251,12 +249,8 @@ async fn main() -> Result<()> {
         Commands::McpStdio {
             member,
             token,
-            mock_ai,
             http_port,
         } => {
-            if mock_ai {
-                config.mock_ai = true;
-            }
             init_vault(&config.vault_dir)?;
             fs::create_dir_all(&config.pdf_dir)?;
 
@@ -271,16 +265,16 @@ async fn main() -> Result<()> {
                 match db.get_member(&member_id)? {
                     Some(m) if !m.revoked => m,
                     Some(_) => bail!("member '{member_id}' is revoked"),
-                    None => bail!("member '{member_id}' not found; run `colib member add {member_id}` first"),
+                    None => {
+                        bail!("member '{member_id}' not found; run `colib member add {member_id}` first")
+                    }
                 }
             } else {
                 bail!("--member <id> or --token <bearer> is required for mcp-stdio");
             };
 
-            let ai = build_ai_backend(&config, db.clone(), prompts.clone(), mock_ai)?;
             let config = Arc::new(config);
-            let librarian = spawn_librarian_worker(config.clone(), db.clone(), ai.clone());
-            let service = CoreService::new(config, db, ai, librarian, prompts);
+            let service = CoreService::new(config, db, prompts);
 
             service.spawn_background_sync();
 
@@ -304,31 +298,24 @@ async fn main() -> Result<()> {
 
             run_stdio(service, member_rec).await?;
         }
-        Commands::Reindex { full, mock_ai } => {
+        Commands::Reindex { full: _ } => {
             let db = Db::open(&config.db_path)?;
-            let ai = build_ai_backend(&config, db.clone(), prompts, mock_ai)?;
-            let count = reindex_vault(&config.vault_dir, &db, ai.as_ref(), full).await?;
+            let count = sync_wiki_index(&config.vault_dir, &db)?;
             rebuild_derived_files(&config.vault_dir, &db)?;
-            println!("Reindexed {count} Markdown documents.");
+            println!("Reindexed {count} wiki documents.");
         }
-        Commands::Lint { full, mock_ai } => {
+        Commands::Lint => {
             let db = Db::open(&config.db_path)?;
-            let ai = build_ai_backend(&config, db.clone(), prompts, mock_ai)?;
-            let (report_rel, summary) =
-                run_lint(&config.vault_dir, &db, ai.as_ref(), full).await?;
-            println!("{summary}");
-            println!("Report: {report_rel}");
+            let service = CoreService::new(Arc::new(config), db, prompts);
+            let res = service.admin_lint(&cli_admin_actor("admin")).await?;
+            println!("{}", res.summary);
+            println!("Report: {}", res.report_path);
         }
-        Commands::Revert {
-            target,
-            actor,
-            mock_ai,
-        } => {
+        Commands::Revert { target, actor } => {
             let db = Db::open(&config.db_path)?;
-            let ai = build_ai_backend(&config, db.clone(), prompts, mock_ai)?;
-            let (reverted, new_hash) =
-                revert_commit_safe(&config, &db, ai.as_ref(), &actor, &target).await?;
-            println!("Reverted {reverted} -> {new_hash}");
+            let service = CoreService::new(Arc::new(config), db, prompts);
+            let res = service.admin_revert(&cli_admin_actor(&actor), &target).await?;
+            println!("Reverted {} -> {}", res.reverted_commit, res.revert_commit);
         }
         Commands::BuildPages { out, template_only } => {
             fs::create_dir_all(&out)?;
@@ -340,6 +327,7 @@ async fn main() -> Result<()> {
                 );
             } else {
                 let db = Db::open(&config.db_path)?;
+                let _ = sync_wiki_index(&config.vault_dir, &db);
                 let dash = rebuild_derived_files(&config.vault_dir, &db)?;
                 let json_str = serde_json::to_string(&dash)?;
                 let html = render_github_pages_html(&json_str);
@@ -361,7 +349,6 @@ async fn main() -> Result<()> {
             token,
             local_stdio,
             http_port,
-            mock_ai,
         } => {
             let db = Db::open(&config.db_path)?;
             if db.get_member(&member)?.is_none() {
@@ -375,7 +362,6 @@ async fn main() -> Result<()> {
                 Some(LocalStdioSpec {
                     binary_path: std::env::current_exe()?,
                     data_dir: config.data_dir.clone(),
-                    mock_ai: mock_ai || config.mock_ai || config.gemini_api_key.is_none(),
                     http_port,
                 })
             } else {
@@ -389,7 +375,10 @@ async fn main() -> Result<()> {
                 &prompts,
                 local_spec.as_ref(),
             )?;
-            println!("Exported onboarding pack & Antigravity plugin for @{member} to {}", out.display());
+            println!(
+                "Exported onboarding pack & Antigravity plugin for @{member} to {}",
+                out.display()
+            );
         }
     }
 

@@ -5,15 +5,13 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
-  FileText,
-  Sparkles,
+  Download,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { PdfViewPayload } from "@/lib/types";
 
 // Register in-memory worker handler so pdfjs runs cleanly under strict `default-src 'none'` CSP
@@ -24,7 +22,7 @@ interface PdfViewerProps {
   fetchPage: (bookSlug: string, page: number) => Promise<string>;
   canGoBack: boolean;
   onBack: () => void;
-  onIngestChapter?: (bookSlug: string, chapterNum: number) => void;
+  onDownloadBook?: (bookSlug: string) => void;
 }
 
 function base64ToUint8Array(b64: string): Uint8Array {
@@ -41,7 +39,7 @@ export function PdfViewer({
   fetchPage,
   canGoBack,
   onBack,
-  onIngestChapter,
+  onDownloadBook,
 }: PdfViewerProps) {
   const [page, setPage] = useState<number>(payload.page || 1);
   const [pageInput, setPageInput] = useState<string>(String(payload.page || 1));
@@ -160,142 +158,6 @@ export function PdfViewer({
     setPageInput(String(clamped));
   };
 
-  const PdfCanvasBody = (
-    <div className="space-y-2.5">
-      {/* Navigation + Zoom + Chapter Selector */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <div className="flex items-center gap-1">
-          <Button
-            variant="outline"
-            size="icon-xs"
-            aria-label="上一页"
-            disabled={page <= 1}
-            onClick={() => goPage(page - 1)}
-          >
-            <ChevronLeft className="size-3.5" />
-          </Button>
-          <form
-            className="flex items-center gap-1"
-            onSubmit={(ev) => {
-              ev.preventDefault();
-              const parsed = Number.parseInt(pageInput, 10);
-              if (!Number.isNaN(parsed)) goPage(parsed);
-            }}
-          >
-            <input
-              type="text"
-              inputMode="numeric"
-              aria-label="页码"
-              value={pageInput}
-              onChange={(e) => setPageInput(e.target.value)}
-              onBlur={() => {
-                const parsed = Number.parseInt(pageInput, 10);
-                if (!Number.isNaN(parsed)) goPage(parsed);
-                else setPageInput(String(page));
-              }}
-              className="h-6 w-12 rounded-md border bg-background px-1.5 text-center font-mono text-[11px] tabular-nums"
-            />
-            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-              / {payload.total_pages}
-            </span>
-          </form>
-          <Button
-            variant="outline"
-            size="icon-xs"
-            aria-label="下一页"
-            disabled={page >= payload.total_pages}
-            onClick={() => goPage(page + 1)}
-          >
-            <ChevronRight className="size-3.5" />
-          </Button>
-        </div>
-
-        <div className="flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="缩小"
-            onClick={() => setZoom((z) => Math.max(0.7, +(z - 0.15).toFixed(2)))}
-          >
-            <ZoomOut className="size-3.5" />
-          </Button>
-          <span className="w-10 text-center font-mono text-[11px] text-muted-foreground tabular-nums">
-            {Math.round(zoom * 100)}%
-          </span>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="放大"
-            onClick={() => setZoom((z) => Math.min(2.0, +(z + 0.15).toFixed(2)))}
-          >
-            <ZoomIn className="size-3.5" />
-          </Button>
-        </div>
-      </div>
-
-      {payload.chapters && payload.chapters.length > 0 && (
-        <div className="flex items-center gap-1.5">
-          <select
-            aria-label="章节跳转"
-            value={activeChapter?.num ?? ""}
-            onChange={(e) => {
-              const num = Number.parseInt(e.target.value, 10);
-              const ch = payload.chapters.find((c) => c.num === num);
-              if (ch) goPage(ch.start_page);
-            }}
-            className="h-7 min-w-0 flex-1 rounded-md border bg-background px-2 text-xs"
-          >
-            {payload.chapters.map((ch) => (
-              <option key={ch.num} value={ch.num}>
-                Ch.{ch.num} {ch.title} (pp.{ch.start_page}-{ch.end_page})
-              </option>
-            ))}
-          </select>
-          {onIngestChapter &&
-            activeChapter &&
-            activeChapter.status !== "integrated" && (
-              <Button
-                variant="secondary"
-                size="xs"
-                className="h-7 shrink-0 px-2 text-[11px]"
-                onClick={() =>
-                  onIngestChapter(payload.book_slug, activeChapter.num)
-                }
-              >
-                <Sparkles className="size-3" />
-                精读此章
-              </Button>
-            )}
-        </div>
-      )}
-
-      {/* Rendered PDF Page Canvas */}
-      <div
-        ref={wrapRef}
-        className="relative min-h-[260px] overflow-auto rounded-lg border bg-muted/40 p-2 text-center"
-      >
-        {loading && (
-          <div className="py-12 font-mono text-xs text-muted-foreground">
-            加载第 {page} 页…
-          </div>
-        )}
-        {error && (
-          <div className="py-8 text-xs text-destructive">
-            PDF 渲染失败：{error}
-          </div>
-        )}
-        <canvas
-          ref={canvasRef}
-          className={
-            loading || error
-              ? "hidden"
-              : "mx-auto block rounded-sm bg-white shadow-xs"
-          }
-        />
-      </div>
-    </div>
-  );
-
   return (
     <Card className="mx-auto w-full max-w-4xl gap-0 overflow-hidden py-0 shadow-xs">
       <CardHeader className="border-b px-3.5 py-2.5">
@@ -313,35 +175,140 @@ export function PdfViewer({
             )}
             <span className="truncate">{payload.title}</span>
           </div>
-          <Badge variant="secondary" className="shrink-0 font-mono text-[10px] tabular-nums">
-            p.{page}/{payload.total_pages}
-          </Badge>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onDownloadBook && (
+              <Button
+                variant="outline"
+                size="xs"
+                className="h-6 gap-1 px-2 text-[11px]"
+                onClick={() => onDownloadBook(payload.book_slug)}
+              >
+                <Download className="size-3" />
+                下载整本
+              </Button>
+            )}
+            <Badge variant="secondary" className="font-mono text-[10px] tabular-nums">
+              p.{page}/{payload.total_pages}
+            </Badge>
+          </div>
         </CardTitle>
       </CardHeader>
 
-      <CardContent className="p-3">
-        {payload.ingested_markdown ? (
-          <Tabs defaultValue="pdf-page" className="gap-2.5">
-            <TabsList className="grid h-8 w-full grid-cols-2">
-              <TabsTrigger value="pdf-page" className="gap-1 text-xs">
-                <FileText className="size-3" />
-                原书页面
-              </TabsTrigger>
-              <TabsTrigger value="pdf-md" className="gap-1 text-xs">
-                <Sparkles className="size-3" />
-                已转写文本
-              </TabsTrigger>
-            </TabsList>
-            <TabsContent value="pdf-page">{PdfCanvasBody}</TabsContent>
-            <TabsContent value="pdf-md">
-              <pre className="max-h-[460px] overflow-auto rounded-lg border bg-muted/30 p-3 font-sans text-xs leading-relaxed whitespace-pre-wrap">
-                {payload.ingested_markdown}
-              </pre>
-            </TabsContent>
-          </Tabs>
-        ) : (
-          PdfCanvasBody
+      <CardContent className="space-y-2.5 p-3">
+        {/* Navigation + Zoom */}
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1">
+            <Button
+              variant="outline"
+              size="icon-xs"
+              aria-label="上一页"
+              disabled={page <= 1}
+              onClick={() => goPage(page - 1)}
+            >
+              <ChevronLeft className="size-3.5" />
+            </Button>
+            <form
+              className="flex items-center gap-1"
+              onSubmit={(ev) => {
+                ev.preventDefault();
+                const parsed = Number.parseInt(pageInput, 10);
+                if (!Number.isNaN(parsed)) goPage(parsed);
+              }}
+            >
+              <input
+                type="text"
+                inputMode="numeric"
+                aria-label="页码"
+                value={pageInput}
+                onChange={(e) => setPageInput(e.target.value)}
+                onBlur={() => {
+                  const parsed = Number.parseInt(pageInput, 10);
+                  if (!Number.isNaN(parsed)) goPage(parsed);
+                  else setPageInput(String(page));
+                }}
+                className="h-6 w-12 rounded-md border bg-background px-1.5 text-center font-mono text-[11px] tabular-nums"
+              />
+              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                / {payload.total_pages}
+              </span>
+            </form>
+            <Button
+              variant="outline"
+              size="icon-xs"
+              aria-label="下一页"
+              disabled={page >= payload.total_pages}
+              onClick={() => goPage(page + 1)}
+            >
+              <ChevronRight className="size-3.5" />
+            </Button>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="缩小"
+              onClick={() => setZoom((z) => Math.max(0.7, +(z - 0.15).toFixed(2)))}
+            >
+              <ZoomOut className="size-3.5" />
+            </Button>
+            <span className="w-10 text-center font-mono text-[11px] text-muted-foreground tabular-nums">
+              {Math.round(zoom * 100)}%
+            </span>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="放大"
+              onClick={() => setZoom((z) => Math.min(2.0, +(z + 0.15).toFixed(2)))}
+            >
+              <ZoomIn className="size-3.5" />
+            </Button>
+          </div>
+        </div>
+
+        {payload.chapters && payload.chapters.length > 0 && (
+          <select
+            aria-label="书签跳转"
+            value={activeChapter?.num ?? ""}
+            onChange={(e) => {
+              const num = Number.parseInt(e.target.value, 10);
+              const ch = payload.chapters.find((c) => c.num === num);
+              if (ch) goPage(ch.start_page);
+            }}
+            className="h-7 w-full rounded-md border bg-background px-2 text-xs"
+          >
+            {payload.chapters.map((ch) => (
+              <option key={ch.num} value={ch.num}>
+                {ch.title} (pp.{ch.start_page}-{ch.end_page})
+              </option>
+            ))}
+          </select>
         )}
+
+        {/* Rendered PDF Page Canvas */}
+        <div
+          ref={wrapRef}
+          className="relative min-h-[260px] overflow-auto rounded-lg border bg-muted/40 p-2 text-center"
+        >
+          {loading && (
+            <div className="py-12 font-mono text-xs text-muted-foreground">
+              加载第 {page} 页…
+            </div>
+          )}
+          {error && (
+            <div className="py-8 text-xs text-destructive">
+              PDF 渲染失败：{error}
+            </div>
+          )}
+          <canvas
+            ref={canvasRef}
+            className={
+              loading || error
+                ? "hidden"
+                : "mx-auto block rounded-sm bg-white shadow-xs"
+            }
+          />
+        </div>
       </CardContent>
     </Card>
   );

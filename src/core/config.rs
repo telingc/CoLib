@@ -15,17 +15,9 @@ pub struct AppConfig {
     pub git_remote: Option<String>,
     pub git_branch: String,
     pub git_auto_push: bool,
-    pub gemini_api_key: Option<String>,
-    pub gemini_model: String,
-    pub gemini_high_model: String,
-    pub gemini_embed_model: String,
-    pub embed_dim: usize,
-    pub mock_ai: bool,
     pub max_md_bytes: usize,
     pub max_pdf_bytes: usize,
-    pub short_pdf_max_pages: u32,
     pub member_hourly_limit: usize,
-    pub daily_ai_call_limit: usize,
 }
 
 impl AppConfig {
@@ -71,20 +63,6 @@ impl AppConfig {
             .map(|v| parse_bool(&v))
             .unwrap_or_else(|| git_remote.is_some());
 
-        let gemini_api_key = env::var("GEMINI_API_KEY")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let gemini_model = env_or("COLIB_GEMINI_MODEL", "gemini-2.5-flash");
-        let gemini_high_model = env_or("COLIB_GEMINI_HIGH_MODEL", "gemini-2.5-pro");
-        let gemini_embed_model = env_or("COLIB_GEMINI_EMBED_MODEL", "gemini-embedding-001");
-        let embed_dim: usize = env_parse("COLIB_EMBED_DIM", 768);
-
-        let mock_ai = env::var("COLIB_MOCK_AI")
-            .ok()
-            .map(|v| parse_bool(&v))
-            .unwrap_or(false);
-
         Ok(Self {
             host,
             port,
@@ -97,17 +75,9 @@ impl AppConfig {
             git_remote,
             git_branch,
             git_auto_push,
-            gemini_api_key,
-            gemini_model,
-            gemini_high_model,
-            gemini_embed_model,
-            embed_dim,
-            mock_ai,
             max_md_bytes: env_parse("COLIB_MAX_MD_BYTES", 2 * 1024 * 1024),
             max_pdf_bytes: env_parse("COLIB_MAX_PDF_BYTES", 150 * 1024 * 1024),
-            short_pdf_max_pages: env_parse("COLIB_SHORT_PDF_MAX_PAGES", 30),
             member_hourly_limit: env_parse("COLIB_MEMBER_HOURLY_LIMIT", 30),
-            daily_ai_call_limit: env_parse("COLIB_DAILY_AI_CALL_LIMIT", 300),
         })
     }
 
@@ -132,17 +102,9 @@ impl AppConfig {
             git_remote: None,
             git_branch: "main".to_string(),
             git_auto_push: false,
-            gemini_api_key: None,
-            gemini_model: "gemini-2.5-flash".to_string(),
-            gemini_high_model: "gemini-2.5-pro".to_string(),
-            gemini_embed_model: "gemini-embedding-001".to_string(),
-            embed_dim: 768,
-            mock_ai: true,
             max_md_bytes: 2 * 1024 * 1024,
             max_pdf_bytes: 150 * 1024 * 1024,
-            short_pdf_max_pages: 30,
             member_hourly_limit: 100,
-            daily_ai_call_limit: 500,
         }
     }
 }

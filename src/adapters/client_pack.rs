@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 pub struct LocalStdioSpec {
     pub binary_path: PathBuf,
     pub data_dir: PathBuf,
-    pub mock_ai: bool,
     pub http_port: Option<u16>,
 }
 
@@ -107,13 +106,13 @@ pub fn export_client_pack_with_options(
     let plugin_manifest = json!({
         "name": "colib",
         "displayName": "CoLib",
-        "version": "0.1.0",
-        "description": "Markdown + Git collaborative study knowledge base with AI Librarian curation, hybrid search, bounty board, and PDF library reader.",
+        "version": "0.2.0",
+        "description": "Markdown + Git collaborative study knowledge base with pure-logic SQLite graph engine, Remote MCP, on-demand reader, and PDF library.",
         "logo": "assets/logo.svg",
         "suggestedPrompts": [
             "打开 CoLib 看板并查看目前有哪些悬赏问题与藏书",
             "最近组里谁在和我学一样的内容？整理相关笔记给我",
-            "帮我 init CoLib 本地笔记目录并按规范归档一篇新笔记"
+            "帮我 init CoLib 本地笔记目录并整理提交一篇新笔记"
         ]
     });
     fs::write(
@@ -136,9 +135,6 @@ pub fn export_client_pack_with_options(
             "--member".to_string(),
             member_id.to_string(),
         ];
-        if spec.mock_ai {
-            args.push("--mock-ai".to_string());
-        }
         if let Some(port) = spec.http_port {
             args.push("--http-port".to_string());
             args.push(port.to_string());
@@ -182,7 +178,7 @@ pub fn export_client_pack_with_options(
            pause\r\n\
            exit /b 1\r\n\
          )\r\n\
-         curl.exe -sS -X POST \"{upload_url}\" -H \"Authorization: Bearer {token}\" -F \"file=@%~1\"\r\n\
+         curl.exe --ssl-no-revoke -sS -X POST \"{upload_url}\" -H \"Authorization: Bearer {token}\" -F \"file=@%~1\"\r\n\
          echo.\r\n\
          pause\r\n"
     );
@@ -210,9 +206,12 @@ pub fn export_client_pack_with_options(
          将 `codex-config.toml` 追加到 `~/.codex/config.toml`（已采用静态 `http_headers` 避免桌面端 401，并带 `startup_timeout_sec = 5`），\n\
          并将 `skills/colib-librarian/` 复制到 `~/.codex/skills/colib-librarian/`，将 `credentials.json` 放到 `~/.colib/credentials.json`。\n\n\
          ## 3. 首次本地笔记库适配（纯 Skill `init` 工作流）\n\
-         在对话中直接说：**“帮我 init CoLib，我的笔记在 <目录路径>”**，Agent 会按 Skill 规范只读扫描你的本地笔记目录并生成 `~/.colib/profiles/<workspace>.json`，原文件一字节不改。\n"
+         在对话中直接说：**“帮我 init CoLib，我的笔记在 <目录路径>”**，Agent 会按 Skill 规范只读测绘你的本地笔记拓扑并生成 `~/.colib/profiles/<workspace>.json`，原文件一字节不改。\n\n\
+         ## 4. 个人交互风格定制（可选 `AGENTS.md`）\n\
+         分发包自带团队默认宪章 `AGENTS.md`；如需微调问答口吻或确认粒度，可将其复制到 `~/.colib/AGENTS.md` 后按末尾示例追加个人偏好。\n"
     );
     fs::write(out_dir.join("README-SETUP.md"), readme)?;
+    fs::write(out_dir.join("AGENTS.md"), prompts.skill_constitution())?;
 
     Ok(())
 }
@@ -224,6 +223,7 @@ fn write_skill_bundle(skill_dir: &Path, member_id: &str, prompts: &PromptStore) 
     fs::create_dir_all(&scripts_dir)?;
 
     fs::write(skill_dir.join("SKILL.md"), prompts.render_skill_md(member_id))?;
+    fs::write(refs_dir.join("constitution.md"), prompts.skill_constitution())?;
     fs::write(refs_dir.join("init-workflow.md"), prompts.skill_init_workflow())?;
     fs::write(
         refs_dir.join("upload-transform.md"),
@@ -237,9 +237,7 @@ fn write_skill_bundle(skill_dir: &Path, member_id: &str, prompts: &PromptStore) 
     let upload_ps1 = r#"param(
   [Parameter(Mandatory=$true)][string]$FilePath,
   [string]$Title = "",
-  [string]$Kind = "",
-  [string]$Citation = "",
-  [switch]$HighQuality
+  [string]$Kind = ""
 )
 $ErrorActionPreference = "Stop"
 
@@ -274,11 +272,9 @@ if ([string]::IsNullOrWhiteSpace($url) -or [string]::IsNullOrWhiteSpace($token))
 
 $endpoint = ($url.TrimEnd('/')) + "/api/upload"
 $resolved = (Resolve-Path -LiteralPath $FilePath).Path
-$curlArgs = @("-sS", "-X", "POST", $endpoint, "-H", "Authorization: Bearer $token", "-F", "file=@$resolved")
+$curlArgs = @("--ssl-no-revoke", "-sS", "-X", "POST", $endpoint, "-H", "Authorization: Bearer $token", "-F", "file=@$resolved")
 if (-not [string]::IsNullOrWhiteSpace($Title)) { $curlArgs += @("-F", "title=$Title") }
 if (-not [string]::IsNullOrWhiteSpace($Kind)) { $curlArgs += @("-F", "kind=$Kind") }
-if (-not [string]::IsNullOrWhiteSpace($Citation)) { $curlArgs += @("-F", "citation=$Citation") }
-if ($HighQuality.IsPresent) { $curlArgs += @("-F", "high_quality=true") }
 
 & curl.exe @curlArgs
 exit $LASTEXITCODE
@@ -332,6 +328,94 @@ curl "${ARGS[@]}"
 echo ""
 "#;
     fs::write(scripts_dir.join("upload.sh"), upload_sh)?;
+
+    let download_ps1 = r#"param(
+  [Parameter(Mandatory=$true)][string]$BookSlug,
+  [string]$OutPath = ""
+)
+$ErrorActionPreference = "Stop"
+
+$url = $env:COLIB_URL
+$token = $env:COLIB_TOKEN
+
+$credPaths = @(
+  (Join-Path $HOME ".colib\credentials.json"),
+  (Join-Path $PSScriptRoot "..\..\..\credentials.json"),
+  (Join-Path $PSScriptRoot "..\..\..\..\..\credentials.json")
+)
+if ([string]::IsNullOrWhiteSpace($url) -or [string]::IsNullOrWhiteSpace($token)) {
+  foreach ($cp in $credPaths) {
+    if (Test-Path -LiteralPath $cp) {
+      $creds = Get-Content -LiteralPath $cp -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ([string]::IsNullOrWhiteSpace($url) -and $creds.url) { $url = [string]$creds.url }
+      if ([string]::IsNullOrWhiteSpace($token) -and $creds.token) { $token = [string]$creds.token }
+      break
+    }
+  }
+}
+
+if ([string]::IsNullOrWhiteSpace($url) -or [string]::IsNullOrWhiteSpace($token)) {
+  Write-Error "Missing CoLib credentials. Set COLIB_URL / COLIB_TOKEN or create $HOME\.colib\credentials.json"
+  exit 1
+}
+
+$dest = if ([string]::IsNullOrWhiteSpace($OutPath)) {
+  Join-Path (Get-Location).Path "$BookSlug.pdf"
+} else {
+  $OutPath
+}
+$parent = Split-Path -Parent $dest
+if (-not [string]::IsNullOrWhiteSpace($parent) -and -not (Test-Path -LiteralPath $parent)) {
+  New-Item -ItemType Directory -Path $parent -Force | Out-Null
+}
+
+$endpoint = ($url.TrimEnd('/')) + "/api/books/$BookSlug/pdf"
+& curl.exe --ssl-no-revoke -fSL -H "Authorization: Bearer $token" $endpoint -o $dest
+if ($LASTEXITCODE -ne 0) {
+  exit $LASTEXITCODE
+}
+Write-Output $dest
+"#;
+    fs::write(scripts_dir.join("download.ps1"), download_ps1)?;
+
+    let download_sh = r#"#!/usr/bin/env bash
+set -euo pipefail
+
+if [ $# -lt 1 ]; then
+  echo "Usage: $0 <book_slug> [out_path]" >&2
+  exit 1
+fi
+
+BOOK_SLUG="$1"
+OUT_PATH="${2:-./${BOOK_SLUG}.pdf}"
+
+URL="${COLIB_URL:-}"
+TOKEN="${COLIB_TOKEN:-}"
+CRED_FILE="${HOME}/.colib/credentials.json"
+
+if { [ -z "$URL" ] || [ -z "$TOKEN" ]; } && [ -f "$CRED_FILE" ]; then
+  if command -v python3 >/dev/null 2>&1; then
+    eval "$(python3 -c '
+import json, os, shlex
+with open(os.path.expanduser("~/.colib/credentials.json")) as f:
+    d = json.load(f)
+print("URL=" + shlex.quote(d.get("url", "")))
+print("TOKEN=" + shlex.quote(d.get("token", "")))
+')"
+  fi
+fi
+
+if [ -z "$URL" ] || [ -z "$TOKEN" ]; then
+  echo "Missing credentials. Set COLIB_URL/COLIB_TOKEN or create ~/.colib/credentials.json" >&2
+  exit 1
+fi
+
+mkdir -p "$(dirname "$OUT_PATH")"
+ENDPOINT="${URL%/}/api/books/${BOOK_SLUG}/pdf"
+curl -fSL -H "Authorization: Bearer $TOKEN" "$ENDPOINT" -o "$OUT_PATH"
+echo "$OUT_PATH"
+"#;
+    fs::write(scripts_dir.join("download.sh"), download_sh)?;
 
     Ok(())
 }

@@ -1,9 +1,7 @@
 pub mod auth;
 pub mod config;
 pub mod db;
-pub mod gemini;
 pub mod git;
-pub mod librarian;
 pub mod pdf;
 pub mod search;
 pub mod service;

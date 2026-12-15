@@ -18,9 +18,11 @@ import { FALLBACK_DASHBOARD } from "@/lib/sampleData";
 import type {
   DashboardData,
   DashboardMember,
+  FocusSyncResponse,
   InspectPayload,
   PdfPageResponse,
   PdfViewPayload,
+  RawNoteView,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -52,6 +54,7 @@ export function PanelApp() {
 
   const appRef = useRef<App | null>(null);
   const hasToolResultRef = useRef(false);
+  const lastSyncedRevRef = useRef<number | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
@@ -143,6 +146,21 @@ export function PanelApp() {
               });
           }
         }, 250);
+
+        // Seed initial focus rev without hijacking the overview view
+        void app
+          .callServerTool({
+            name: "app_focus",
+            arguments: {},
+          })
+          .then((res) => {
+            if (disposed || !res.structuredContent) return;
+            const sc = res.structuredContent as unknown as FocusSyncResponse;
+            if (typeof sc.rev === "number") {
+              lastSyncedRevRef.current = sc.rev;
+            }
+          })
+          .catch(() => {});
       } catch (e) {
         if (!disposed) {
           setStatusError(e instanceof Error ? e.message : String(e));
@@ -201,6 +219,52 @@ export function PanelApp() {
     },
     [applyStructuredContent],
   );
+
+  // Lightweight focus sync: follows chat `read`/`commit` into the sidebar without fighting manual navigation
+  useEffect(() => {
+    if (window.parent === window) return;
+    const timer = window.setInterval(() => {
+      const app = appRef.current;
+      if (!app || document.visibilityState !== "visible") return;
+      const sinceRev = lastSyncedRevRef.current ?? 0;
+      void app
+        .callServerTool({
+          name: "app_focus",
+          arguments: { since_rev: sinceRev },
+        })
+        .then((res) => {
+          if (!res.structuredContent) return;
+          const sc = res.structuredContent as unknown as FocusSyncResponse;
+          if (typeof sc.rev === "number" && sc.rev > sinceRev) {
+            lastSyncedRevRef.current = sc.rev;
+            if (sc.changed && sc.focus?.kind === "note" && sc.focus.target) {
+              void callDashboard({ view: "note", target: sc.focus.target });
+            }
+          }
+        })
+        .catch(() => {});
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [callDashboard]);
+
+  const fetchRawNote = useCallback(async (path: string): Promise<RawNoteView> => {
+    const app = appRef.current;
+    if (!app) {
+      throw new Error("请在 Antigravity / Codex 宿主环境中打开以按需拉取原稿");
+    }
+    const res = await app.callServerTool({
+      name: "app_raw_note",
+      arguments: { path },
+    });
+    if (res.isError || !res.structuredContent) {
+      const msg =
+        res.content?.[0] && "text" in res.content[0]
+          ? String(res.content[0].text)
+          : "无法拉取原始笔记";
+      throw new Error(msg);
+    }
+    return res.structuredContent as unknown as RawNoteView;
+  }, []);
 
   const fetchPdfPage = useCallback(async (bookSlug: string, page: number) => {
     const app = appRef.current;
@@ -291,9 +355,9 @@ export function PanelApp() {
             fetchPage={fetchPdfPage}
             canGoBack
             onBack={handleBackToOverview}
-            onIngestChapter={(bookId, chNum) =>
+            onDownloadBook={(bookId) =>
               void sendUserAction(
-                `请精读入库图书馆书籍 \`${bookId}\` 的第 ${chNum} 章。`,
+                `请用 CoLib 下载脚本把书籍 \`${bookId}\` 下载到我本地。`,
               )
             }
           />
@@ -308,7 +372,7 @@ export function PanelApp() {
         <div className="mx-auto w-full max-w-5xl space-y-2.5">
           <div className="flex items-center justify-between px-1">
             <span className="text-xs font-semibold tracking-tight text-muted-foreground">
-              CoLib · 原稿 / 润色对照
+              CoLib · 润色 / 原始笔记
             </span>
             <Button
               variant="ghost"
@@ -331,6 +395,7 @@ export function PanelApp() {
             onBack={handleBackToOverview}
             onSelectRelated={handleInspectPath}
             onOpenPdf={handleOpenPdf}
+            onFetchRaw={fetchRawNote}
           />
         </div>
       </div>
@@ -404,9 +469,9 @@ export function PanelApp() {
               isDark={isDark}
               compact={!isWide}
               onOpenBook={(bookId) => handleOpenPdf(bookId)}
-              onIngestChapter={(bookId, chNum) =>
+              onDownloadBook={(bookId) =>
                 void sendUserAction(
-                  `请精读入库图书馆书籍 \`${bookId}\` 的第 ${chNum} 章。`,
+                  `请用 CoLib 下载脚本把书籍 \`${bookId}\` 下载到我本地。`,
                 )
               }
             />

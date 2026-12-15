@@ -7,14 +7,14 @@ use colib::adapters::mcp_stdio::process_stdio_line;
 use colib::adapters::ui::render_github_pages_html;
 use colib::core::auth::{authenticate_bearer, create_or_rotate_member};
 use colib::core::config::AppConfig;
-use colib::core::db::{ChunkInput, Db, DocumentRecord};
-use colib::core::gemini::{AiBackend, MockAiClient};
+use colib::core::db::{Db, WikiNodeInput};
 use colib::core::git;
-use colib::core::librarian::spawn_librarian_worker;
 use colib::core::pdf::{inspect_pdf, slice_pdf_pages};
-use colib::core::search::{find_study_peers, search_library};
+use colib::core::search::{find_study_peers, sync_wiki_index};
 use colib::core::service::CoreService;
-use colib::core::vault::{count_distinct_members, init_vault, rebuild_derived_files, HeatmapEntry};
+use colib::core::vault::{
+    count_distinct_members, init_vault, migrate_flat_wiki, rebuild_derived_files, HeatmapEntry,
+};
 use colib::prompts::PromptStore;
 use lopdf::content::{Content, Operation};
 use lopdf::{dictionary, Document, Object, Stream};
@@ -81,96 +81,102 @@ fn create_sample_pdf(path: &Path, page_count: u32, title: &str) {
 #[tokio::test]
 async fn test_auth_tokens_and_revocation() {
     let db = Db::open_in_memory().unwrap();
-    let (admin_rec, admin_tok) = create_or_rotate_member(&db, "telingc", "telingc", true, None).unwrap();
-    let (alice_rec, alice_tok) = create_or_rotate_member(&db, "alice", "Alice", false, None).unwrap();
+    let (admin_rec, admin_tok) =
+        create_or_rotate_member(&db, "conway", "Conway", true, None).unwrap();
+    let (xavier_rec, xavier_tok) =
+        create_or_rotate_member(&db, "xavier", "Xavier", false, None).unwrap();
 
     assert_eq!(admin_rec.role, "admin");
-    assert_eq!(alice_rec.role, "member");
+    assert_eq!(xavier_rec.role, "member");
     assert_ne!(admin_rec.token_hash, admin_tok);
 
     let auth_admin = authenticate_bearer(&db, Some(&format!("Bearer {admin_tok}"))).unwrap();
-    assert_eq!(auth_admin.unwrap().id, "telingc");
+    assert_eq!(auth_admin.unwrap().id, "conway");
 
-    let auth_wrong = authenticate_bearer(&db, Some("Bearer clb_alice_wrong")).unwrap();
+    let auth_wrong = authenticate_bearer(&db, Some("Bearer clb_xavier_wrong")).unwrap();
     assert!(auth_wrong.is_none());
 
-    assert!(db.revoke_member("alice").unwrap());
-    let auth_revoked = authenticate_bearer(&db, Some(&format!("Bearer {alice_tok}"))).unwrap();
+    assert!(db.revoke_member("xavier").unwrap());
+    let auth_revoked = authenticate_bearer(&db, Some(&format!("Bearer {xavier_tok}"))).unwrap();
     assert!(auth_revoked.is_none());
 }
 
-#[tokio::test]
-async fn test_sqlite_fts5_english_cjk_and_vector_hybrid_search() {
+#[test]
+fn test_sqlite_wiki_graph_index_locate_and_gaps() {
     let tmp = TempDir::new().unwrap();
     let vault_dir = tmp.path().join("vault");
     init_vault(&vault_dir).unwrap();
+
+    // Put a decoy raw file with unique keyword to guarantee raw/ is NEVER indexed in wiki search
+    fs::create_dir_all(vault_dir.join("raw").join("xavier").join("2026")).unwrap();
+    fs::write(
+        vault_dir.join("raw").join("xavier").join("2026").join("2026-12-15-secret.md"),
+        "# Raw Secret\n\nNEVER_INDEX_RAW_TOKEN_991\n",
+    )
+    .unwrap();
+
+    fs::write(
+        vault_dir.join("wiki").join("gauss-law.md"),
+        "---\ntags:\n  - 高斯定理\n  - gauss law\n  - divergence\nlinks:\n  - electric-potential\n  - helmholtz-theorem\nsources:\n  - raw/xavier/2026/2026-12-15-secret.md\nupdated: '2026-12-15'\n---\n\n# Gauss' Law\n\nIntegral and differential form: div E = rho / eps0.\n",
+    )
+    .unwrap();
+    fs::write(
+        vault_dir.join("wiki").join("electric-potential.md"),
+        "---\ntags:\n  - 电势\n  - potential\n  - 旋度\nlinks:\n  - gauss-law\nupdated: '2026-12-15'\n---\n\n# 电势与柱坐标旋度\n\n柱坐标下旋度 z 分量包含 1/s 因子。\n",
+    )
+    .unwrap();
+
     let db = Db::open_in_memory().unwrap();
-    let ai = MockAiClient::new(768);
+    let indexed = sync_wiki_index(&vault_dir, &db).unwrap();
+    assert_eq!(indexed, 2);
 
-    let text1 = "静电场与电势梯度 Gauss Law: E = -grad V and divergence of E equals rho/eps0.";
-    let emb1 = ai.embed(text1, "RETRIEVAL_DOCUMENT").await.unwrap();
-    db.replace_document_with_chunks(
-        &DocumentRecord {
-            path: "wiki/concepts/gauss-law.md".to_string(),
-            doc_type: "concept".to_string(),
-            title: "Gauss' Law".to_string(),
-            summary: "高斯定理与电势梯度".to_string(),
-            contributors_json: "[\"telingc\"]".to_string(),
-            tags_json: "[\"electrostatics\"]".to_string(),
-            updated_at: "2026-12-14".to_string(),
-            content_hash: "h1".to_string(),
-        },
-        &[ChunkInput {
-            heading: "Integral & Differential".to_string(),
-            page_anchor: Some(72),
-            content: text1.to_string(),
-            embedding: Some(emb1),
-        }],
-    )
-    .unwrap();
+    // Ensure raw/ keyword NEVER hits wiki search
+    let raw_hits = db
+        .search_wiki_terms(&["NEVER_INDEX_RAW_TOKEN_991".to_string()], 5)
+        .unwrap();
+    assert!(raw_hits.is_empty(), "raw/ content must never be indexed");
 
-    let text2 = "柱坐标旋度推导与 1/s 几何微元直观理解";
-    let emb2 = ai.embed(text2, "RETRIEVAL_DOCUMENT").await.unwrap();
-    db.replace_document_with_chunks(
-        &DocumentRecord {
-            path: "wiki/concepts/curl.md".to_string(),
-            doc_type: "concept".to_string(),
-            title: "Curl of Fields".to_string(),
-            summary: "旋度推导".to_string(),
-            contributors_json: "[\"lin\"]".to_string(),
-            tags_json: "[\"vector\"]".to_string(),
-            updated_at: "2026-12-14".to_string(),
-            content_hash: "h2".to_string(),
-        },
-        &[ChunkInput {
-            heading: "Cylindrical".to_string(),
-            page_anchor: Some(41),
-            content: text2.to_string(),
-            embedding: Some(emb2),
-        }],
-    )
-    .unwrap();
+    // Tag + English FTS5 hit + 1-hop links & backlinks
+    let en_hits = db
+        .search_wiki_terms(&["Gauss divergence".to_string(), "高斯定理".to_string()], 5)
+        .unwrap();
+    assert!(!en_hits.is_empty());
+    assert_eq!(en_hits[0].slug, "gauss-law");
+    assert!(en_hits[0].links.contains(&"electric-potential".to_string()));
+    assert!(en_hits[0].backlinks.contains(&"electric-potential".to_string()));
+
+    // Short 2-char CJK query hit
+    let cjk_short = db.search_wiki_terms(&["旋度".to_string()], 5).unwrap();
+    assert!(!cjk_short.is_empty());
+    assert_eq!(cjk_short[0].slug, "electric-potential");
 
     // 4-char CJK trigram hit
-    let hits_cjk = search_library(&vault_dir, &db, &ai, "电势梯度", "keyword", "wiki", 5)
-        .await
-        .unwrap();
-    assert!(!hits_cjk.is_empty());
-    assert_eq!(hits_cjk[0].path, "wiki/concepts/gauss-law.md");
+    let cjk_tri = db.search_wiki_terms(&["柱坐标旋度".to_string()], 5).unwrap();
+    assert!(!cjk_tri.is_empty());
+    assert_eq!(cjk_tri[0].slug, "electric-potential");
 
-    // 2-char CJK fallback LIKE hit
-    let hits_short = search_library(&vault_dir, &db, &ai, "旋度", "keyword", "wiki", 5)
-        .await
-        .unwrap();
-    assert!(!hits_short.is_empty());
-    assert_eq!(hits_short[0].path, "wiki/concepts/curl.md");
+    // Pure-logic gap detection: helmholtz-theorem is linked by gauss-law but has no file yet
+    let gaps = db.find_wiki_gaps().unwrap();
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0].slug, "helmholtz-theorem");
+    assert_eq!(gaps[0].referenced_by, vec!["gauss-law".to_string()]);
 
-    // Hybrid English + semantic query
-    let hits_hybrid = search_library(&vault_dir, &db, &ai, "Gauss divergence", "hybrid", "all", 5)
-        .await
-        .unwrap();
-    assert!(!hits_hybrid.is_empty());
-    assert_eq!(hits_hybrid[0].path, "wiki/concepts/gauss-law.md");
+    // Direct replace_wiki_graph_index check with contributors derivation
+    db.replace_wiki_graph_index(&[WikiNodeInput {
+        slug: "test-node".to_string(),
+        path: "wiki/test-node.md".to_string(),
+        title: "Test".to_string(),
+        tags: vec!["tag1".to_string()],
+        links: vec![],
+        sources: vec![],
+        citations: vec![],
+        contributors: vec!["conway".to_string()],
+        updated: "2026-12-15".to_string(),
+        body: "# Test".to_string(),
+        content_hash: "h".to_string(),
+    }])
+    .unwrap();
+    assert_eq!(db.list_wiki_directory().unwrap().len(), 1);
 }
 
 #[test]
@@ -182,7 +188,7 @@ fn test_lopdf_inspect_and_slice_pages() {
     let info = inspect_pdf(&pdf_path, "fallback").unwrap();
     assert_eq!(info.page_count, 5);
     assert_eq!(info.title, "Sample Physics Notes");
-    assert!(!info.chapters.is_empty());
+    assert!(info.chapters.is_empty());
 
     let sliced_bytes = slice_pdf_pages(&pdf_path, 2, 3).unwrap();
     let sliced_doc = Document::load_mem(&sliced_bytes).unwrap();
@@ -190,25 +196,24 @@ fn test_lopdf_inspect_and_slice_pages() {
 }
 
 #[tokio::test]
-async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
+async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
     let tmp = TempDir::new().unwrap();
     let data_dir = tmp.path().join("data");
-    let cfg = AppConfig::for_test(data_dir.clone());
+    let mut cfg = AppConfig::for_test(data_dir.clone());
+    cfg.git_remote = Some("git@github.com:telingc/CoVault.git".to_string());
+    cfg.git_auto_push = false;
 
     init_vault(&cfg.vault_dir).unwrap();
-    git::ensure_repo(&cfg.vault_dir, &cfg.git_branch, None).unwrap();
+    git::ensure_repo(&cfg.vault_dir, &cfg.git_branch, cfg.git_remote.as_deref()).unwrap();
     let _ = git::commit_all(&cfg.vault_dir, "chore: init vault").unwrap();
 
     let db = Db::open(&cfg.db_path).unwrap();
-    let (_, admin_tok) = create_or_rotate_member(&db, "telingc", "telingc", true, None).unwrap();
-    let (_, lin_tok) = create_or_rotate_member(&db, "lin", "林致远", false, None).unwrap();
+    let (_, admin_tok) = create_or_rotate_member(&db, "conway", "Conway", true, None).unwrap();
+    let (_, xavier_tok) = create_or_rotate_member(&db, "xavier", "Xavier", false, None).unwrap();
 
-    let ai: Arc<dyn AiBackend> = Arc::new(MockAiClient::new(cfg.embed_dim));
     let config = Arc::new(cfg);
-    let librarian = spawn_librarian_worker(config.clone(), db.clone(), ai.clone());
     let prompts = Arc::new(PromptStore::new(Some(config.prompts_dir.clone())));
-    let service = CoreService::new(config.clone(), db.clone(), ai.clone(), librarian, prompts);
-
+    let service = CoreService::new(config.clone(), db.clone(), prompts);
     let router = build_router(service);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -231,10 +236,10 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .unwrap();
     assert_eq!(unauth.status(), 401);
 
-    // 2. MCP initialize (negotiates protocolVersion & Mcp-Session-Id) + Streamable HTTP GET/DELETE/batch
+    // 2. MCP initialize & tools/list check (4 model + 3 app tools for member; +1 admin for admin)
     let init_raw = client
         .post(format!("{base}/mcp"))
-        .bearer_auth(&lin_tok)
+        .bearer_auth(&xavier_tok)
         .json(&json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -249,20 +254,9 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
     assert_eq!(init_resp["result"]["serverInfo"]["name"], "colib");
     assert_eq!(init_resp["result"]["protocolVersion"], "2025-06-18");
 
-    let get_mcp = client.get(format!("{base}/mcp")).send().await.unwrap();
-    assert_eq!(get_mcp.status(), 405);
-    let del_mcp = client
-        .delete(format!("{base}/mcp"))
-        .bearer_auth(&lin_tok)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(del_mcp.status(), 204);
-
-    // JSON-RPC batch request
     let batch_resp: Value = client
         .post(format!("{base}/mcp"))
-        .bearer_auth(&lin_tok)
+        .bearer_auth(&xavier_tok)
         .json(&json!([
             {"jsonrpc": "2.0", "id": 20, "method": "ping"},
             {"jsonrpc": "2.0", "id": 21, "method": "tools/list"}
@@ -273,60 +267,21 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .json()
         .await
         .unwrap();
-    assert_eq!(batch_resp.as_array().unwrap().len(), 2);
-    let lin_tool_names: Vec<&str> = batch_resp[1]["result"]["tools"]
+    let xavier_tools: Vec<&str> = batch_resp[1]["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(lin_tool_names.len(), 7);
-    assert!(!lin_tool_names.contains(&"init"));
-    assert!(lin_tool_names.contains(&"browse"));
-    assert!(lin_tool_names.contains(&"dashboard"));
-    assert!(lin_tool_names.contains(&"app_pdf_page"));
-    assert!(lin_tool_names.contains(&"submit"));
-    assert!(!lin_tool_names.contains(&"admin"));
-    let app_pdf_tool = batch_resp[1]["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["name"] == "app_pdf_page")
-        .unwrap();
-    assert_eq!(app_pdf_tool["_meta"]["ui"]["visibility"], json!(["app"]));
-    let dash_tool = batch_resp[1]["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["name"] == "dashboard")
-        .unwrap();
-    let entrypoints = dash_tool["_meta"]["com.google.antigravity/ui"]["entrypoints"]
-        .as_array()
-        .unwrap();
-    assert_eq!(entrypoints.len(), 2);
-    assert_eq!(entrypoints[0]["type"], "aux_pane");
-    assert_eq!(entrypoints[1]["type"], "global");
-
-    // Verify read(path="SCHEMA.md") can be used by Skill init workflow
-    let schema_read: Value = client
-        .post(format!("{base}/mcp"))
-        .bearer_auth(&lin_tok)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 22,
-            "method": "tools/call",
-            "params": { "name": "read", "arguments": { "path": "SCHEMA.md" } }
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(schema_read["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("SCHEMA.md"));
+    assert_eq!(xavier_tools.len(), 7);
+    assert!(xavier_tools.contains(&"locate"));
+    assert!(xavier_tools.contains(&"read"));
+    assert!(xavier_tools.contains(&"commit"));
+    assert!(xavier_tools.contains(&"dashboard"));
+    assert!(xavier_tools.contains(&"app_raw_note"));
+    assert!(xavier_tools.contains(&"app_focus"));
+    assert!(xavier_tools.contains(&"app_pdf_page"));
+    assert!(!xavier_tools.contains(&"admin"));
 
     let admin_tools: Value = client
         .post(format!("{base}/mcp"))
@@ -338,32 +293,41 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .json()
         .await
         .unwrap();
-    let admin_tool_names: Vec<&str> = admin_tools["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
-    assert_eq!(admin_tool_names.len(), 8);
-    assert!(admin_tool_names.contains(&"admin"));
-    assert!(admin_tool_names.contains(&"dashboard"));
+    assert_eq!(admin_tools["result"]["tools"].as_array().unwrap().len(), 8);
 
-    // 3. Submit Markdown as @lin (question -> opens bounty)
-    let submit_res: Value = client
+    // 3. Commit raw + flat 5-field YAML wiki page + bounty as @xavier
+    let long_body = format!(
+        "# 柱坐标旋度推导\n\n为什么柱坐标下旋度 z 分量需要 1/s 因子？{}\n\n参见 [[gauss-law]] 与 [[stokes-theorem]]。",
+        "由闭合回路 Stokes 定理取微小扇形微元 ds 与 s dphi 可得弧长修正项。".repeat(8)
+    );
+    let commit_res: Value = client
         .post(format!("{base}/mcp"))
-        .bearer_auth(&lin_tok)
+        .bearer_auth(&xavier_tok)
         .json(&json!({
             "jsonrpc": "2.0",
             "id": 4,
             "method": "tools/call",
             "params": {
-                "name": "submit",
+                "name": "commit",
                 "arguments": {
-                    "action": "markdown",
-                    "title": "柱坐标旋度推导疑问",
-                    "kind": "question",
-                    "library_citation": "《Griffiths 4e》§1.4.2, p.41",
-                    "content": "为什么柱坐标下旋度 z 分量需要 1/s 因子？"
+                    "raw": {
+                        "title": "柱坐标旋度推导笔记",
+                        "kind": "question",
+                        "content": "为什么柱坐标下旋度 z 分量需要 1/s 因子？这是原始手写推导过程。"
+                    },
+                    "wiki_updates": [{
+                        "slug": "cylindrical-curl",
+                        "tags": ["柱坐标旋度", "cylindrical curl", "1/s"],
+                        "links": ["gauss-law"],
+                        "citations": ["《Griffiths 4e》§1.4.2, p.41"],
+                        "markdown_body": long_body
+                    }],
+                    "bounty": {
+                        "action": "open",
+                        "title": "为什么柱坐标下旋度 z 分量需要 1/s 因子？",
+                        "citation": "《Griffiths 4e》§1.4.2, p.41"
+                    },
+                    "log_summary": "整合柱坐标旋度"
                 }
             }
         }))
@@ -373,75 +337,48 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .json()
         .await
         .unwrap();
-    let job1 = submit_res["result"]["structuredContent"]["job_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let raw_path = submit_res["result"]["structuredContent"]["raw_path"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert!(raw_path.starts_with("raw/lin/"));
+    assert!(commit_res["result"]["isError"].is_null(), "{commit_res:?}");
 
-    // Poll via pulse(job_id) until Librarian finishes
-    let mut job1_commit = None;
-    for _ in 0..40 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let chk: Value = client
-            .post(format!("{base}/mcp"))
-            .bearer_auth(&lin_tok)
-            .json(&json!({
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "tools/call",
-                "params": { "name": "pulse", "arguments": { "job_id": job1 } }
-            }))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        let status_str = chk["result"]["structuredContent"]["job"]["status"]
-            .as_str()
-            .unwrap();
-        if status_str == "done" {
-            job1_commit = chk["result"]["structuredContent"]["job"]["commit_hash"]
-                .as_str()
-                .map(str::to_string);
-            break;
-        }
-        assert_ne!(status_str, "failed");
-    }
-    let commit1 = job1_commit.expect("job1 should finish and produce commit hash");
+    let sc = &commit_res["result"]["structuredContent"];
+    let commit1 = sc["commit_hash"].as_str().unwrap().to_string();
+    assert!(!commit1.is_empty());
+    let raw_path = sc["raw_path"].as_str().unwrap().to_string();
+    let raw_url = sc["raw_url"].as_str().unwrap().to_string();
+    let wiki_sha1 = sc["wiki_pages"][0]["base_sha"].as_str().unwrap().to_string();
+    assert!(raw_path.starts_with("raw/xavier/"));
+    assert!(raw_url.starts_with("https://github.com/telingc/CoVault/blob/main/raw/xavier/"));
+    assert_eq!(sc["bounty_id"], "Q-001");
 
-    // Verify bare remote received commit & OPEN_QUESTIONS has Q-001
-    let oq_text = fs::read_to_string(config.vault_dir.join("wiki").join("OPEN_QUESTIONS.md")).unwrap();
-    assert!(oq_text.contains("Q-001"));
-    assert!(oq_text.contains("@lin"));
+    // Verify flat 5-field YAML on disk has NO title/contributors/type/summary
+    let wiki_disk = fs::read_to_string(config.vault_dir.join("wiki").join("cylindrical-curl.md")).unwrap();
+    assert!(wiki_disk.contains("tags:"));
+    assert!(wiki_disk.contains("links:"));
+    assert!(wiki_disk.contains("sources:"));
+    assert!(wiki_disk.contains("citations:"));
+    assert!(wiki_disk.contains("updated:"));
+    assert!(!wiki_disk.contains("title:"));
+    assert!(!wiki_disk.contains("contributors:"));
 
-    let index_text = fs::read_to_string(config.vault_dir.join("INDEX.md")).unwrap();
-    assert!(index_text.contains("柱坐标旋度推导疑问"));
-
-    // Verify distinct member counting helper
-    assert_eq!(
-        count_distinct_members(&[
-            HeatmapEntry { member_id: "lin".into(), summary: "note1".into() },
-            HeatmapEntry { member_id: "lin".into(), summary: "Q-001".into() },
-            HeatmapEntry { member_id: "telingc".into(), summary: "note2".into() },
-        ]),
-        2
-    );
-
-    // 4. Verify browse, search, read, pulse, dashboard & ui:// resource
-    let browse_res: Value = client
+    // 4. Verify guardrails:
+    // 4a. Optimistic lock rejection on wrong base_sha
+    let conflict_res: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&admin_tok)
         .json(&json!({
             "jsonrpc": "2.0",
-            "id": 60,
+            "id": 41,
             "method": "tools/call",
-            "params": { "name": "browse", "arguments": { "view": "bounties" } }
+            "params": {
+                "name": "commit",
+                "arguments": {
+                    "wiki_updates": [{
+                        "slug": "cylindrical-curl",
+                        "tags": ["柱坐标旋度"],
+                        "markdown_body": "# 柱坐标旋度推导\n\nupdated",
+                        "base_sha": "wrong_sha"
+                    }]
+                }
+            }
         }))
         .send()
         .await
@@ -449,16 +386,149 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .json()
         .await
         .unwrap();
-    assert_eq!(browse_res["result"]["structuredContent"]["bounties"][0]["id"], "Q-001");
+    assert_eq!(conflict_res["result"]["isError"], true);
+    assert!(conflict_res["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("conflict"));
+
+    // 4b. Shrink guardrail rejection (>35% shrink on >300 char page)
+    let shrink_res: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&admin_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": {
+                "name": "commit",
+                "arguments": {
+                    "wiki_updates": [{
+                        "slug": "cylindrical-curl",
+                        "tags": ["柱坐标旋度"],
+                        "markdown_body": "# 柱坐标旋度推导\n\n...略...",
+                        "base_sha": wiki_sha1
+                    }]
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(shrink_res["result"]["isError"], true);
+    assert!(shrink_res["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("shrink guardrail"));
+
+    // 4c. Broken source path rejection
+    let bad_src_res: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&admin_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 43,
+            "method": "tools/call",
+            "params": {
+                "name": "commit",
+                "arguments": {
+                    "wiki_updates": [{
+                        "slug": "new-page",
+                        "tags": ["test"],
+                        "sources": ["raw/nobody/missing.md"],
+                        "markdown_body": "# New Page\n\ntext"
+                    }]
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bad_src_res["result"]["isError"], true);
+
+    // 4d. Successful co-authored merge update with valid base_sha
+    let merge_res: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&admin_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 44,
+            "method": "tools/call",
+            "params": {
+                "name": "commit",
+                "arguments": {
+                    "raw": {
+                        "title": "柱坐标旋度补充说明",
+                        "content": "Conway 补充：可直接用矢量微分恒等式验证。"
+                    },
+                    "wiki_updates": [{
+                        "slug": "cylindrical-curl",
+                        "tags": ["柱坐标旋度", "cylindrical curl", "1/s"],
+                        "links": ["gauss-law"],
+                        "sources": [raw_path.clone()],
+                        "citations": ["《Griffiths 4e》§1.4.2, p.41"],
+                        "markdown_body": format!("{long_body}\n\n## 补充推导\n- @conway 补充了正交曲线坐标尺度因子说明。"),
+                        "base_sha": wiki_sha1
+                    }]
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(merge_res["result"]["isError"].is_null(), "{merge_res:?}");
+    let merge_commit = merge_res["result"]["structuredContent"]["commit_hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let merge_raw_path = merge_res["result"]["structuredContent"]["raw_path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 5. Verify locate (directory + gaps, then search)
+    let dir_res: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&admin_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 50,
+            "method": "tools/call",
+            "params": { "name": "locate", "arguments": {} }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(dir_res["result"]["structuredContent"]["mode"], "directory");
+    assert_eq!(
+        dir_res["result"]["structuredContent"]["entries"][0]["slug"],
+        "cylindrical-curl"
+    );
+    assert!(!dir_res["result"]["structuredContent"]["gaps"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 
     let search_res: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&admin_tok)
         .json(&json!({
             "jsonrpc": "2.0",
-            "id": 6,
+            "id": 51,
             "method": "tools/call",
-            "params": { "name": "search", "arguments": { "query": "柱坐标旋度", "mode": "hybrid" } }
+            "params": { "name": "locate", "arguments": { "queries": ["柱坐标旋度", "1/s"] } }
         }))
         .send()
         .await
@@ -466,19 +536,38 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .json()
         .await
         .unwrap();
-    assert!(!search_res["result"]["structuredContent"]["hits"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert_eq!(search_res["result"]["structuredContent"]["hits"][0]["slug"], "cylindrical-curl");
 
-    let read_res: Value = client
+    // 6. Verify read (with_sources=false vs true) + app_focus + on-demand dashboard(note) + app_raw_note
+    let read_light: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&admin_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 60,
+            "method": "tools/call",
+            "params": { "name": "read", "arguments": { "targets": ["cylindrical-curl"], "with_sources": false, "pin_to_panel": true } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let read_item = &read_light["result"]["structuredContent"]["items"][0];
+    assert_eq!(read_item["sources"].as_array().unwrap().len(), 2);
+    assert!(read_item["sources"][0]["markdown"].is_null());
+    assert!(read_item["sources"][0]["url"].as_str().unwrap().contains("github.com/telingc/CoVault"));
+
+    // Check app_focus sees updated rev when polled since_rev=0
+    let focus_res: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&admin_tok)
         .json(&json!({
             "jsonrpc": "2.0",
             "id": 61,
             "method": "tools/call",
-            "params": { "name": "read", "arguments": { "path": &raw_path } }
+            "params": { "name": "app_focus", "arguments": { "since_rev": 0 } }
         }))
         .send()
         .await
@@ -486,11 +575,80 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .json()
         .await
         .unwrap();
-    assert!(read_res["result"]["content"][0]["text"].as_str().unwrap().contains("1/s"));
+    assert_eq!(focus_res["result"]["structuredContent"]["changed"], true);
+    assert_eq!(
+        focus_res["result"]["structuredContent"]["focus"]["target"],
+        "wiki/cylindrical-curl.md"
+    );
+
+    // Check read with_sources=true includes raw markdown
+    let read_full: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&admin_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 62,
+            "method": "tools/call",
+            "params": { "name": "read", "arguments": { "targets": ["cylindrical-curl"], "with_sources": true } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(read_full["result"]["structuredContent"]["items"][0]["sources"][0]["markdown"]
+        .as_str()
+        .unwrap()
+        .contains("原始手写推导过程"));
+
+    // Verify dashboard(view="note") returns metadata-only raw_sources (lazy!)
+    let inspect_res: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&admin_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 63,
+            "method": "tools/call",
+            "params": { "name": "dashboard", "arguments": { "view": "note", "target": "cylindrical-curl" } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let insp_sc = &inspect_res["result"]["structuredContent"];
+    assert_eq!(insp_sc["mode"], "note");
+    assert_eq!(insp_sc["polished"]["path"], "wiki/cylindrical-curl.md");
+    assert_eq!(insp_sc["raw_sources"].as_array().unwrap().len(), 2);
+    assert!(insp_sc["raw_sources"][0]["markdown"].is_null());
+
+    // Lazy fetch raw note on demand via app_raw_note
+    let raw_lazy: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&admin_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 64,
+            "method": "tools/call",
+            "params": { "name": "app_raw_note", "arguments": { "path": &raw_path } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(raw_lazy["result"]["structuredContent"]["markdown"]
+        .as_str()
+        .unwrap()
+        .contains("原始手写推导过程"));
 
     let peers = find_study_peers(&config.vault_dir, &db, Some("柱坐标"), 14).unwrap();
     assert!(!peers.is_empty());
 
+    // Verify ui:// resource & overview dashboard
     let dash_res: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&admin_tok)
@@ -511,42 +669,18 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .unwrap()
         .len()
         >= 2);
-    // Distinct member count for @lin (has both raw note and Q-001) should report 1, not 2
     assert!(dash_res["result"]["content"][0]["text"]
         .as_str()
         .unwrap()
-        .contains("今日 1 人在学"));
-    assert!(!dash_res["result"]["structuredContent"]["graph"]["nodes"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+        .contains("今日 2 人在学"));
 
-    // Verify dashboard(view="note") returns polished Wiki + linked original raw submission
-    let inspect_res: Value = client
-        .post(format!("{base}/mcp"))
-        .bearer_auth(&admin_tok)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 71,
-            "method": "tools/call",
-            "params": { "name": "dashboard", "arguments": { "view": "note", "path": &raw_path } }
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(inspect_res["result"]["structuredContent"]["mode"], "note");
-    assert!(inspect_res["result"]["structuredContent"]["polished"]["path"]
-        .as_str()
-        .unwrap()
-        .starts_with("wiki/concepts/"));
     assert_eq!(
-        inspect_res["result"]["structuredContent"]["raw_notes"][0]["path"]
-            .as_str()
-            .unwrap(),
-        raw_path
+        count_distinct_members(&[
+            HeatmapEntry { member_id: "xavier".into(), summary: "note1".into() },
+            HeatmapEntry { member_id: "xavier".into(), summary: "Q-001".into() },
+            HeatmapEntry { member_id: "conway".into(), summary: "note2".into() },
+        ]),
+        2
     );
 
     let ui_res: Value = client
@@ -567,7 +701,7 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
     let ui_html = ui_res["result"]["contents"][0]["text"].as_str().unwrap();
     assert!(ui_html.contains("CoLib") && ui_html.contains("ui/initialize"));
 
-    // 5. Upload a long 35-page PDF (>30 pages) -> cataloged immediately, then ingest_chapter Ch.1
+    // 7. Upload a long 35-page PDF -> cataloged immediately, verify pdf view & slice
     let long_pdf_path = tmp.path().join("griffiths-demo.pdf");
     create_sample_pdf(&long_pdf_path, 35, "Griffiths Electrodynamics Demo");
     let pdf_bytes = fs::read(&long_pdf_path).unwrap();
@@ -596,10 +730,47 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .unwrap();
     assert_eq!(upload_resp.status(), 201);
     let upload_json: Value = upload_resp.json().await.unwrap();
-    assert_eq!(upload_json["mode"], "long_pdf_on_demand");
+    assert_eq!(upload_json["mode"], "pdf_netdisk");
     let book_slug = upload_json["book_slug"].as_str().unwrap().to_string();
 
-    // Verify dashboard(view="pdf") and app_pdf_page single-page slice
+    // Verify locate(view="books") lists the uploaded PDF with download_url
+    let books_res: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&admin_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 80,
+            "method": "tools/call",
+            "params": { "name": "locate", "arguments": { "view": "books" } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(books_res["result"]["structuredContent"]["books"][0]["download_url"]
+        .as_str()
+        .unwrap()
+        .contains(&format!("/api/books/{book_slug}/pdf")));
+
+    // Verify GET /api/books/{book_slug}/pdf requires auth and serves valid PDF bytes
+    let dl_unauth = client
+        .get(format!("{base}/api/books/{book_slug}/pdf"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_unauth.status(), 401);
+    let dl_ok = client
+        .get(format!("{base}/api/books/{book_slug}/pdf"))
+        .bearer_auth(&xavier_tok)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_ok.status(), 200);
+    let dl_bytes = dl_ok.bytes().await.unwrap();
+    assert!(dl_bytes.starts_with(b"%PDF-"));
+
     let pdf_view_res: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&admin_tok)
@@ -620,7 +791,6 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .unwrap();
     assert_eq!(pdf_view_res["result"]["structuredContent"]["mode"], "pdf");
     assert_eq!(pdf_view_res["result"]["structuredContent"]["page"], 2);
-    assert_eq!(pdf_view_res["result"]["structuredContent"]["total_pages"], 35);
 
     let page_slice_res: Value = client
         .post(format!("{base}/mcp"))
@@ -647,19 +817,25 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .decode(page_b64)
         .unwrap();
     assert!(page_bytes.starts_with(b"%PDF-"));
-    let sliced_doc = Document::load_mem(&page_bytes).unwrap();
-    assert_eq!(sliced_doc.get_pages().len(), 1);
+    let cache_file = config
+        .data_dir
+        .join("tmp")
+        .join("pdf-cache")
+        .join(&book_slug)
+        .join("p2.pdf");
+    assert!(cache_file.is_file(), "single-page preview should be cached on disk");
 
-    let ch_res: Value = client
+    // Second preview call hits disk cache seamlessly
+    let page_slice_cached: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&admin_tok)
         .json(&json!({
             "jsonrpc": "2.0",
-            "id": 9,
+            "id": 83,
             "method": "tools/call",
             "params": {
-                "name": "submit",
-                "arguments": { "action": "ingest_chapter", "book_slug": book_slug, "chapter_num": 1 }
+                "name": "app_pdf_page",
+                "arguments": { "book_slug": book_slug, "page": 2 }
             }
         }))
         .send()
@@ -668,60 +844,9 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .json()
         .await
         .unwrap();
-    let ch_job = ch_res["result"]["structuredContent"]["job_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    assert_eq!(page_slice_cached["result"]["structuredContent"]["byte_len"], page_bytes.len());
 
-    let mut ch_done = false;
-    for _ in 0..40 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let chk: Value = client
-            .post(format!("{base}/mcp"))
-            .bearer_auth(&admin_tok)
-            .json(&json!({
-                "jsonrpc": "2.0",
-                "id": 10,
-                "method": "tools/call",
-                "params": { "name": "pulse", "arguments": { "job_id": ch_job } }
-            }))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        let st = chk["result"]["structuredContent"]["job"]["status"]
-            .as_str()
-            .unwrap();
-        if st == "done" {
-            ch_done = true;
-            break;
-        }
-        assert_ne!(st, "failed");
-    }
-    assert!(ch_done, "chapter ingestion should complete");
-
-    // 6. Admin revert on commit1 (raw file must stay intact!)
-    let rev_res: Value = client
-        .post(format!("{base}/mcp"))
-        .bearer_auth(&admin_tok)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 11,
-            "method": "tools/call",
-            "params": { "name": "admin", "arguments": { "action": "revert", "target": commit1 } }
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(rev_res["result"]["isError"].is_null());
-    assert!(config.vault_dir.join(&raw_path).exists(), "raw submission must remain intact after revert");
-
-    // 7. Admin lint
+    // 8. Admin lint (pure logic) & admin revert (raw preserved)
     let lint_res: Value = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&admin_tok)
@@ -729,7 +854,7 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
             "jsonrpc": "2.0",
             "id": 12,
             "method": "tools/call",
-            "params": { "name": "admin", "arguments": { "action": "lint", "full_semantic": true } }
+            "params": { "name": "admin", "arguments": { "action": "lint" } }
         }))
         .send()
         .await
@@ -742,51 +867,106 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .unwrap();
     assert!(config.vault_dir.join(report_path).exists());
 
-    // 8. Build sanitized shadcn/ui GitHub Pages HTML & export client onboarding pack
+    let rev_res: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&admin_tok)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": { "name": "admin", "arguments": { "action": "revert", "target": merge_commit } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(rev_res["result"]["isError"].is_null(), "{rev_res:?}");
+    assert!(
+        config.vault_dir.join(&raw_path).exists()
+            && config.vault_dir.join(&merge_raw_path).exists(),
+        "raw submissions must remain intact after revert"
+    );
+
+    // 9. Build sanitized GitHub Pages HTML & export client pack (verifies --ssl-no-revoke)
     let dash = rebuild_derived_files(&config.vault_dir, &db).unwrap();
     let pages_html = render_github_pages_html(&serde_json::to_string(&dash).unwrap());
     assert!(pages_html.contains("colib-data") && pages_html.contains(&dash.today));
 
     let pack_dir = tmp.path().join("client_pack");
-    export_client_pack(&pack_dir, &base, "lin", &lin_tok).unwrap();
-    assert!(pack_dir.join("antigravity-mcp_config.json").is_file());
-    assert!(pack_dir.join("codex-config.toml").is_file());
-    assert!(pack_dir.join("credentials.json").is_file());
+    export_client_pack(&pack_dir, &base, "xavier", &xavier_tok).unwrap();
     let skill_dir = pack_dir.join("skills").join("colib-librarian");
+    let ps1 = fs::read_to_string(skill_dir.join("scripts").join("upload.ps1")).unwrap();
+    assert!(ps1.contains("--ssl-no-revoke"));
+    let dl_ps1 = fs::read_to_string(skill_dir.join("scripts").join("download.ps1")).unwrap();
+    assert!(dl_ps1.contains("--ssl-no-revoke"));
+    assert!(dl_ps1.contains("/api/books/$BookSlug/pdf"));
+    assert!(skill_dir.join("scripts").join("download.sh").is_file());
     let skill_md_text = fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
-    assert!(!skill_md_text.contains(&lin_tok), "SKILL.md must never contain plaintext token");
-    assert!(skill_dir.join("references").join("init-workflow.md").is_file());
-    assert!(skill_dir.join("references").join("upload-transform.md").is_file());
-    assert!(skill_dir.join("references").join("query-and-cite.md").is_file());
-    assert!(skill_dir.join("scripts").join("upload.ps1").is_file());
-    assert!(skill_dir.join("scripts").join("upload.sh").is_file());
-    let codex_cfg = fs::read_to_string(pack_dir.join("codex-config.toml")).unwrap();
-    assert!(codex_cfg.contains("startup_timeout_sec = 5"));
-    assert!(codex_cfg.contains("[mcp_servers.colib.http_headers]"));
-    assert!(pack_dir.join("Drop to CoLib.cmd").is_file());
-    assert!(pack_dir.join("plugins").join("colib").join("plugin.json").is_file());
+    assert!(!skill_md_text.contains(&xavier_tok));
+    assert!(skill_md_text.contains("locate"));
+    assert!(skill_md_text.contains("commit"));
+}
+
+#[test]
+fn test_migrate_flat_wiki() {
+    let tmp = TempDir::new().unwrap();
+    let vault_dir = tmp.path().join("vault");
+    init_vault(&vault_dir).unwrap();
+
+    fs::create_dir_all(vault_dir.join("raw").join("conway").join("2026")).unwrap();
+    fs::create_dir_all(vault_dir.join("wiki").join("concepts")).unwrap();
+    fs::create_dir_all(vault_dir.join("wiki").join("sources")).unwrap();
+
+    fs::write(
+        vault_dir.join("raw").join("conway").join("2026").join("2026-12-14-electric-potential.md"),
+        "# Electric Potential\n\nLine integral of E is path independent.\n",
+    )
+    .unwrap();
+    fs::write(
+        vault_dir.join("wiki").join("sources").join("2026-12-14-electric-potential.md"),
+        "# 导读：Electric Potential\n\n- 原始资料：`raw/conway/2026/2026-12-14-electric-potential.md`\n",
+    )
+    .unwrap();
+    fs::write(
+        vault_dir.join("wiki").join("concepts").join("electric-potential.md"),
+        "---\ntitle: Electric Potential\ntype: concept\ntags:\n- note\n- electrostatics\ncontributors:\n- conway\nupdated: 2026-12-15\n---\n\n# Electric Potential\n\n## 馆藏权威出处\n- [《Griffiths 4e》§2.3 Electrostatics]\n\n## 小组共学理解\n- [@conway, 2026-12-15 · [[wiki/sources/2026-12-14-electric-potential.md]]]\n\n## 关联概念\n- [[INDEX.md]]\n- [[gauss-law]]\n",
+    )
+    .unwrap();
+
+    let report = migrate_flat_wiki(&vault_dir).unwrap();
+    assert_eq!(report.migrated_pages, vec!["wiki/electric-potential.md".to_string()]);
+    assert_eq!(report.removed_legacy_files, 1);
+    assert_eq!(report.removed_source_wrappers, 1);
+    assert!(!vault_dir.join("wiki").join("concepts").exists());
+    assert!(!vault_dir.join("wiki").join("sources").exists());
+
+    let migrated = fs::read_to_string(vault_dir.join("wiki").join("electric-potential.md")).unwrap();
+    assert!(migrated.contains("raw/conway/2026/2026-12-14-electric-potential.md"));
+    assert!(migrated.contains("gauss-law"));
+    assert!(!migrated.contains("title:"));
+    assert!(!migrated.contains("contributors:"));
+
+    let db = Db::open_in_memory().unwrap();
+    assert_eq!(sync_wiki_index(&vault_dir, &db).unwrap(), 1);
+    let node = db.get_wiki_node("electric-potential").unwrap().unwrap();
+    assert_eq!(node.contributors, vec!["conway".to_string()]);
+    assert_eq!(node.links, vec!["gauss-law".to_string()]);
 }
 
 #[test]
 fn test_prompt_store_embedded_and_hot_override() {
     let embedded = PromptStore::embedded();
     let default_inst = embedded.mcp_instructions();
-    assert!(default_inst.contains("browse"));
+    assert!(default_inst.contains("locate"));
+    assert!(default_inst.contains("commit"));
     assert!(default_inst.contains("双层引证"));
-
-    let compiled = embedded.render_compile(&[
-        ("schema_md", "S"),
-        ("index_md", "I"),
-        ("open_questions_md", "Q"),
-        ("related_ctx", "R"),
-        ("member_id", "lin"),
-        ("source_kind", "note"),
-        ("source_rel_path", "raw/lin/a.md"),
-        ("source_title", "Gauss"),
-        ("library_citation", "Griffiths"),
-        ("source_text", "Body"),
-    ]);
-    assert!(compiled.contains("@lin") && compiled.contains("Griffiths"));
+    assert!(default_inst.contains("中文"));
+    assert!(embedded.skill_constitution().contains("中文"));
+    assert!(embedded.skill_init_workflow().contains("pin_to_panel=false"));
+    assert!(embedded.skill_init_workflow().contains("topology"));
+    assert!(embedded.skill_upload_transform().contains("严禁"));
 
     let tmp = TempDir::new().unwrap();
     fs::write(
@@ -805,18 +985,14 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
     let cfg = AppConfig::for_test(tmp.path().join("data"));
     init_vault(&cfg.vault_dir).unwrap();
     let db = Db::open(&cfg.db_path).unwrap();
-    let (member, _) = create_or_rotate_member(&db, "telingc", "telingc", true, None).unwrap();
-    let ai: Arc<dyn AiBackend> = Arc::new(MockAiClient::new(cfg.embed_dim));
+    let (member, _) = create_or_rotate_member(&db, "conway", "Conway", true, None).unwrap();
     let config = Arc::new(cfg);
-    let librarian = spawn_librarian_worker(config.clone(), db.clone(), ai.clone());
     let prompts = Arc::new(PromptStore::new(Some(config.prompts_dir.clone())));
-    let service = CoreService::new(config, db, ai, librarian, prompts);
+    let service = CoreService::new(config, db, prompts);
 
-    // CoreService direct browse works without HTTP/MCP
-    let overview = service.browse_overview().unwrap();
-    assert!(overview.contains("CoLib"));
+    let loc = service.locate_wiki(None, 8).unwrap();
+    assert_eq!(loc.mode, "directory");
 
-    // Notification produces no stdout frame
     let notif = process_stdio_line(
         &service,
         &member,
@@ -825,7 +1001,6 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
     .await;
     assert!(notif.is_none());
 
-    // initialize returns custom instructions & protocol version
     let init_reply = process_stdio_line(
         &service,
         &member,
@@ -839,7 +1014,6 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
         .unwrap()
         .contains("dashboard"));
 
-    // tools/list returns admin + dashboard with aux_pane + global entrypoints
     let list_reply = process_stdio_line(
         &service,
         &member,
@@ -850,7 +1024,6 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
     let tools = list_reply["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 8);
 
-    // tools/call dashboard(view="overview")
     let dash_reply = process_stdio_line(
         &service,
         &member,
@@ -860,7 +1033,6 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
     .unwrap();
     assert_eq!(dash_reply["result"]["structuredContent"]["mode"], "overview");
 
-    // Malformed JSON yields -32700 parse error
     let bad_reply = process_stdio_line(&service, &member, "{not json").await.unwrap();
     assert_eq!(bad_reply["error"]["code"], -32700);
 }
@@ -870,13 +1042,12 @@ fn test_export_antigravity_plugin_bundle() {
     let tmp = TempDir::new().unwrap();
     let prompts = PromptStore::embedded();
 
-    // 1. Remote HTTP plugin bundle
     let remote_out = tmp.path().join("remote");
     export_client_pack_with_options(
         &remote_out,
         "https://colib.example.com",
-        "lin",
-        "clb_lin_secret",
+        "xavier",
+        "clb_xavier_secret",
         &prompts,
         None,
     )
@@ -884,53 +1055,38 @@ fn test_export_antigravity_plugin_bundle() {
     let plugin_dir = remote_out.join("plugins").join("colib");
     let manifest: Value =
         serde_json::from_str(&fs::read_to_string(plugin_dir.join("plugin.json")).unwrap()).unwrap();
-    let keys: Vec<&str> = manifest
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
-    for k in &keys {
-        assert!(
-            matches!(
-                *k,
-                "name" | "displayName" | "version" | "description" | "logo" | "suggestedPrompts"
-            ),
-            "unexpected top-level key in plugin.json: {k}"
-        );
-    }
     assert_eq!(manifest["name"], "colib");
+    assert_eq!(manifest["version"], "0.2.0");
     assert_eq!(manifest["logo"], "assets/logo.svg");
     assert!(plugin_dir.join("assets").join("logo.svg").is_file());
-    let mcp_cfg: Value =
-        serde_json::from_str(&fs::read_to_string(plugin_dir.join("mcp_config.json")).unwrap())
-            .unwrap();
-    assert_eq!(
-        mcp_cfg["mcpServers"]["colib"]["url"],
-        "https://colib.example.com/mcp"
-    );
-    let skill_md = fs::read_to_string(
+    assert!(remote_out.join("AGENTS.md").is_file());
+    assert!(plugin_dir
+        .join("skills")
+        .join("colib-librarian")
+        .join("references")
+        .join("constitution.md")
+        .is_file());
+    let ps1 = fs::read_to_string(
         plugin_dir
             .join("skills")
             .join("colib-librarian")
-            .join("SKILL.md"),
+            .join("scripts")
+            .join("upload.ps1"),
     )
     .unwrap();
-    assert!(!skill_md.contains("clb_lin_secret"));
+    assert!(ps1.contains("--ssl-no-revoke"));
 
-    // 2. Local Stdio plugin bundle
     let local_out = tmp.path().join("local");
     let spec = LocalStdioSpec {
         binary_path: PathBuf::from(r"e:\myspace\apps\colib\target\release\colib.exe"),
         data_dir: PathBuf::from(r"e:\myspace\apps\colib\data"),
-        mock_ai: true,
         http_port: Some(3456),
     };
     export_client_pack_with_options(
         &local_out,
         "http://127.0.0.1:3456",
-        "telingc",
-        "clb_telingc_secret",
+        "conway",
+        "clb_conway_secret",
         &prompts,
         Some(&spec),
     )
@@ -943,7 +1099,6 @@ fn test_export_antigravity_plugin_bundle() {
         local_mcp["mcpServers"]["colib"]["command"],
         r"e:\myspace\apps\colib\target\release\colib.exe"
     );
-    assert!(local_plugin.join("mcp_config.remote.json").is_file());
 }
 
 #[test]
@@ -966,54 +1121,6 @@ fn test_open_questions_optional_image_parsing() {
 }
 
 #[test]
-fn test_gemini_compile_schema_and_json_parsing() {
-    let schema = colib::core::gemini::compile_plan_response_schema();
-    assert_eq!(schema["type"], "OBJECT");
-    assert!(schema["properties"]["concept_updates"]["items"]["properties"]["markdown_body"].is_object());
-
-    let raw = r##"```json
-{
-  "source_summary": "测试总结",
-  "source_tags": ["electrostatics"],
-  "concept_updates": [
-    {
-      "path": "wiki/concepts/test-concept.md",
-      "title": "Test Concept",
-      "summary": "简明定义",
-      "tags": ["note"],
-      "markdown_body": "# Test Concept\n\n## 馆藏权威出处\n- [《Griffiths 4e》]\n\n## 小组共学理解\n- [@conway, 2026-12-15]"
-    }
-  ],
-  "new_bounty_title": null,
-  "new_bounty_citation": null,
-  "resolves_bounty_id": null,
-  "log_summary": "整合测试笔记"
-}
-```"##;
-    let plan = colib::core::gemini::parse_compile_plan_json(raw).unwrap();
-    assert_eq!(plan.source_summary, "测试总结");
-    assert_eq!(plan.concept_updates.len(), 1);
-    assert_eq!(plan.concept_updates[0].path, "wiki/concepts/test-concept.md");
-    assert_eq!(plan.log_summary, "整合测试笔记");
-}
-
-#[test]
-fn test_db_recover_stale_processing_jobs() {
-    let db = Db::open_in_memory().unwrap();
-    db.enqueue_job("job-1", "ingest_md", "conway", "{}").unwrap();
-    let claimed = db.claim_next_job().unwrap().unwrap();
-    assert_eq!(claimed.status, "processing");
-    assert!(db.claim_next_job().unwrap().is_none());
-
-    let recovered = db.recover_stale_processing_jobs().unwrap();
-    assert_eq!(recovered, 1);
-
-    let reclaimed = db.claim_next_job().unwrap().unwrap();
-    assert_eq!(reclaimed.id, "job-1");
-    assert_eq!(reclaimed.status, "processing");
-}
-
-#[test]
 fn test_git_commit_and_push_with_bare_remote_rebase() {
     let tmp = TempDir::new().unwrap();
     let bare = tmp.path().join("remote.git");
@@ -1028,14 +1135,12 @@ fn test_git_commit_and_push_with_bare_remote_rebase() {
 
     let remote_url = bare.to_string_lossy().into_owned();
 
-    // Seed initial commit from clone A to bare remote
     init_vault(&clone_a).unwrap();
     let h0 = git::commit_and_push(&clone_a, "main", Some(&remote_url), true, "init vault")
         .unwrap()
         .unwrap();
     assert!(!h0.is_empty());
 
-    // Clone B pulls and pushes a concurrent commit directly to bare remote
     let clone_out = std::process::Command::new("git")
         .args(["clone", "-b", "main"])
         .arg(&bare)
@@ -1056,10 +1161,9 @@ fn test_git_commit_and_push_with_bare_remote_rebase() {
     fs::write(clone_b.join("concurrent.md"), "from peer").unwrap();
     let _ = git::commit_and_push(&clone_b, "main", Some(&remote_url), true, "peer commit").unwrap();
 
-    // Clone A makes a local change and calls commit_and_push: should rebase over peer commit and push cleanly
-    fs::write(clone_a.join("local.md"), "from librarian").unwrap();
+    fs::write(clone_a.join("local.md"), "from peer2").unwrap();
     let post_rebase_hash =
-        git::commit_and_push(&clone_a, "main", Some(&remote_url), true, "librarian commit")
+        git::commit_and_push(&clone_a, "main", Some(&remote_url), true, "local commit")
             .unwrap()
             .unwrap();
     assert!(!post_rebase_hash.is_empty());

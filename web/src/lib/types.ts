@@ -32,8 +32,6 @@ export interface CatalogChapter {
   title: string;
   start_page: number;
   end_page: number;
-  status: string;
-  concepts_count: number;
 }
 
 export interface BookSummary {
@@ -42,10 +40,8 @@ export interface BookSummary {
   uploader_id: string;
   pages: number;
   kind: string;
-  done_chapters: number;
-  total_chapters: number;
   readers: string[];
-  next_chapter?: CatalogChapter | null;
+  download_url?: string | null;
 }
 
 export interface LatestReceipt {
@@ -88,14 +84,25 @@ export interface DashboardData {
 }
 
 export interface PolishedNoteView {
+  slug?: string;
   path: string;
   title: string;
-  summary: string;
   contributors: string[];
   tags: string[];
+  links?: string[];
+  citations?: string[];
   updated: string;
   citation?: string | null;
+  url?: string | null;
   markdown: string;
+}
+
+export interface RawSourceMeta {
+  path: string;
+  member_id: string;
+  title: string;
+  updated: string;
+  url?: string | null;
 }
 
 export interface RawNoteView {
@@ -103,15 +110,31 @@ export interface RawNoteView {
   member_id: string;
   title: string;
   updated: string;
+  url?: string | null;
   markdown: string;
 }
 
 export interface InspectPayload {
   mode: "note" | "inspect";
   polished?: PolishedNoteView | null;
-  raw_notes: RawNoteView[];
+  raw_sources?: RawSourceMeta[];
+  raw_notes?: RawNoteView[];
   related: DashboardGraphNode[];
   members: DashboardMember[];
+}
+
+export interface MemberFocus {
+  member_id: string;
+  kind: string;
+  target: string;
+  rev: number;
+  updated_at: string;
+}
+
+export interface FocusSyncResponse {
+  changed: boolean;
+  rev: number;
+  focus?: MemberFocus | null;
 }
 
 export interface PdfViewPayload {
@@ -121,7 +144,7 @@ export interface PdfViewPayload {
   page: number;
   total_pages: number;
   chapters: CatalogChapter[];
-  ingested_markdown?: string | null;
+  download_url?: string | null;
   members: DashboardMember[];
 }
 

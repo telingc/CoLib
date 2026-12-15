@@ -1,6 +1,6 @@
 use crate::adapters::mcp::{handle_rpc_value, RpcDispatchOutcome};
 use crate::core::db::MemberRecord;
-use crate::core::service::{CoreService, SubmitMarkdownRequest, UploadPdfResult};
+use crate::core::service::CoreService;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
@@ -197,8 +197,6 @@ async fn upload_handler(
 
     let mut title_opt: Option<String> = None;
     let mut kind_opt: Option<String> = None;
-    let mut citation_opt: Option<String> = None;
-    let mut high_quality = false;
     let mut uploaded_ext: Option<String> = None;
     let mut uploaded_orig_name: Option<String> = None;
     let mut temp_path: Option<PathBuf> = None;
@@ -305,15 +303,6 @@ async fn upload_handler(
                         kind_opt = Some(val.trim().to_string());
                     }
                 }
-                "citation" | "library_citation" => {
-                    if !val.trim().is_empty() {
-                        citation_opt = Some(val.trim().to_string());
-                    }
-                }
-                "quality" | "high_quality" => {
-                    high_quality =
-                        matches!(val.trim().to_ascii_lowercase().as_str(), "high" | "true" | "1");
-                }
                 _ => {}
             }
         }
@@ -352,23 +341,18 @@ async fn upload_handler(
         };
 
         let kind = kind_opt.unwrap_or_else(|| "note".to_string());
-        match service.submit_markdown(
-            &member,
-            SubmitMarkdownRequest {
-                title,
-                content,
-                kind,
-                library_citation: citation_opt,
-            },
-            false,
-        ) {
+        match service
+            .archive_raw_markdown(&member, title, content, kind)
+            .await
+        {
             Ok(res) => (
-                StatusCode::ACCEPTED,
+                StatusCode::CREATED,
                 Json(json!({
-                    "job_id": res.job_id,
-                    "status": "queued",
+                    "status": "archived",
                     "kind": "markdown",
                     "raw_path": res.raw_path,
+                    "raw_url": res.raw_url,
+                    "commit_hash": res.commit_hash,
                     "member_id": res.member_id,
                     "bytes": res.bytes
                 })),
@@ -382,49 +366,21 @@ async fn upload_handler(
         }
     } else {
         match service
-            .ingest_uploaded_pdf(&member, &tmp_file, title, title_explicit, kind_opt, high_quality)
+            .ingest_uploaded_pdf(&member, &tmp_file, title, title_explicit, kind_opt)
             .await
         {
-            Ok(UploadPdfResult::ShortAutoIngest {
-                job_id,
-                book_slug,
-                title,
-                page_count,
-                chapters,
-                member_id,
-            }) => (
-                StatusCode::ACCEPTED,
-                Json(json!({
-                    "job_id": job_id,
-                    "status": "queued",
-                    "mode": "short_pdf_auto_ingest",
-                    "book_slug": book_slug,
-                    "title": title,
-                    "page_count": page_count,
-                    "chapters": chapters,
-                    "member_id": member_id
-                })),
-            )
-                .into_response(),
-            Ok(UploadPdfResult::LongOnDemand {
-                book_slug,
-                title,
-                page_count,
-                chapters,
-                commit_hash,
-                member_id,
-            }) => (
+            Ok(res) => (
                 StatusCode::CREATED,
                 Json(json!({
                     "status": "cataloged",
-                    "mode": "long_pdf_on_demand",
-                    "book_slug": book_slug,
-                    "title": title,
-                    "page_count": page_count,
-                    "chapters": chapters,
-                    "commit_hash": commit_hash,
-                    "member_id": member_id,
-                    "hint": "Use MCP submit(action='ingest_chapter', book_slug, chapter_num) when ready to study a chapter."
+                    "mode": "pdf_netdisk",
+                    "book_slug": res.book_slug,
+                    "title": res.title,
+                    "page_count": res.page_count,
+                    "chapters": res.chapters,
+                    "download_url": service.book_download_url(&res.book_slug),
+                    "commit_hash": res.commit_hash,
+                    "member_id": res.member_id
                 })),
             )
                 .into_response(),

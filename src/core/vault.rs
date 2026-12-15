@@ -1,4 +1,4 @@
-use crate::core::db::{Db, MemberRecord};
+use crate::core::db::{Db, MemberRecord, WikiNodeInput};
 use anyhow::{bail, Context, Result};
 use chrono::{Duration, NaiveDate, Utc};
 use regex::Regex;
@@ -11,18 +11,48 @@ use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DocFrontmatter {
-    #[serde(default)]
-    pub title: String,
-    #[serde(default, rename = "type")]
-    pub doc_type: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-    #[serde(default)]
-    pub contributors: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub citations: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub updated: String,
+    // Legacy / raw optional fields (accepted on read, never emitted on canonical wiki writes)
+    #[serde(default, skip_serializing)]
+    pub title: String,
+    #[serde(default, rename = "type", skip_serializing)]
+    pub doc_type: String,
+    #[serde(default, skip_serializing)]
+    pub summary: String,
+    #[serde(default, skip_serializing)]
+    pub contributors: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScannedWikiPage {
+    pub slug: String,
+    pub path: String,
+    pub title: String,
+    pub tags: Vec<String>,
+    pub links: Vec<String>,
+    pub sources: Vec<String>,
+    pub citations: Vec<String>,
+    pub contributors: Vec<String>,
+    pub updated: String,
+    pub body: String,
+    pub raw_text: String,
+    pub content_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MigrateReport {
+    pub migrated_pages: Vec<String>,
+    pub removed_legacy_files: usize,
+    pub removed_source_wrappers: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,8 +90,6 @@ pub struct CatalogChapter {
     pub title: String,
     pub start_page: u32,
     pub end_page: u32,
-    pub status: String,
-    pub concepts_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,10 +99,9 @@ pub struct BookSummary {
     pub uploader_id: String,
     pub pages: u32,
     pub kind: String,
-    pub done_chapters: usize,
-    pub total_chapters: usize,
     pub readers: Vec<String>,
-    pub next_chapter: Option<CatalogChapter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,14 +178,28 @@ pub struct DashboardData {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolishedNoteView {
+    pub slug: String,
     pub path: String,
     pub title: String,
-    pub summary: String,
     pub contributors: Vec<String>,
     pub tags: Vec<String>,
+    pub links: Vec<String>,
+    pub citations: Vec<String>,
     pub updated: String,
     pub citation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub markdown: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawSourceMeta {
+    pub path: String,
+    pub member_id: String,
+    pub title: String,
+    pub updated: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -167,6 +208,8 @@ pub struct RawNoteView {
     pub member_id: String,
     pub title: String,
     pub updated: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub markdown: String,
 }
 
@@ -174,7 +217,8 @@ pub struct RawNoteView {
 pub struct InspectPayload {
     pub mode: String,
     pub polished: Option<PolishedNoteView>,
-    pub raw_notes: Vec<RawNoteView>,
+    #[serde(default)]
+    pub raw_sources: Vec<RawSourceMeta>,
     pub related: Vec<DashboardGraphNode>,
     pub members: Vec<DashboardMember>,
 }
@@ -187,31 +231,33 @@ pub struct PdfViewPayload {
     pub page: u32,
     pub total_pages: u32,
     pub chapters: Vec<CatalogChapter>,
-    pub ingested_markdown: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_url: Option<String>,
     pub members: Vec<DashboardMember>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ParsedChunk {
-    pub heading: String,
-    pub page_anchor: Option<u32>,
-    pub content: String,
-}
+pub const DEFAULT_SCHEMA_MD: &str = r#"# CoLib 知识库结构规范（SCHEMA.md）
 
-pub const DEFAULT_SCHEMA_MD: &str = r#"# CoLib 图书管理员规范（SCHEMA.md）
+## 1. 目录与不变性原则
+- `raw/<member>/YYYY/YYYY-MM-DD-<slug>.md`：成员投递的原始笔记与讲义存档，**绝对只读**，严禁覆写或删除。
+- `wiki/<slug>.md`：扁平共享概念页（不再拆分 concepts/topics/sources 子目录），由各成员的本地 Agent 检索定位并在用户确认后通过 `commit` 工具写入或合并。
+- `library/books/<book_slug>/`：PDF 馆藏目录与章节进度。
 
-## 1. 核心原则
-- `raw/` 下的成员原始笔记与讲义 **绝对只读**，严禁修改或删除。
-- `wiki/` 是唯一共享知识区；所有概念页必须可溯源，不能把成员猜想和教材定理混为一谈。
-- 当两位成员观点或推导路线有分歧时，禁止强行抹平，必须保留在 `## 不同视角与待讨论` 并引用各自 `sources/`。
+## 2. 极简 5 字段 YAML Frontmatter（`wiki/<slug>.md`）
+仅保留以下 5 个字段（`title` 由正文首行 `# H1` 决定，`contributors` 由 `sources` 自动推导）：
+- `tags`: 中英文关键词与别名列表（用于精确检索）
+- `links`: 关联概念页 slug 列表（用于图谱连边与缺口识别）
+- `sources`: 溯源路径列表（指向 `raw/<member>/...` 或 `library/...`）
+- `citations`: 教材/论文权威出处列表（例如 `"《Griffiths 4e》§2.3, pp.78-84"`）
+- `updated`: 最近更新日期 `YYYY-MM-DD`
 
-## 2. 双层引证格式
+## 3. 双层引证格式
 - **馆藏权威出处**：`[《书名》§章节, p.页码]`（例如 `[《Griffiths 4e》§2.3.1, p.81]`）
-- **小组共学理解**：`[@成员id, YYYY-MM-DD · [[sources/xxx]]]`
+- **小组共学理解**：`[@成员id, YYYY-MM-DD · raw/<成员>/...]`
 
-## 3. 悬赏墙（OPEN_QUESTIONS.md）
-- 成员投递的问题或发现的概念冲突会自动编号为 `Q-NNN` 上墙。
-- 后续投稿若解决对应悬赏，应把条目移至已解决并标明揭榜成员。
+## 4. 悬赏墙（OPEN_QUESTIONS.md）
+- 成员投递的问题可通过 `commit(bounty={action:"open", ...})` 编号为 `Q-NNN` 上墙。
+- 解决问题时可通过 `commit(bounty={action:"solve", bounty_id:"Q-NNN"})` 标明揭榜成员。
 "#;
 
 pub fn normalize_rel_path(p: &Path) -> String {
@@ -252,7 +298,6 @@ pub fn slugify(input: &str) -> String {
             out.push(ch.to_ascii_lowercase());
             prev_dash = false;
         } else if ch.is_alphanumeric() {
-            // Keep Unicode/CJK letters cleanly so Chinese titles produce readable slugs
             out.push(ch);
             prev_dash = false;
         } else if !prev_dash && !out.is_empty() {
@@ -276,13 +321,109 @@ pub fn content_sha256(text: &str) -> String {
     hex::encode(h.finalize())
 }
 
+pub fn normalize_wiki_slug(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    s = s.trim_start_matches('/').to_string();
+    for prefix in ["wiki/concepts/", "wiki/topics/", "wiki/"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_string();
+            break;
+        }
+    }
+    if let Some(stem) = s.strip_suffix(".md") {
+        s = stem.to_string();
+    }
+    s.trim().to_string()
+}
+
+pub fn validate_wiki_slug(raw: &str) -> Result<String> {
+    let slug = normalize_wiki_slug(raw);
+    if slug.is_empty()
+        || slug.contains("..")
+        || slug.contains('/')
+        || slug.contains('\\')
+        || slug.eq_ignore_ascii_case("OPEN_QUESTIONS")
+        || slug.eq_ignore_ascii_case("INDEX")
+        || slug.eq_ignore_ascii_case("SCHEMA")
+        || slug.eq_ignore_ascii_case("LOG")
+        || slug.eq_ignore_ascii_case("maintenance")
+    {
+        bail!("invalid wiki slug '{raw}'");
+    }
+    Ok(slug)
+}
+
+pub fn is_ignored_wiki_target(target: &str) -> bool {
+    let lower = target.trim().trim_start_matches('/').to_lowercase();
+    matches!(
+        lower.as_str(),
+        "" | "index" | "index.md" | "log" | "log.md" | "schema" | "schema.md" | "open_questions" | "open_questions.md"
+    ) || lower.starts_with("wiki/sources/")
+        || lower.starts_with("library/")
+        || lower.starts_with("raw/")
+        || lower.starts_with("wiki/maintenance/")
+}
+
+pub fn resolve_github_blob_url(
+    git_remote: Option<&str>,
+    git_branch: &str,
+    rel_path: &str,
+) -> Option<String> {
+    let remote = git_remote?.trim();
+    if remote.is_empty() {
+        return None;
+    }
+    let repo_web = if let Some(rest) = remote.strip_prefix("git@github.com:") {
+        format!("https://github.com/{}", rest.trim_end_matches(".git"))
+    } else if remote.starts_with("https://github.com/") || remote.starts_with("http://github.com/") {
+        remote.trim_end_matches(".git").trim_end_matches('/').to_string()
+    } else {
+        return None;
+    };
+
+    let clean_rel = rel_path.trim().trim_start_matches('/');
+    if clean_rel.is_empty() {
+        return None;
+    }
+    let encoded_segments: Vec<String> = clean_rel
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(percent_encode_segment)
+        .collect();
+    if encoded_segments.is_empty() {
+        return None;
+    }
+    let branch = if git_branch.trim().is_empty() {
+        "main"
+    } else {
+        git_branch.trim()
+    };
+    Some(format!(
+        "{repo_web}/blob/{}/{}",
+        percent_encode_segment(branch),
+        encoded_segments.join("/")
+    ))
+}
+
+fn percent_encode_segment(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    for b in seg.as_bytes() {
+        let is_unreserved =
+            b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_' | b'.' | b'~');
+        if is_unreserved {
+            out.push(*b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
 pub fn init_vault(vault_dir: &Path) -> Result<()> {
     let dirs = [
         vault_dir.join("raw"),
         vault_dir.join("library").join("books"),
-        vault_dir.join("wiki").join("sources"),
-        vault_dir.join("wiki").join("concepts"),
-        vault_dir.join("wiki").join("topics"),
+        vault_dir.join("wiki"),
         vault_dir.join("wiki").join("maintenance"),
     ];
     for d in &dirs {
@@ -320,7 +461,10 @@ fn write_if_missing(path: &Path, content: &str) -> Result<()> {
 
 pub fn parse_frontmatter(raw: &str) -> (DocFrontmatter, &str) {
     let normalized = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-    if let Some(rest) = normalized.strip_prefix("---\n").or_else(|| normalized.strip_prefix("---\r\n")) {
+    if let Some(rest) = normalized
+        .strip_prefix("---\n")
+        .or_else(|| normalized.strip_prefix("---\r\n"))
+    {
         if let Some(end_idx) = rest.find("\n---") {
             let yaml_part = &rest[..end_idx];
             let after = &rest[end_idx + 4..];
@@ -334,16 +478,59 @@ pub fn parse_frontmatter(raw: &str) -> (DocFrontmatter, &str) {
     (DocFrontmatter::default(), normalized)
 }
 
-pub fn render_with_frontmatter(fm: &DocFrontmatter, body: &str) -> Result<String> {
-    let yaml = serde_yaml::to_string(fm)?;
+pub fn render_wiki_markdown(fm: &DocFrontmatter, body: &str) -> Result<String> {
+    let canonical = DocFrontmatter {
+        tags: dedupe_preserving_order(&fm.tags),
+        links: dedupe_preserving_order(
+            &fm.links
+                .iter()
+                .map(|l| normalize_wiki_slug(l))
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>(),
+        ),
+        sources: dedupe_preserving_order(&fm.sources),
+        citations: dedupe_preserving_order(&fm.citations),
+        updated: fm.updated.trim().to_string(),
+        title: String::new(),
+        doc_type: String::new(),
+        summary: String::new(),
+        contributors: Vec::new(),
+    };
+    let yaml = serde_yaml::to_string(&canonical)?;
     let yaml = yaml.trim_start_matches("---\n").trim();
-    Ok(format!("---\n{yaml}\n---\n\n{}\n", body.trim()))
+    if yaml.is_empty() || yaml == "{}" {
+        Ok(format!("{}\n", body.trim()))
+    } else {
+        Ok(format!("---\n{yaml}\n---\n\n{}\n", body.trim()))
+    }
+}
+
+pub fn render_raw_markdown(
+    title: &str,
+    member_id: &str,
+    kind: &str,
+    updated: &str,
+    body: &str,
+) -> String {
+    let trimmed_body = body.trim();
+    let has_h1 = trimmed_body
+        .lines()
+        .any(|l| l.trim_start().starts_with("# "));
+    let content_block = if has_h1 {
+        trimmed_body.to_string()
+    } else {
+        format!("# {}\n\n{}", title.trim(), trimmed_body)
+    };
+    format!(
+        "---\ntags: [\"{}\"]\ncontributors: [\"{}\"]\nupdated: \"{}\"\n---\n\n{}\n",
+        kind.replace('"', "\\\""),
+        member_id.replace('"', "\\\""),
+        updated,
+        content_block
+    )
 }
 
 pub fn extract_title(fm: &DocFrontmatter, body: &str, fallback_path: &str) -> String {
-    if !fm.title.trim().is_empty() {
-        return fm.title.trim().to_string();
-    }
     for line in body.lines() {
         let t = line.trim();
         if let Some(h) = t.strip_prefix("# ") {
@@ -353,10 +540,36 @@ pub fn extract_title(fm: &DocFrontmatter, body: &str, fallback_path: &str) -> St
             }
         }
     }
+    if !fm.title.trim().is_empty() {
+        return fm.title.trim().to_string();
+    }
     Path::new(fallback_path)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| fallback_path.to_string())
+}
+
+pub fn derive_contributors(sources: &[String], legacy: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for src in sources {
+        if let Some(rest) = src.trim().strip_prefix("raw/") {
+            if let Some(member) = rest.split('/').next() {
+                let m = member.trim();
+                if !m.is_empty() && !out.iter().any(|x| x == m) {
+                    out.push(m.to_string());
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        for c in legacy {
+            let clean = c.trim();
+            if !clean.is_empty() && !out.iter().any(|x| x == clean) {
+                out.push(clean.to_string());
+            }
+        }
+    }
+    out
 }
 
 pub fn extract_wikilinks(text: &str) -> Vec<String> {
@@ -371,63 +584,333 @@ pub fn extract_wikilinks(text: &str) -> Vec<String> {
     seen.into_iter().collect()
 }
 
-pub fn split_markdown_chunks(body: &str, doc_title: &str) -> Vec<ParsedChunk> {
-    let page_re = Regex::new(r"<!--\s*p\.(\d+)\s*-->").unwrap();
-    let mut chunks = Vec::new();
-    let mut current_heading = doc_title.to_string();
-    let mut current_page: Option<u32> = None;
-    let mut current_lines: Vec<String> = Vec::new();
+pub fn derive_wiki_links(fm_links: &[String], body: &str, self_slug: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_norm = |raw: &str| {
+        if is_ignored_wiki_target(raw) {
+            return;
+        }
+        let norm = normalize_wiki_slug(raw);
+        if !norm.is_empty() && !norm.eq_ignore_ascii_case(self_slug) && !out.contains(&norm) {
+            out.push(norm);
+        }
+    };
+    for l in fm_links {
+        push_norm(l);
+    }
+    for l in extract_wikilinks(body) {
+        push_norm(&l);
+    }
+    out
+}
 
-    for line in body.lines() {
-        let trimmed = line.trim();
-        if let Some(cap) = page_re.captures(trimmed) {
-            if let Ok(p) = cap[1].parse::<u32>() {
-                current_page = Some(p);
+fn dedupe_preserving_order(items: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in items {
+        let clean = item.trim();
+        if !clean.is_empty() && !out.iter().any(|x| x == clean) {
+            out.push(clean.to_string());
+        }
+    }
+    out
+}
+
+fn extract_citations_from_body(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bracket_re = Regex::new(r"\[(《[^\]\r\n]+》[^\]]*)\]").unwrap();
+    for cap in bracket_re.captures_iter(body) {
+        let c = cap[1].trim().to_string();
+        if !c.is_empty() && !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    if out.is_empty() {
+        if let Some(one) = extract_citation_from_body(body) {
+            out.push(one);
+        }
+    }
+    out
+}
+
+fn resolve_legacy_source_wrappers(vault_dir: &Path, body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for link in extract_wikilinks(body) {
+        let clean = link.trim().trim_start_matches('/');
+        if clean.starts_with("wiki/sources/") {
+            let rel = if clean.ends_with(".md") {
+                clean.to_string()
+            } else {
+                format!("{clean}.md")
+            };
+            if let Ok(full) = safe_vault_path(vault_dir, &rel) {
+                if full.is_file() {
+                    if let Ok(txt) = fs::read_to_string(&full) {
+                        for r in extract_raw_paths_from_source(&txt) {
+                            if !out.contains(&r) {
+                                out.push(r);
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+    out
+}
 
-        let is_heading = trimmed.starts_with("## ") || trimmed.starts_with("### ");
-        if is_heading {
-            let text = current_lines.join("\n").trim().to_string();
-            if !text.is_empty() {
-                chunks.push(ParsedChunk {
-                    heading: current_heading.clone(),
-                    page_anchor: current_page,
-                    content: text,
-                });
-            }
-            current_heading = trimmed.trim_start_matches('#').trim().to_string();
-            current_lines.clear();
+pub fn scan_wiki_pages(vault_dir: &Path) -> Vec<ScannedWikiPage> {
+    let wiki_dir = vault_dir.join("wiki");
+    if !wiki_dir.exists() {
+        return Vec::new();
+    }
+
+    let mut by_slug: BTreeMap<String, (bool, ScannedWikiPage)> = BTreeMap::new();
+    for entry in WalkDir::new(&wiki_dir).into_iter().filter_map(|e| e.ok()) {
+        let p = entry.path();
+        if !p.is_file() || p.extension().and_then(|s| s.to_str()) != Some("md") {
+            continue;
+        }
+        let rel = normalize_rel_path(p.strip_prefix(vault_dir).unwrap_or(p));
+        if rel == "wiki/OPEN_QUESTIONS.md"
+            || rel.starts_with("wiki/maintenance/")
+            || rel.starts_with("wiki/sources/")
+        {
+            continue;
+        }
+        let is_flat = !rel.starts_with("wiki/concepts/") && !rel.starts_with("wiki/topics/");
+        let slug = normalize_wiki_slug(&rel);
+        if slug.is_empty() {
+            continue;
+        }
+
+        let raw_text = match fs::read_to_string(p) {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let hash = content_sha256(&raw_text);
+        let (fm, body_raw) = parse_frontmatter(&raw_text);
+        let title = extract_title(&fm, body_raw, &rel);
+        let mut sources = dedupe_preserving_order(&fm.sources);
+        if sources.is_empty() {
+            sources = resolve_legacy_source_wrappers(vault_dir, body_raw);
+        }
+        let citations = if !fm.citations.is_empty() {
+            dedupe_preserving_order(&fm.citations)
         } else {
-            current_lines.push(line.to_string());
+            extract_citations_from_body(body_raw)
+        };
+        let tags = dedupe_preserving_order(&fm.tags);
+        let links = derive_wiki_links(&fm.links, body_raw, &slug);
+        let contributors = derive_contributors(&sources, &fm.contributors);
+        let updated = fm.updated.trim().to_string();
+
+        let page = ScannedWikiPage {
+            slug: slug.clone(),
+            path: rel,
+            title,
+            tags,
+            links,
+            sources,
+            citations,
+            contributors,
+            updated,
+            body: body_raw.trim().to_string(),
+            raw_text,
+            content_hash: hash,
+        };
+
+        match by_slug.get(&slug) {
+            Some((existing_flat, _)) if *existing_flat && !is_flat => {}
+            _ => {
+                by_slug.insert(slug, (is_flat, page));
+            }
         }
     }
 
-    let tail = current_lines.join("\n").trim().to_string();
-    if !tail.is_empty() {
-        chunks.push(ParsedChunk {
-            heading: current_heading,
-            page_anchor: current_page,
-            content: tail,
-        });
+    by_slug.into_values().map(|(_, p)| p).collect()
+}
+
+pub fn migrate_flat_wiki(vault_dir: &Path) -> Result<MigrateReport> {
+    init_vault(vault_dir)?;
+    let wiki_dir = vault_dir.join("wiki");
+
+    // 1. Index all wiki/sources/*.md wrapper files -> underlying raw/ or library/ paths
+    let mut wrapper_to_raw: HashMap<String, Vec<String>> = HashMap::new();
+    let mut source_wrappers_to_remove: Vec<PathBuf> = Vec::new();
+    let sources_dir = wiki_dir.join("sources");
+    if sources_dir.exists() {
+        for entry in WalkDir::new(&sources_dir).into_iter().filter_map(|e| e.ok()) {
+            let p = entry.path();
+            if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("md") {
+                let rel = normalize_rel_path(p.strip_prefix(vault_dir).unwrap_or(p));
+                let txt = fs::read_to_string(p).unwrap_or_default();
+                let paths = extract_raw_paths_from_source(&txt);
+                wrapper_to_raw.insert(rel, paths);
+                source_wrappers_to_remove.push(p.to_path_buf());
+            }
+        }
     }
 
-    if chunks.is_empty() {
-        chunks.push(ParsedChunk {
-            heading: doc_title.to_string(),
-            page_anchor: current_page,
-            content: body.trim().to_string(),
-        });
+    // 2. Scan raw/ files by stem for fallback resolution when concept page omitted source link
+    let mut raw_by_slug: HashMap<String, Vec<String>> = HashMap::new();
+    let raw_dir = vault_dir.join("raw");
+    if raw_dir.exists() {
+        for entry in WalkDir::new(&raw_dir).into_iter().filter_map(|e| e.ok()) {
+            let p = entry.path();
+            if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("md") {
+                let rel = normalize_rel_path(p.strip_prefix(vault_dir).unwrap_or(p));
+                let stem = p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                let trimmed = stem
+                    .get(11..)
+                    .filter(|_| stem.len() > 11 && stem.as_bytes().get(10) == Some(&b'-'))
+                    .unwrap_or(&stem)
+                    .to_string();
+                raw_by_slug.entry(stem).or_default().push(rel.clone());
+                if !trimmed.is_empty() {
+                    raw_by_slug.entry(trimmed).or_default().push(rel);
+                }
+            }
+        }
     }
 
-    chunks
+    let mut migrated_pages = Vec::new();
+    let mut legacy_files_to_remove: Vec<PathBuf> = Vec::new();
+
+    for subdir in ["concepts", "topics"] {
+        let dir = wiki_dir.join(subdir);
+        if !dir.exists() {
+            continue;
+        }
+        for entry in WalkDir::new(&dir).into_iter().filter_map(|e| e.ok()) {
+            let p = entry.path();
+            if !p.is_file() || p.extension().and_then(|s| s.to_str()) != Some("md") {
+                continue;
+            }
+            let rel = normalize_rel_path(p.strip_prefix(vault_dir).unwrap_or(p));
+            let slug = normalize_wiki_slug(&rel);
+            if slug.is_empty() {
+                continue;
+            }
+            let flat_rel = format!("wiki/{slug}.md");
+            let flat_full = safe_vault_path(vault_dir, &flat_rel)?;
+
+            let raw_txt = fs::read_to_string(p)?;
+            let (fm, body) = parse_frontmatter(&raw_txt);
+            let title = extract_title(&fm, body, &rel);
+
+            let mut sources = dedupe_preserving_order(&fm.sources);
+            for link in extract_wikilinks(body) {
+                let clean = link.trim().trim_start_matches('/');
+                if clean.starts_with("wiki/sources/") {
+                    let key = if clean.ends_with(".md") {
+                        clean.to_string()
+                    } else {
+                        format!("{clean}.md")
+                    };
+                    if let Some(paths) = wrapper_to_raw.get(&key) {
+                        for rp in paths {
+                            if !sources.contains(rp) {
+                                sources.push(rp.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            if sources.is_empty() {
+                if let Some(cands) = raw_by_slug.get(&slug.to_lowercase()) {
+                    for rp in cands {
+                        if !sources.contains(rp) {
+                            sources.push(rp.clone());
+                        }
+                    }
+                }
+            }
+
+            let citations = if !fm.citations.is_empty() {
+                dedupe_preserving_order(&fm.citations)
+            } else {
+                extract_citations_from_body(body)
+            };
+
+            let mut tags = dedupe_preserving_order(
+                &fm.tags
+                    .iter()
+                    .filter(|t| !matches!(t.trim().to_lowercase().as_str(), "note" | "concept" | "topic"))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+            if tags.is_empty() {
+                tags.push(title.clone());
+            }
+
+            let links = derive_wiki_links(&fm.links, body, &slug);
+            let updated = if fm.updated.trim().is_empty() {
+                Utc::now().format("%Y-%m-%d").to_string()
+            } else {
+                fm.updated.trim().to_string()
+            };
+
+            let mut clean_body = body.trim().to_string();
+            let has_h1 = clean_body
+                .lines()
+                .any(|l| l.trim_start().starts_with("# "));
+            if !has_h1 {
+                clean_body = format!("# {title}\n\n{clean_body}");
+            }
+
+            if !flat_full.exists() {
+                let out_fm = DocFrontmatter {
+                    tags,
+                    links,
+                    sources,
+                    citations,
+                    updated,
+                    ..Default::default()
+                };
+                fs::write(&flat_full, render_wiki_markdown(&out_fm, &clean_body)?)?;
+            }
+            migrated_pages.push(flat_rel);
+            legacy_files_to_remove.push(p.to_path_buf());
+        }
+    }
+
+    let removed_legacy_files = legacy_files_to_remove.len();
+    for old in legacy_files_to_remove {
+        let _ = fs::remove_file(old);
+    }
+
+    let removed_source_wrappers = source_wrappers_to_remove.len();
+    for w in source_wrappers_to_remove {
+        let _ = fs::remove_file(w);
+    }
+
+    for subdir in ["concepts", "topics", "sources"] {
+        let dir = wiki_dir.join(subdir);
+        if dir.is_dir() {
+            let is_empty = fs::read_dir(&dir)
+                .map(|mut rd| rd.next().is_none())
+                .unwrap_or(false);
+            if is_empty {
+                let _ = fs::remove_dir(&dir);
+            }
+        }
+    }
+
+    Ok(MigrateReport {
+        migrated_pages,
+        removed_legacy_files,
+        removed_source_wrappers,
+    })
 }
 
 pub fn append_log_entry(
     vault_dir: &Path,
     timestamp: &str,
     member_id: &str,
-    job_id: &str,
+    ref_id: &str,
     summary: &str,
 ) -> Result<()> {
     let log_path = vault_dir.join("LOG.md");
@@ -440,7 +923,7 @@ pub fn append_log_entry(
         existing.push('\n');
     }
     existing.push_str(&format!(
-        "- `{timestamp}` **@{member_id}** (`{job_id}`): {summary}\n"
+        "- `{timestamp}` **@{member_id}** (`{ref_id}`): {summary}\n"
     ));
     fs::write(log_path, existing)?;
     Ok(())
@@ -452,8 +935,6 @@ pub fn parse_open_questions(vault_dir: &Path) -> Result<Vec<BountyEntry>> {
         return Ok(Vec::new());
     }
     let text = fs::read_to_string(path)?;
-    // Format: - [ ] **Q-001** | @member | 2026-12-14 | citation | title
-    // or      - [x] **Q-001** | @member | 2026-12-14 | solved:@solver | citation | title
     let line_re = Regex::new(r"^- \[( |x|X)\] \*\*(Q-\d+)\*\* \| (.+)$").unwrap();
     let mut out = Vec::new();
     for line in text.lines() {
@@ -609,10 +1090,10 @@ pub fn write_book_catalog(
     chapters: &[CatalogChapter],
 ) -> Result<PathBuf> {
     let book_dir = vault_dir.join("library").join("books").join(slug);
-    fs::create_dir_all(book_dir.join("chapters"))?;
+    fs::create_dir_all(&book_dir)?;
 
     let mut md = format!(
-        "---\ntitle: \"{}\"\ntype: book_catalog\nuploader: \"{}\"\npages: {}\nkind: \"{}\"\nupdated: \"{}\"\n---\n\n# {}\n\n- 上传者：@{}\n- 总页数：{}\n- 类型：{}\n\n## 章节目录\n\n| Ch | 章节 | 页码 | 状态 | 提炼概念数 |\n| --- | --- | --- | --- | --- |\n",
+        "---\ntitle: \"{}\"\ntype: book_catalog\nuploader: \"{}\"\npages: {}\nkind: \"{}\"\nupdated: \"{}\"\n---\n\n# {}\n\n- 上传者：@{}\n- 总页数：{}\n- 类型：{}\n",
         title.replace('"', "\\\""),
         uploader_id,
         pages,
@@ -623,16 +1104,17 @@ pub fn write_book_catalog(
         pages,
         kind
     );
-    for ch in chapters {
-        md.push_str(&format!(
-            "| {} | {} | pp. {}-{} | {} | {} |\n",
-            ch.num,
-            ch.title.replace('|', "/"),
-            ch.start_page,
-            ch.end_page,
-            ch.status,
-            ch.concepts_count
-        ));
+    if !chapters.is_empty() {
+        md.push_str("\n## 书签目录\n\n| # | 章节 | 页码 |\n| --- | --- | --- |\n");
+        for ch in chapters {
+            md.push_str(&format!(
+                "| {} | {} | pp. {}-{} |\n",
+                ch.num,
+                ch.title.replace('|', "/"),
+                ch.start_page,
+                ch.end_page,
+            ));
+        }
     }
     let catalog_path = book_dir.join("CATALOG.md");
     fs::write(&catalog_path, md)?;
@@ -653,7 +1135,7 @@ pub fn parse_book_catalog(catalog_path: &Path) -> Result<Option<BookSummary>> {
 
     let mut uploader_id = fm.contributors.first().cloned().unwrap_or_default();
     let mut pages = 0u32;
-    let mut kind = "textbook".to_string();
+    let mut kind = "pdf".to_string();
     for line in text.lines() {
         let t = line.trim();
         if let Some(v) = t.strip_prefix("uploader:") {
@@ -665,23 +1147,6 @@ pub fn parse_book_catalog(catalog_path: &Path) -> Result<Option<BookSummary>> {
         }
     }
 
-    let row_re = Regex::new(r"^\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|\s*pp\.\s*(\d+)-(\d+)\s*\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|$").unwrap();
-    let mut chapters = Vec::new();
-    for line in body.lines() {
-        if let Some(cap) = row_re.captures(line.trim()) {
-            chapters.push(CatalogChapter {
-                num: cap[1].parse().unwrap_or(1),
-                title: cap[2].trim().to_string(),
-                start_page: cap[3].parse().unwrap_or(1),
-                end_page: cap[4].parse().unwrap_or(1),
-                status: cap[5].trim().to_string(),
-                concepts_count: cap[6].parse().unwrap_or(0),
-            });
-        }
-    }
-
-    let done_chapters = chapters.iter().filter(|c| c.status == "integrated").count();
-    let next_chapter = chapters.iter().find(|c| c.status != "integrated").cloned();
     let mut readers = Vec::new();
     if !uploader_id.is_empty() {
         readers.push(uploader_id.clone());
@@ -698,150 +1163,44 @@ pub fn parse_book_catalog(catalog_path: &Path) -> Result<Option<BookSummary>> {
         uploader_id,
         pages,
         kind,
-        done_chapters,
-        total_chapters: chapters.len(),
         readers,
-        next_chapter,
+        download_url: None,
     }))
 }
 
-pub fn update_catalog_chapter_status(
-    catalog_path: &Path,
-    chapter_num: u32,
-    new_status: &str,
-    concepts_count: u32,
-    reader_id: Option<&str>,
-) -> Result<Option<CatalogChapter>> {
-    let text = fs::read_to_string(catalog_path)?;
-    let (fm, body) = parse_frontmatter(&text);
-    let mut uploader_id = String::new();
-    let mut pages = 0u32;
-    let mut kind = "textbook".to_string();
-    for line in text.lines() {
-        let t = line.trim();
-        if let Some(v) = t.strip_prefix("uploader:") {
-            uploader_id = v.trim().trim_matches('"').to_string();
-        } else if let Some(v) = t.strip_prefix("pages:") {
-            pages = v.trim().parse().unwrap_or(0);
-        } else if let Some(v) = t.strip_prefix("kind:") {
-            kind = v.trim().trim_matches('"').to_string();
-        }
-    }
-
-    let row_re = Regex::new(r"^\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|\s*pp\.\s*(\d+)-(\d+)\s*\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|$").unwrap();
-    let mut chapters = Vec::new();
-    let mut matched = None;
-    for line in body.lines() {
-        if let Some(cap) = row_re.captures(line.trim()) {
-            let mut ch = CatalogChapter {
-                num: cap[1].parse().unwrap_or(1),
-                title: cap[2].trim().to_string(),
-                start_page: cap[3].parse().unwrap_or(1),
-                end_page: cap[4].parse().unwrap_or(1),
-                status: cap[5].trim().to_string(),
-                concepts_count: cap[6].parse().unwrap_or(0),
-            };
-            if ch.num == chapter_num {
-                ch.status = new_status.to_string();
-                ch.concepts_count = concepts_count;
-                matched = Some(ch.clone());
-            }
-            chapters.push(ch);
-        }
-    }
-
-    if matched.is_some() {
-        let slug = catalog_path
-            .parent()
-            .and_then(|p| p.file_name())
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let title = extract_title(&fm, body, &slug);
-        let mut readers = fm.contributors.clone();
-        if let Some(r) = reader_id {
-            if !readers.iter().any(|x| x == r) {
-                readers.push(r.to_string());
-            }
-        }
-        let mut md = format!(
-            "---\ntitle: \"{}\"\ntype: book_catalog\nuploader: \"{}\"\npages: {}\nkind: \"{}\"\ncontributors: [{}]\nupdated: \"{}\"\n---\n\n# {}\n\n- 上传者：@{}\n- 总页数：{}\n- 类型：{}\n\n## 章节目录\n\n| Ch | 章节 | 页码 | 状态 | 提炼概念数 |\n| --- | --- | --- | --- | --- |\n",
-            title.replace('"', "\\\""),
-            uploader_id,
-            pages,
-            kind,
-            readers.iter().map(|r| format!("\"{r}\"")).collect::<Vec<_>>().join(", "),
-            Utc::now().format("%Y-%m-%d"),
-            title,
-            uploader_id,
-            pages,
-            kind
-        );
-        for ch in &chapters {
-            md.push_str(&format!(
-                "| {} | {} | pp. {}-{} | {} | {} |\n",
-                ch.num,
-                ch.title.replace('|', "/"),
-                ch.start_page,
-                ch.end_page,
-                ch.status,
-                ch.concepts_count
-            ));
-        }
-        fs::write(catalog_path, md)?;
-    }
-    Ok(matched)
-}
-
 pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData> {
-    // 1. Scan wiki pages to build INDEX.md & graph.json
-    let wiki_dir = vault_dir.join("wiki");
-    let mut wiki_items: Vec<(String, DocFrontmatter, String, Vec<String>)> = Vec::new();
+    let scanned = scan_wiki_pages(vault_dir);
 
-    if wiki_dir.exists() {
-        for entry in WalkDir::new(&wiki_dir).into_iter().filter_map(|e| e.ok()) {
-            let p = entry.path();
-            if !p.is_file() || p.extension().and_then(|s| s.to_str()) != Some("md") {
-                continue;
-            }
-            let rel = normalize_rel_path(p.strip_prefix(vault_dir).unwrap_or(p));
-            if rel == "wiki/OPEN_QUESTIONS.md" || rel.starts_with("wiki/maintenance/") {
-                continue;
-            }
-            let content = fs::read_to_string(p).unwrap_or_default();
-            let (mut fm, body) = parse_frontmatter(&content);
-            fm.title = extract_title(&fm, body, &rel);
-            if fm.doc_type.is_empty() {
-                fm.doc_type = if rel.starts_with("wiki/concepts/") {
-                    "concept"
-                } else if rel.starts_with("wiki/topics/") {
-                    "topic"
-                } else {
-                    "source"
-                }
-                .to_string();
-            }
-            let links = extract_wikilinks(body);
-            wiki_items.push((rel, fm, body.to_string(), links));
-        }
-    }
-
-    wiki_items.sort_by(|a, b| a.0.cmp(&b.0));
+    // Sync SQLite pure-logic graph index in the same pass
+    let inputs: Vec<WikiNodeInput> = scanned
+        .iter()
+        .map(|p| WikiNodeInput {
+            slug: p.slug.clone(),
+            path: p.path.clone(),
+            title: p.title.clone(),
+            tags: p.tags.clone(),
+            links: p.links.clone(),
+            sources: p.sources.clone(),
+            citations: p.citations.clone(),
+            contributors: p.contributors.clone(),
+            updated: p.updated.clone(),
+            body: p.body.clone(),
+            content_hash: p.content_hash.clone(),
+        })
+        .collect();
+    let _ = db.replace_wiki_graph_index(&inputs);
 
     // Build graph backlinks
     let mut slug_to_path: HashMap<String, String> = HashMap::new();
     let mut title_to_path: HashMap<String, String> = HashMap::new();
-    for (rel, fm, _, _) in &wiki_items {
-        let slug = Path::new(rel)
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        slug_to_path.insert(slug.to_lowercase(), rel.clone());
-        title_to_path.insert(fm.title.to_lowercase(), rel.clone());
+    for p in &scanned {
+        slug_to_path.insert(p.slug.to_lowercase(), p.path.clone());
+        title_to_path.insert(p.title.to_lowercase(), p.path.clone());
     }
 
     let mut backlinks_map: HashMap<String, BTreeSet<String>> = HashMap::new();
-    for (rel, _, _, links) in &wiki_items {
-        for target in links {
+    for p in &scanned {
+        for target in &p.links {
             let key = target.to_lowercase();
             let resolved = slug_to_path
                 .get(&key)
@@ -854,29 +1213,23 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
                 backlinks_map
                     .entry(target_path.clone())
                     .or_default()
-                    .insert(rel.clone());
+                    .insert(p.path.clone());
             }
         }
     }
 
-    let nodes: Vec<GraphNode> = wiki_items
+    let nodes: Vec<GraphNode> = scanned
         .iter()
-        .map(|(rel, fm, _, links)| {
-            let slug = Path::new(rel)
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            GraphNode {
-                path: rel.clone(),
-                slug,
-                title: fm.title.clone(),
-                doc_type: fm.doc_type.clone(),
-                links: links.clone(),
-                backlinks: backlinks_map
-                    .get(rel)
-                    .map(|s| s.iter().cloned().collect())
-                    .unwrap_or_default(),
-            }
+        .map(|p| GraphNode {
+            path: p.path.clone(),
+            slug: p.slug.clone(),
+            title: p.title.clone(),
+            doc_type: "concept".to_string(),
+            links: p.links.clone(),
+            backlinks: backlinks_map
+                .get(&p.path)
+                .map(|s| s.iter().cloned().collect())
+                .unwrap_or_default(),
         })
         .collect();
 
@@ -889,48 +1242,40 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
         serde_json::to_string_pretty(&graph)?,
     )?;
 
-    // Deterministic INDEX.md
+    // Flat deterministic INDEX.md
     let mut index_md = String::from("# CoLib 知识库总目录\n\n");
-    for (section_label, prefix) in [
-        ("## 主题脉络 (Topics)", "wiki/topics/"),
-        ("## 核心概念 (Concepts)", "wiki/concepts/"),
-        ("## 资料导读 (Sources)", "wiki/sources/"),
-    ] {
-        index_md.push_str(section_label);
-        index_md.push_str("\n\n");
-        let matched: Vec<_> = wiki_items
-            .iter()
-            .filter(|(rel, _, _, _)| rel.starts_with(prefix))
-            .collect();
-        if matched.is_empty() {
-            index_md.push_str("_暂无条目_\n\n");
-        } else {
-            for (rel, fm, _, _) in matched {
-                let summary = if fm.summary.trim().is_empty() {
-                    "—".to_string()
-                } else {
-                    fm.summary.trim().to_string()
-                };
-                let contribs = if fm.contributors.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        " · {}",
-                        fm.contributors
-                            .iter()
-                            .map(|c| format!("@{c}"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                };
-                index_md.push_str(&format!("- [[{}|{}]] — {}{}\n", rel, fm.title, summary, contribs));
-            }
-            index_md.push('\n');
+    if scanned.is_empty() {
+        index_md.push_str("_暂无概念页。_\n\n");
+    } else {
+        for p in &scanned {
+            let tags_str = if p.tags.is_empty() {
+                String::new()
+            } else {
+                format!("`{}`", p.tags.iter().take(4).cloned().collect::<Vec<_>>().join(" · "))
+            };
+            let contribs = if p.contributors.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " · {}",
+                    p.contributors
+                        .iter()
+                        .map(|c| format!("@{c}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            let sep = if tags_str.is_empty() { "" } else { " — " };
+            index_md.push_str(&format!(
+                "- [[{}|{}]]{}{}{}\n",
+                p.slug, p.title, sep, tags_str, contribs
+            ));
         }
+        index_md.push('\n');
     }
     fs::write(vault_dir.join("INDEX.md"), index_md)?;
 
-    // 2. Scan library/books/*/CATALOG.md -> rebuild SHELF.md
+    // Scan library/books/*/CATALOG.md -> rebuild SHELF.md
     let books_dir = vault_dir.join("library").join("books");
     let mut books = Vec::new();
     if books_dir.exists() {
@@ -952,14 +1297,14 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
     } else {
         for b in &books {
             shelf_md.push_str(&format!(
-                "- [[library/books/{}/CATALOG.md|{}]] · {}/{} 章 · {} 页 · 上传者 @{}\n",
-                b.id, b.title, b.done_chapters, b.total_chapters, b.pages, b.uploader_id
+                "- [[library/books/{}/CATALOG.md|{}]] · {} 页 · 上传者 @{}\n",
+                b.id, b.title, b.pages, b.uploader_id
             ));
         }
     }
     fs::write(vault_dir.join("library").join("SHELF.md"), shelf_md)?;
 
-    // 3. Build sanitized dashboard-data.json (18-week / 126-day dynamic N-member heatmap)
+    // Build sanitized dashboard-data.json
     let bounties = parse_open_questions(vault_dir)?;
     let db_members = db.list_members().unwrap_or_default();
     let members: Vec<DashboardMember> = db_members
@@ -977,7 +1322,6 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
     let today_date = Utc::now().date_naive();
     let start_date = today_date - Duration::days(125);
 
-    // Collect sanitized activity per (date, member) from raw/ filenames + recent jobs + catalogs
     let mut day_map: BTreeMap<String, Vec<HeatmapEntry>> = BTreeMap::new();
     let raw_dir = vault_dir.join("raw");
     if raw_dir.exists() {
@@ -1004,7 +1348,10 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
                             short_label
                         };
                         let entries = day_map.entry(candidate_date.to_string()).or_default();
-                        if !entries.iter().any(|e| e.member_id == member_id && e.summary == summary) {
+                        if !entries
+                            .iter()
+                            .any(|e| e.member_id == member_id && e.summary == summary)
+                        {
                             entries.push(HeatmapEntry { member_id, summary });
                         }
                     }
@@ -1016,7 +1363,10 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
     for b in &bounties {
         let entries = day_map.entry(b.created_at.clone()).or_default();
         let sum = format!("悬赏 {}", b.id);
-        if !entries.iter().any(|e| e.member_id == b.author_id && e.summary == sum) {
+        if !entries
+            .iter()
+            .any(|e| e.member_id == b.author_id && e.summary == sum)
+        {
             entries.push(HeatmapEntry {
                 member_id: b.author_id.clone(),
                 summary: sum,
@@ -1031,8 +1381,8 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
             if NaiveDate::parse_from_str(&dt, "%Y-%m-%d").is_ok() {
                 let entries = day_map.entry(dt).or_default();
                 let label = match j.kind.as_str() {
-                    "ingest_pdf" => "上传讲义 PDF",
-                    "ingest_chapter" => "精读教材章节",
+                    "ingest_pdf" | "catalog_pdf" => "上传讲义 PDF",
+                    "commit" => "更新共享 Wiki",
                     "lint" => "知识库巡检",
                     _ => "投递笔记",
                 };
@@ -1048,7 +1398,9 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
 
     let mut heatmap = Vec::with_capacity(126);
     for offset in 0..126 {
-        let d = (start_date + Duration::days(offset)).format("%Y-%m-%d").to_string();
+        let d = (start_date + Duration::days(offset))
+            .format("%Y-%m-%d")
+            .to_string();
         let entries = day_map.remove(&d).unwrap_or_default();
         heatmap.push(HeatmapDay { date: d, entries });
     }
@@ -1067,10 +1419,10 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
         .find(|j| (j.status == "done" || j.status == "reverted") && j.commit_hash.is_some())
         .map(|j| {
             let text = match j.kind.as_str() {
-                "ingest_pdf" => "PDF 入库整理".to_string(),
-                "ingest_chapter" => "教材章节精读".to_string(),
-                "lint" => "自愈巡检".to_string(),
-                _ => "整合笔记".to_string(),
+                "ingest_pdf" | "catalog_pdf" => "PDF 编目入库".to_string(),
+                "commit" => "共享 Wiki 提交".to_string(),
+                "lint" => "知识库巡检".to_string(),
+                _ => "归档原始笔记".to_string(),
             };
             LatestReceipt {
                 commit_hash: j.commit_hash.unwrap_or_default(),
@@ -1080,7 +1432,7 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
             }
         });
 
-    let dash_graph = build_dashboard_graph(&wiki_items, &graph.nodes, &books, &bounties);
+    let dash_graph = build_dashboard_graph(&scanned, &graph.nodes, &books, &bounties);
 
     let dashboard = DashboardData {
         today: today_date.format("%Y-%m-%d").to_string(),
@@ -1155,7 +1507,8 @@ fn extract_section_key(text: &str) -> Option<String> {
 }
 
 fn text_matches_book(text_lower: &str, book: &BookSummary) -> bool {
-    if text_lower.contains(&book.id.to_lowercase()) || text_lower.contains(&book.title.to_lowercase()) {
+    if text_lower.contains(&book.id.to_lowercase()) || text_lower.contains(&book.title.to_lowercase())
+    {
         return true;
     }
     for tok in book
@@ -1167,7 +1520,14 @@ fn text_matches_book(text_lower: &str, book: &BookSummary) -> bool {
         if t.len() >= 4
             && !matches!(
                 t.as_str(),
-                "introduction" | "electrodynamics" | "electromagnetism" | "quantum" | "physics" | "david" | "edition" | "press"
+                "introduction"
+                    | "electrodynamics"
+                    | "electromagnetism"
+                    | "quantum"
+                    | "physics"
+                    | "david"
+                    | "edition"
+                    | "press"
             )
             && text_lower.contains(&t)
         {
@@ -1178,7 +1538,7 @@ fn text_matches_book(text_lower: &str, book: &BookSummary) -> bool {
 }
 
 fn build_dashboard_graph(
-    wiki_items: &[(String, DocFrontmatter, String, Vec<String>)],
+    scanned: &[ScannedWikiPage],
     graph_nodes: &[GraphNode],
     books: &[BookSummary],
     bounties: &[BountyEntry],
@@ -1218,7 +1578,7 @@ fn build_dashboard_graph(
             path: Some(format!("library/books/{}/CATALOG.md", bk.id)),
             contributors: bk.readers.clone(),
             citation: None,
-            meta: Some(format!("{}/{}", bk.done_chapters, bk.total_chapters)),
+            meta: Some(format!("{} pp", bk.pages)),
         });
     }
 
@@ -1228,30 +1588,28 @@ fn build_dashboard_graph(
     let mut section_buckets: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut concept_texts: HashMap<String, String> = HashMap::new();
 
-    for (rel, fm, body, _) in wiki_items {
-        if !rel.starts_with("wiki/concepts/") && !rel.starts_with("wiki/topics/") {
-            continue;
-        }
-        let cid = format!("concept:{rel}");
-        let citation = extract_citation_from_body(body);
-        concept_paths.insert(rel.clone());
+    for p in scanned {
+        let cid = format!("concept:{}", p.path);
+        let citation = p
+            .citations
+            .first()
+            .cloned()
+            .or_else(|| extract_citation_from_body(&p.body));
+        concept_paths.insert(p.path.clone());
 
-        let slug = Path::new(rel)
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        slug_to_concept.insert(slug.to_lowercase(), cid.clone());
-        title_to_concept.insert(fm.title.to_lowercase(), cid.clone());
+        slug_to_concept.insert(p.slug.to_lowercase(), cid.clone());
+        title_to_concept.insert(p.title.to_lowercase(), cid.clone());
         let search_blob = format!(
-            "{} {} {}",
-            fm.title,
+            "{} {} {} {}",
+            p.title,
+            p.tags.join(" "),
             citation.as_deref().unwrap_or(""),
-            body
+            p.body
         )
         .to_lowercase();
-        concept_texts.insert(cid.clone(), search_blob.clone());
+        concept_texts.insert(cid.clone(), search_blob);
 
-        if let Some(ref cstr) = citation {
+        for cstr in &p.citations {
             if let Some(sec) = extract_section_key(cstr) {
                 section_buckets.entry(sec).or_default().push(cid.clone());
             }
@@ -1262,26 +1620,38 @@ fn build_dashboard_graph(
                 }
             }
         }
+        if p.citations.is_empty() {
+            if let Some(ref cstr) = citation {
+                if let Some(sec) = extract_section_key(cstr) {
+                    section_buckets.entry(sec).or_default().push(cid.clone());
+                }
+                let clower = cstr.to_lowercase();
+                for bk in books {
+                    if text_matches_book(&clower, bk) {
+                        add_edge(cid.clone(), format!("book:{}", bk.id), "cites");
+                    }
+                }
+            }
+        }
 
         nodes.push(DashboardGraphNode {
             id: cid,
             kind: "concept".to_string(),
-            label: fm.title.clone(),
-            path: Some(rel.clone()),
-            contributors: fm.contributors.clone(),
+            label: p.title.clone(),
+            path: Some(p.path.clone()),
+            contributors: p.contributors.clone(),
             citation,
-            meta: Some(fm.updated.clone()),
+            meta: Some(p.updated.clone()),
         });
     }
 
-    // Wikilink edges between concept/topic nodes
     for gn in graph_nodes {
         if !concept_paths.contains(&gn.path) {
             continue;
         }
         let src = format!("concept:{}", gn.path);
         for l in &gn.links {
-            let key = l.to_lowercase();
+            let key = normalize_wiki_slug(l).to_lowercase();
             let tail = key.rsplit('/').next().unwrap_or(&key);
             if let Some(dst) = slug_to_concept
                 .get(&key)
@@ -1293,15 +1663,14 @@ fn build_dashboard_graph(
         }
     }
 
-    // Chain concepts sharing the same textbook section prefix so clusters appear cleanly
     for (_sec, mut group) in section_buckets {
         group.sort();
+        group.dedup();
         for pair in group.windows(2) {
             add_edge(pair[0].clone(), pair[1].clone(), "section");
         }
     }
 
-    // Open bounties & links to books / concepts
     for b in bounties {
         if b.status == "solved" {
             continue;
@@ -1340,7 +1709,7 @@ fn build_dashboard_graph(
 }
 
 fn extract_raw_paths_from_source(source_md: &str) -> Vec<String> {
-    let re = Regex::new(r"`((?:raw|library)/[^`\r\n]+\.md)`").unwrap();
+    let re = Regex::new(r"`?((?:raw|library)/[^`\r\n\s)]+\.md)`?").unwrap();
     let mut out = Vec::new();
     for cap in re.captures_iter(source_md) {
         let p = cap[1].trim().to_string();
@@ -1351,7 +1720,7 @@ fn extract_raw_paths_from_source(source_md: &str) -> Vec<String> {
     out
 }
 
-fn member_from_raw_path(rel_path: &str, fallback_contributors: &[String]) -> String {
+pub fn member_from_raw_path(rel_path: &str, fallback_contributors: &[String]) -> String {
     if rel_path.starts_with("raw/") {
         if let Some(m) = rel_path.split('/').nth(1) {
             if !m.is_empty() {
@@ -1365,209 +1734,174 @@ fn member_from_raw_path(rel_path: &str, fallback_contributors: &[String]) -> Str
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-fn find_source_files_referencing_raw(vault_dir: &Path, raw_rel: &str) -> Vec<String> {
-    let sources_dir = vault_dir.join("wiki").join("sources");
-    let mut found = Vec::new();
-    if !sources_dir.exists() {
-        return found;
-    }
-    for entry in WalkDir::new(&sources_dir).into_iter().filter_map(|e| e.ok()) {
-        let p = entry.path();
-        if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("md") {
-            let rel = normalize_rel_path(p.strip_prefix(vault_dir).unwrap_or(p));
-            if let Ok(txt) = fs::read_to_string(p) {
-                if txt.contains(raw_rel) {
-                    found.push(rel);
-                }
-            }
-        }
-    }
-    found.sort();
-    found
-}
-
-fn find_polished_concept_for_source(vault_dir: &Path, source_rel: &str) -> Option<String> {
-    let stem = Path::new(source_rel)
+pub fn read_raw_source_meta(
+    vault_dir: &Path,
+    rel_path: &str,
+    git_remote: Option<&str>,
+    git_branch: &str,
+) -> RawSourceMeta {
+    let norm = normalize_rel_path(Path::new(rel_path.trim().trim_start_matches('/')));
+    let mut title = Path::new(&norm)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let trimmed_slug = stem
-        .get(11..)
-        .filter(|_| stem.len() > 11 && stem.as_bytes().get(10) == Some(&b'-'))
-        .unwrap_or(&stem)
-        .to_lowercase();
+        .unwrap_or_else(|| norm.clone());
+    let mut updated = String::new();
+    let mut member_id = member_from_raw_path(&norm, &[]);
 
-    let mut fallback_slug_match = None;
-    for dir in ["concepts", "topics"] {
-        let base = vault_dir.join("wiki").join(dir);
-        if !base.exists() {
-            continue;
-        }
-        for entry in WalkDir::new(&base).into_iter().filter_map(|e| e.ok()) {
-            let p = entry.path();
-            if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("md") {
-                let rel = normalize_rel_path(p.strip_prefix(vault_dir).unwrap_or(p));
-                if let Ok(txt) = fs::read_to_string(p) {
-                    if txt.contains(source_rel) || (!stem.is_empty() && txt.contains(&stem)) {
-                        return Some(rel);
-                    }
-                }
-                let c_stem = p
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_lowercase())
-                    .unwrap_or_default();
-                if !trimmed_slug.is_empty() && c_stem == trimmed_slug {
-                    fallback_slug_match = Some(rel);
-                }
+    if let Ok(full) = safe_vault_path(vault_dir, &norm) {
+        if full.is_file() {
+            if let Ok(txt) = fs::read_to_string(&full) {
+                let (fm, body) = parse_frontmatter(&txt);
+                title = extract_title(&fm, body, &norm);
+                updated = fm.updated.trim().to_string();
+                member_id = member_from_raw_path(&norm, &fm.contributors);
             }
         }
     }
-    fallback_slug_match
+
+    RawSourceMeta {
+        url: resolve_github_blob_url(git_remote, git_branch, &norm),
+        path: norm,
+        member_id,
+        title,
+        updated,
+    }
 }
 
-pub fn inspect_note_pair(vault_dir: &Path, db: &Db, target_path: &str) -> Result<InspectPayload> {
-    let norm = normalize_rel_path(Path::new(target_path.trim().trim_start_matches('/')));
+pub fn read_raw_note_on_demand(
+    vault_dir: &Path,
+    rel_path: &str,
+    git_remote: Option<&str>,
+    git_branch: &str,
+) -> Result<RawNoteView> {
+    let norm = normalize_rel_path(Path::new(rel_path.trim().trim_start_matches('/')));
+    if !norm.starts_with("raw/") && !norm.starts_with("library/") {
+        bail!("only raw/ or library/ paths can be fetched via app_raw_note");
+    }
     let full = safe_vault_path(vault_dir, &norm)?;
     if !full.is_file() {
-        bail!("page '{norm}' not found");
+        bail!("raw source '{norm}' not found");
     }
+    let raw_txt = fs::read_to_string(&full)?;
+    let (fm, body) = parse_frontmatter(&raw_txt);
+    let title = extract_title(&fm, body, &norm);
+    let member_id = member_from_raw_path(&norm, &fm.contributors);
+    Ok(RawNoteView {
+        url: resolve_github_blob_url(git_remote, git_branch, &norm),
+        path: norm,
+        member_id,
+        title,
+        updated: fm.updated,
+        markdown: body.trim().to_string(),
+    })
+}
 
-    let mut concept_rel: Option<String> = None;
-    let mut source_rels: Vec<String> = Vec::new();
-    let mut raw_rels: Vec<String> = Vec::new();
-
-    if norm.starts_with("wiki/concepts/") || norm.starts_with("wiki/topics/") {
-        concept_rel = Some(norm.clone());
-        let txt = fs::read_to_string(&full)?;
-        for link in extract_wikilinks(&txt) {
-            let clean = link.trim_start_matches('/');
-            if clean.starts_with("wiki/sources/") {
-                let with_ext = if clean.ends_with(".md") {
-                    clean.to_string()
-                } else {
-                    format!("{clean}.md")
-                };
-                if !source_rels.contains(&with_ext) {
-                    source_rels.push(with_ext);
-                }
-            }
-        }
-        // Fallback match by concept slug if concept body didn't link directly
-        if source_rels.is_empty() {
-            let c_slug = Path::new(&norm)
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            let sources_dir = vault_dir.join("wiki").join("sources");
-            if sources_dir.exists() && !c_slug.is_empty() {
-                for entry in WalkDir::new(&sources_dir).into_iter().filter_map(|e| e.ok()) {
-                    let p = entry.path();
-                    if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("md") {
-                        let s_stem = p
-                            .file_stem()
-                            .map(|s| s.to_string_lossy().to_lowercase())
-                            .unwrap_or_default();
-                        if s_stem == c_slug || s_stem.ends_with(&format!("-{c_slug}")) {
-                            let srel = normalize_rel_path(p.strip_prefix(vault_dir).unwrap_or(p));
-                            if !source_rels.contains(&srel) {
-                                source_rels.push(srel);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    } else if norm.starts_with("wiki/sources/") {
-        source_rels.push(norm.clone());
-        concept_rel = find_polished_concept_for_source(vault_dir, &norm);
-    } else if norm.starts_with("raw/") || norm.starts_with("library/") {
-        raw_rels.push(norm.clone());
-        for srel in find_source_files_referencing_raw(vault_dir, &norm) {
-            if !source_rels.contains(&srel) {
-                source_rels.push(srel.clone());
-            }
-            if concept_rel.is_none() {
-                concept_rel = find_polished_concept_for_source(vault_dir, &srel);
+pub fn resolve_wiki_file_path(vault_dir: &Path, target: &str) -> Option<(String, PathBuf)> {
+    let slug = normalize_wiki_slug(target);
+    if slug.is_empty() {
+        return None;
+    }
+    let candidates = [
+        format!("wiki/{slug}.md"),
+        format!("wiki/concepts/{slug}.md"),
+        format!("wiki/topics/{slug}.md"),
+    ];
+    for rel in candidates {
+        if let Ok(full) = safe_vault_path(vault_dir, &rel) {
+            if full.is_file() {
+                return Some((rel, full));
             }
         }
     }
+    None
+}
 
-    let polished = if let Some(ref crel) = concept_rel {
-        if let Ok(cfull) = safe_vault_path(vault_dir, crel) {
-            if cfull.is_file() {
-                let raw_txt = fs::read_to_string(&cfull)?;
-                let (fm, body) = parse_frontmatter(&raw_txt);
-                // Pick up any additional source links from the resolved concept page
-                for link in extract_wikilinks(body) {
-                    let clean = link.trim_start_matches('/');
-                    if clean.starts_with("wiki/sources/") {
-                        let with_ext = if clean.ends_with(".md") {
-                            clean.to_string()
-                        } else {
-                            format!("{clean}.md")
-                        };
-                        if !source_rels.contains(&with_ext) {
-                            source_rels.push(with_ext);
-                        }
+pub fn inspect_note_on_demand(
+    vault_dir: &Path,
+    db: &Db,
+    git_remote: Option<&str>,
+    git_branch: &str,
+    target_path: &str,
+) -> Result<InspectPayload> {
+    let clean_target = normalize_rel_path(Path::new(target_path.trim().trim_start_matches('/')));
+    let mut resolved_wiki: Option<(String, PathBuf)> = None;
+    let mut source_paths: Vec<String> = Vec::new();
+
+    if clean_target.starts_with("raw/") || clean_target.starts_with("library/") {
+        source_paths.push(clean_target.clone());
+        if let Ok(slugs) = db.find_wiki_slugs_for_raw(&clean_target) {
+            if let Some(first_slug) = slugs.first() {
+                resolved_wiki = resolve_wiki_file_path(vault_dir, first_slug);
+            }
+        }
+        if resolved_wiki.is_none() {
+            for p in scan_wiki_pages(vault_dir) {
+                if p.sources.iter().any(|s| s == &clean_target) {
+                    if let Ok(full) = safe_vault_path(vault_dir, &p.path) {
+                        resolved_wiki = Some((p.path, full));
+                        break;
                     }
                 }
-                let title = extract_title(&fm, body, crel);
-                Some(PolishedNoteView {
-                    path: crel.clone(),
-                    title,
-                    summary: fm.summary,
-                    contributors: fm.contributors,
-                    tags: fm.tags,
-                    updated: fm.updated,
-                    citation: extract_citation_from_body(body),
-                    markdown: body.trim().to_string(),
-                })
-            } else {
-                None
             }
-        } else {
-            None
         }
     } else {
-        None
-    };
-
-    for srel in &source_rels {
-        if let Ok(sfull) = safe_vault_path(vault_dir, srel) {
-            if sfull.is_file() {
-                if let Ok(stxt) = fs::read_to_string(&sfull) {
-                    for r in extract_raw_paths_from_source(&stxt) {
-                        if !raw_rels.contains(&r) {
-                            raw_rels.push(r);
-                        }
-                    }
-                }
+        resolved_wiki = resolve_wiki_file_path(vault_dir, &clean_target);
+        if resolved_wiki.is_none() {
+            let full = safe_vault_path(vault_dir, &clean_target)?;
+            if !full.is_file() {
+                bail!("page '{clean_target}' not found");
             }
+            resolved_wiki = Some((clean_target.clone(), full));
         }
     }
 
-    let mut raw_notes = Vec::new();
-    for rrel in &raw_rels {
-        if let Ok(rfull) = safe_vault_path(vault_dir, rrel) {
-            if rfull.is_file() {
-                if let Ok(rtxt) = fs::read_to_string(&rfull) {
-                    let (fm, body) = parse_frontmatter(&rtxt);
-                    let title = extract_title(&fm, body, rrel);
-                    let member_id = member_from_raw_path(rrel, &fm.contributors);
-                    raw_notes.push(RawNoteView {
-                        path: rrel.clone(),
-                        member_id,
-                        title,
-                        updated: fm.updated,
-                        markdown: body.trim().to_string(),
-                    });
-                }
+    let mut polished: Option<PolishedNoteView> = None;
+    let mut wiki_rel_for_graph: Option<String> = None;
+
+    if let Some((wrel, wfull)) = resolved_wiki {
+        let raw_txt = fs::read_to_string(&wfull)?;
+        let (fm, body) = parse_frontmatter(&raw_txt);
+        let slug = normalize_wiki_slug(&wrel);
+        let title = extract_title(&fm, body, &wrel);
+        let mut sources = dedupe_preserving_order(&fm.sources);
+        if sources.is_empty() {
+            sources = resolve_legacy_source_wrappers(vault_dir, body);
+        }
+        for s in &sources {
+            if !source_paths.contains(s) {
+                source_paths.push(s.clone());
             }
         }
+        let citations = if !fm.citations.is_empty() {
+            dedupe_preserving_order(&fm.citations)
+        } else {
+            extract_citations_from_body(body)
+        };
+        let links = derive_wiki_links(&fm.links, body, &slug);
+        let contributors = derive_contributors(&sources, &fm.contributors);
+        wiki_rel_for_graph = Some(wrel.clone());
+        polished = Some(PolishedNoteView {
+            slug,
+            url: resolve_github_blob_url(git_remote, git_branch, &wrel),
+            path: wrel,
+            title,
+            contributors,
+            tags: dedupe_preserving_order(&fm.tags),
+            links,
+            citations: citations.clone(),
+            updated: fm.updated,
+            citation: citations.into_iter().next(),
+            markdown: body.trim().to_string(),
+        });
     }
+
+    let raw_sources: Vec<RawSourceMeta> = source_paths
+        .iter()
+        .map(|s| read_raw_source_meta(vault_dir, s, git_remote, git_branch))
+        .collect();
 
     let dash = load_or_build_dashboard(vault_dir, db)?;
-    let focus_id = concept_rel
+    let focus_id = wiki_rel_for_graph
         .as_ref()
         .map(|p| format!("concept:{p}"))
         .unwrap_or_default();
@@ -1589,7 +1923,7 @@ pub fn inspect_note_pair(vault_dir: &Path, db: &Db, target_path: &str) -> Result
     Ok(InspectPayload {
         mode: "note".to_string(),
         polished,
-        raw_notes,
+        raw_sources,
         related,
         members: dash.members,
     })
@@ -1597,8 +1931,9 @@ pub fn inspect_note_pair(vault_dir: &Path, db: &Db, target_path: &str) -> Result
 
 pub fn parse_catalog_chapters(catalog_path: &Path) -> Result<Vec<CatalogChapter>> {
     let text = fs::read_to_string(catalog_path)?;
+    // Matches both the 3-column jump table and legacy 5-column chapter table
     let row_re = Regex::new(
-        r"^\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|\s*pp\.\s*(\d+)-(\d+)\s*\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|$",
+        r"^\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|\s*pp\.\s*(\d+)-(\d+)\s*\|",
     )
     .unwrap();
     let mut chapters = Vec::new();
@@ -1609,8 +1944,6 @@ pub fn parse_catalog_chapters(catalog_path: &Path) -> Result<Vec<CatalogChapter>
                 title: cap[2].trim().to_string(),
                 start_page: cap[3].parse().unwrap_or(1),
                 end_page: cap[4].parse().unwrap_or(1),
-                status: cap[5].trim().to_string(),
-                concepts_count: cap[6].parse().unwrap_or(0),
             });
         }
     }
@@ -1623,6 +1956,7 @@ pub fn build_pdf_view(
     book_slug: &str,
     requested_page: Option<u32>,
     requested_chapter: Option<u32>,
+    download_url: Option<String>,
 ) -> Result<PdfViewPayload> {
     if book_slug.is_empty()
         || book_slug.contains("..")
@@ -1649,46 +1983,6 @@ pub fn build_pdf_view(
     let total_pages = book.pages.max(1);
     page = page.clamp(1, total_pages);
 
-    // Find ingested chapter markdown if available
-    let active_ch = chapters
-        .iter()
-        .find(|c| page >= c.start_page && page <= c.end_page);
-    let chapters_dir = vault_dir
-        .join("library")
-        .join("books")
-        .join(book_slug)
-        .join("chapters");
-    let mut ingested_markdown: Option<String> = None;
-    if chapters_dir.exists() {
-        let mut candidate_file = None;
-        if let Some(ch) = active_ch {
-            let prefix = format!("ch{:02}-", ch.num);
-            if let Ok(rd) = fs::read_dir(&chapters_dir) {
-                for entry in rd.flatten() {
-                    let p = entry.path();
-                    if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
-                        if fname.starts_with(&prefix) && fname.ends_with(".md") {
-                            candidate_file = Some(p);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        if candidate_file.is_none() {
-            let full_md = chapters_dir.join("full.md");
-            if full_md.is_file() {
-                candidate_file = Some(full_md);
-            }
-        }
-        if let Some(cf) = candidate_file {
-            if let Ok(raw_md) = fs::read_to_string(cf) {
-                let (_, body) = parse_frontmatter(&raw_md);
-                ingested_markdown = Some(crate::core::search::truncate_chars(body.trim(), 12000));
-            }
-        }
-    }
-
     let dash = load_or_build_dashboard(vault_dir, db)?;
     Ok(PdfViewPayload {
         mode: "pdf".to_string(),
@@ -1697,7 +1991,7 @@ pub fn build_pdf_view(
         page,
         total_pages,
         chapters,
-        ingested_markdown,
+        download_url,
         members: dash.members,
     })
 }

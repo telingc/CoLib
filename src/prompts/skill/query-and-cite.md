@@ -1,16 +1,17 @@
-# CoLib 查库、同伴感知与双层引证规范
+# CoLib 查库问答、同伴感知与双层引证（2 步法）
 
-## 1. 三层渐进检索（省 Token、精准定位）
-1. **看全貌**：先调用 `browse(view="overview")` 或 `browse(view="books")` 了解现有主题、悬赏与馆藏教材。
-2. **精准检索**：调用 `search(query=..., mode="hybrid", scope="all")` 定位相关概念页与教材页码锚点 `<!-- p.N -->`。
-3. **读原文**：对命中页面调用 `read(path=...)` 读完整内容与双向链接；遇到复杂跨章节问题，可派**只读检索 subagent** 并行核查多个页面后再综合输出。
+> 回答口吻、同行附注与悬赏触发节奏严格遵循 [constitution.md](./constitution.md) §4。
 
-## 2. 同伴共学感知
-当用户问“谁在和我学一样的东西 / 最近大家在看什么 / 谁能帮我解答这个问题”时：
-- 调用 `pulse(topic=..., days=14)` 获取同频成员与近期整理任务；
-- 用自然语言直接点出**成员名、日期和各自正在关注的笔记/悬赏**，方便用户线下直接找对应同伴讨论。
+## 1. 两步精准读取（只搜 `wiki/`，按需溯源 `raw/`）
+1. **第 1 步 `locate(queries=[...])`**：自主扩写 **3–6 个** 中英文同义词、概念别名、方程或符号名（例如 `["electric potential", "电势", "静电势", "equipotential", "line integral"]`），在 `wiki/` 检索命中卡片及 1 跳 `links` / `backlinks`；若库尚小或首轮未命中，调用无参 `locate()` 浏览全局精简目录与全部缺口 `gaps`。
+2. **第 2 步 `read(targets=[slug])`**：精读命中的 1–2 篇共享中文 `wiki` 概念页，同时拿到 `raw_sources` 的可点击 GitHub 链接，并自动同步定位到 Antigravity 侧边栏（用户可在看板内按需切到「原始笔记」）；只有当用户追问某位同伴原话或完整手写演算细节时，才设 `with_sources=true`。
 
-## 3. 双层引证硬性规范
-回答专业知识问题时，必须明确区分两类出处，禁止把同伴个人理解写成教材定论：
-- **馆藏权威出处**：`[《书名》§章节, p.页码]`（例如 `[《Griffiths 4e》§2.3.1, p.81]`）
-- **小组共学理解**：`[@成员, YYYY-MM-DD · [[wiki/sources/...]]]`
+## 2. 同伴、悬赏与藏书感知
+- 查近期谁在学同主题：`locate(view="peers", topic=..., days=14)`，按 `constitution.md` §4 用 1 行极简点出同频成员与日期。
+- 查悬赏墙或馆藏 PDF 书架：`locate(view="bounties")` / `locate(view="books")`（需要下载整本 PDF 到本地精读时按 `upload-transform.md` §5 调 `download` 脚本）。
+
+## 3. 双层引证硬规范 & 缺口闭环
+- 必须严格区分权威教材与同伴理解，禁止把成员猜想写成定论：
+  - **馆藏权威出处**：`[《书名》§章节, p.页码]`（如 `[《Griffiths 4e》§2.3.1, p.81]`）
+  - **小组共学理解**：`[@成员, YYYY-MM-DD · raw/<成员>/...]`（尽量附 `read` 返回的可点击原稿链接）
+- **缺口闭环**：若检索未命中或刚好撞上已有未建页 `gap`，回复末尾克制地询问一句是否要顺手挂上悬赏；用户确认后调用 `commit(bounty={ action: "open", title, citation })`（若同时答出了已有悬赏则调 `bounty: { action: "solve", bounty_id }`）。

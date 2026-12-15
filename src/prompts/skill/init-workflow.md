@@ -1,41 +1,57 @@
-# CoLib 本地 `init` 无损适配流程
+# CoLib 本地 `init` 拓扑测绘与无损适配流程
 
-当用户要求“初始化 / init CoLib”，或首次上传本地笔记/PDF 却在 `~/.colib/profiles/` 找不到匹配配置时执行（纯本地工作流，不改原笔记）：
+当用户要求“初始化 / init CoLib”，或首次上传本地笔记却在 `~/.colib/profiles/` 找不到匹配配置时执行（**严禁改动原笔记目录**）：
 
-## Step 1：对齐知识库规范与已有词表
-1. 调用 MCP `read(path="SCHEMA.md")` 与 `browse(view="books")` 了解当前知识库的引证格式、主题约定和已上架书名（若服务暂未连上也可先基于本地目录结构初始化）。
+## Step 1：静默对齐云端规范（不切走看板）
+1. 调用 `read(path="SCHEMA.md", pin_to_panel=false)` 与 `locate(view="books")` 获取当前库引证标准、规范及书架书名（若服务暂离线，可先基于本地目录完成测绘）。
 
-## Step 2：只读扫描本地笔记目录（严禁写入原目录）
-在不修改任何源文件内容的前提下，探测用户指定的本地根目录（如 Obsidian vault、课程目录或散装 Markdown 文件夹）：
-- **笔记体系**：是否存在 `.obsidian/`、`[[wikilink]]`、`![[embed]]`、YAML frontmatter，或按章节分目录。
-- **标题来源**：一级 `# H1` 标题优先还是文件名优先。
-- **教材/章节映射线索**：路径或笔记中提到的教材名称，尽量对照书架书名标准化（如统一映射为 `《Griffiths 4e》`）。
-- **隐私与草稿边界**：识别 `.obsidian/**`、`.trash/**`、`Daily/**`、`Private/**`、`backup/**` 等绝对不能上传的目录与 `#private`、`#wip` 标签。
-- **PDF 位置**：定位课本与讲义所在子目录。
+## Step 2：只读目录扫描与拓扑测绘（严格控制上下文）
+**只扫目录树与抽样少量代表笔记的标题/开头/双向链接**（切勿把大量全文读入上下文），提炼出局部笔记库的拓扑地图：
+1. **体系与链接风格**：判断 Obsidian（`.obsidian/`、`[[wikilink]]`、`![[embed]]`）、普通分级目录还是扁平文件夹。
+2. **知识簇划分（`clusters`）**：按主题/章节目录归纳各簇的：
+   - `dir`（相对路径）与 `domain`（如 `electrostatics`）
+   - `default_citation`（对照书架对齐为如 `《Griffiths 4e》Ch.2`）
+   - `seed_tags`（该目录下每篇笔记应自动继承的中英文种子标签）
+   - `local_hubs`（核心枢纽概念 slug，用于后续连边）与 `sequence_hint`（概念先后脉络）
+3. **跨簇桥梁（`cross_cluster_bridges`）**：如数学基础目录指向物理章节的典型前置依赖。
+4. **隐私与草稿边界**：识别 `.obsidian/**`、`.trash/**`、`Daily/**`、`Private/**`、`backup/**`、`#private`、`#wip`。
+5. **PDF 书目位置**：定位本地课本/讲义目录 `pdf_dirs` 并统计数量（**仅在末尾客观列出数量，不主动催促上传**）。
 
-## Step 3：向用户简短确认（不超过 4 个要点）
-列出：1) 识别到的根目录与排除目录；2) 标题与出处提取规则；3) 本地图片/私有标签清洗策略；4) 是否还有额外隐私目录。用户确认后进入 Step 4。
+## Step 3：一轮简明确认
+向用户展示一份精简测绘确认单（1. 识别到的知识簇拓扑与默认出处；2. 排除的隐私/草稿边界；3. 标题/图片占位清洗策略；4. 本地 PDF 目录数量），用户回一句确认即可进入 Step 4（仅当有明显歧义的教材归属时多问一句）。
 
-## Step 4：写入独立适配器与凭据（不污染笔记目录）
-1. 在 `~/.colib/profiles/<workspace_name>.json` 写入映射配置，参考模板：
+## Step 4：写入版本 2 本地适配器配置
+1. 将映射结果写入 `~/.colib/profiles/<workspace_name>.json`（绝不写入原笔记目录）：
    ```json
    {
-     "version": 1,
+     "version": 2,
      "workspace_name": "<note-folder-name>",
      "root_dir": "<absolute-path-to-notes>",
      "note_style": "obsidian | folder-tree | flat",
+     "topology": {
+       "hierarchy": "subject -> chapter -> concept",
+       "clusters": [
+         {
+           "dir": "Electrodynamics/Ch2-Electrostatics",
+           "domain": "electrostatics",
+           "default_citation": "《Griffiths 4e》Ch.2",
+           "seed_tags": ["电动力学", "静电场", "electrostatics"],
+           "local_hubs": ["electric-potential", "gauss-law"],
+           "sequence_hint": ["coulomb-law", "gauss-law", "electric-potential"]
+         }
+       ],
+       "link_style": "obsidian_wikilink",
+       "cross_cluster_bridges": ["vector-calculus -> electrostatics"]
+     },
      "exclude_globs": [".obsidian/**", ".trash/**", "**/Private/**", "**/Daily/**"],
      "title_source": "h1_then_filename",
-     "citation_rules": [
-       { "match": "Griffiths/**", "citation": "《Griffiths 4e》" }
-     ],
      "transform": {
        "strip_tags": ["#private", "#wip"],
        "replace_local_embeds": "placeholder",
        "keep_local_files_readonly": true
      },
-     "pdf_dirs": ["Textbooks/", "Handouts/"]
+     "pdf_dirs": ["Textbooks/"]
    }
    ```
-2. 检查 `~/.colib/credentials.json` 是否存在；若不存在，引导用户填入 `{"url": "...", "token": "..."}`（从导出包 `credentials.json` 复制）。
-3. 返回配置路径与适配规则摘要，确认 `keep_local_files_readonly: true` 已启用。
+2. 检查 `~/.colib/credentials.json` 是否存在；若缺失则提示用户从分发包复制过来。
+3. 简短汇报已生成的 profile 路径与拓扑摘要。

@@ -1,11 +1,25 @@
-import { useMemo, useState } from "react";
-import { ArrowLeft, BookOpen, FileText, Sparkles } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ArrowLeft,
+  BookOpen,
+  Download,
+  ExternalLink,
+  FileText,
+  Loader2,
+  Sparkles,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { DashboardMember, InspectPayload } from "@/lib/types";
+import type {
+  DashboardMember,
+  InspectPayload,
+  PolishedNoteView,
+  RawNoteView,
+  RawSourceMeta,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface NoteCompareViewProps {
@@ -15,6 +29,49 @@ interface NoteCompareViewProps {
   onBack: () => void;
   onSelectRelated?: (path: string) => void;
   onOpenPdf?: (bookSlug: string, page?: number) => void;
+  onFetchRaw?: (path: string) => Promise<RawNoteView>;
+}
+
+function downloadMarkdownFile(filename: string, content: string) {
+  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename.endsWith(".md") ? filename : `${filename}.md`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function buildPolishedDownloadContent(
+  polished: PolishedNoteView,
+  rawSources: RawSourceMeta[],
+): string {
+  const lines = ["---"];
+  if (polished.tags?.length) {
+    lines.push(`tags: [${polished.tags.join(", ")}]`);
+  }
+  if (polished.links?.length) {
+    lines.push(`links: [${polished.links.join(", ")}]`);
+  }
+  if (rawSources.length) {
+    lines.push("sources:");
+    for (const s of rawSources) {
+      lines.push(`  - ${s.path}`);
+    }
+  }
+  if (polished.citations?.length) {
+    lines.push("citations:");
+    for (const c of polished.citations) {
+      lines.push(`  - "${c.replace(/"/g, '\\"')}"`);
+    }
+  }
+  if (polished.updated) {
+    lines.push(`updated: ${polished.updated}`);
+  }
+  lines.push("---", "", polished.markdown.trim(), "");
+  return lines.join("\n");
 }
 
 function MarkdownBlock({ text }: { text: string }) {
@@ -127,8 +184,13 @@ export function NoteCompareView({
   onBack,
   onSelectRelated,
   onOpenPdf,
+  onFetchRaw,
 }: NoteCompareViewProps) {
+  const [activeTab, setActiveTab] = useState<"polished" | "raw">("polished");
   const [rawIdx, setRawIdx] = useState(0);
+  const [rawCache, setRawCache] = useState<Record<string, RawNoteView>>({});
+  const [rawLoadingPath, setRawLoadingPath] = useState<string | null>(null);
+  const [rawError, setRawError] = useState<string | null>(null);
 
   const memberMap = useMemo(() => {
     const map: Record<string, DashboardMember> = {};
@@ -139,33 +201,145 @@ export function NoteCompareView({
   }, [payload.members]);
 
   const polished = payload.polished;
-  const raws = payload.raw_notes || [];
-  const activeRaw = raws[rawIdx] ?? raws[0];
 
-  const title = polished?.title || activeRaw?.title || "笔记对照";
+  const rawSources = useMemo<RawSourceMeta[]>(() => {
+    if (payload.raw_sources && payload.raw_sources.length > 0) {
+      return payload.raw_sources;
+    }
+    if (payload.raw_notes && payload.raw_notes.length > 0) {
+      return payload.raw_notes.map((r) => ({
+        path: r.path,
+        member_id: r.member_id,
+        title: r.title,
+        updated: r.updated,
+        url: r.url ?? null,
+      }));
+    }
+    return [];
+  }, [payload.raw_sources, payload.raw_notes]);
+
+  const preloadedMap = useMemo(() => {
+    const map: Record<string, RawNoteView> = {};
+    for (const r of payload.raw_notes || []) {
+      map[r.path] = r;
+    }
+    return map;
+  }, [payload.raw_notes]);
+
+  const focusKey = polished?.path || rawSources[0]?.path || "";
+
+  useEffect(() => {
+    setActiveTab("polished");
+    setRawIdx(0);
+    setRawError(null);
+  }, [focusKey]);
+
+  const activeSource = rawSources[rawIdx] ?? rawSources[0];
+
+  const loadRawSource = useCallback(
+    async (path: string) => {
+      if (!path) return;
+      if (rawCache[path] || preloadedMap[path]) {
+        setRawError(null);
+        return;
+      }
+      if (!onFetchRaw) {
+        setRawError("当前环境不支持按需拉取原稿");
+        return;
+      }
+      setRawLoadingPath(path);
+      setRawError(null);
+      try {
+        const fetched = await onFetchRaw(path);
+        setRawCache((prev) => ({ ...prev, [path]: fetched }));
+      } catch (e) {
+        setRawError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setRawLoadingPath((cur) => (cur === path ? null : cur));
+      }
+    },
+    [rawCache, preloadedMap, onFetchRaw],
+  );
+
+  // Lazy fetch strictly ONLY when user switches to Raw tab
+  useEffect(() => {
+    if (activeTab === "raw" && activeSource?.path) {
+      void loadRawSource(activeSource.path);
+    }
+  }, [activeTab, activeSource?.path, loadRawSource]);
+
+  const loadedRaw = activeSource
+    ? rawCache[activeSource.path] ?? preloadedMap[activeSource.path]
+    : undefined;
+
+  const title = polished?.title || activeSource?.title || "笔记阅读";
 
   const PolishedPane = (
     <div className="space-y-2.5">
       {polished ? (
         <>
           <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <Badge variant="secondary" className="gap-1 font-mono text-[10px]">
-              <Sparkles className="size-3" />
-              {polished.path}
-            </Badge>
-            {polished.citation && (
-              <Badge variant="outline" className="font-mono text-[10px]">
-                {polished.citation}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="secondary" className="gap-1 font-mono text-[10px]">
+                <Sparkles className="size-3" />
+                {polished.path}
               </Badge>
-            )}
+              {polished.citation && (
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  {polished.citation}
+                </Badge>
+              )}
+            </div>
+            <div className="flex items-center gap-1">
+              {polished.url && (
+                <a
+                  href={polished.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                >
+                  <ExternalLink className="size-3" />
+                  GitHub
+                </a>
+              )}
+              <Button
+                variant="outline"
+                size="xs"
+                className="h-6 gap-1 px-2 text-[11px]"
+                onClick={() =>
+                  downloadMarkdownFile(
+                    polished.slug || "wiki-note",
+                    buildPolishedDownloadContent(polished, rawSources),
+                  )
+                }
+              >
+                <Download className="size-3" />
+                下载 .md
+              </Button>
+            </div>
           </div>
-          <div className="max-h-[420px] overflow-y-auto rounded-lg border bg-card p-3">
+
+          {polished.tags && polished.tags.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {polished.tags.map((tag) => (
+                <Badge
+                  key={tag}
+                  variant="outline"
+                  className="px-1.5 py-0 text-[10px] text-muted-foreground"
+                >
+                  #{tag}
+                </Badge>
+              ))}
+            </div>
+          )}
+
+          <div className="max-h-[460px] overflow-y-auto rounded-lg border bg-card p-3">
             <MarkdownBlock text={polished.markdown} />
           </div>
         </>
       ) : (
         <div className="rounded-lg border py-6 text-center text-xs text-muted-foreground">
-          暂无对应的润色 Wiki 页面
+          暂无对应的共享 Wiki 概念页
         </div>
       )}
     </div>
@@ -173,9 +347,9 @@ export function NoteCompareView({
 
   const RawPane = (
     <div className="space-y-2.5">
-      {raws.length > 1 && (
+      {rawSources.length > 1 && (
         <div className="flex flex-wrap gap-1.5">
-          {raws.map((r, i) => {
+          {rawSources.map((r, i) => {
             const m = memberMap[r.member_id];
             const col = m ? (isDark ? m.dark_color : m.light_color) : "#888";
             return (
@@ -195,30 +369,77 @@ export function NoteCompareView({
                   style={{ background: col }}
                 />
                 <span>@{r.member_id}</span>
+                {r.updated && <span className="opacity-70">({r.updated.slice(5)})</span>}
               </button>
             );
           })}
         </div>
       )}
 
-      {activeRaw ? (
+      {activeSource ? (
         <>
           <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <Badge variant="outline" className="gap-1 font-mono text-[10px]">
-              <FileText className="size-3" />
-              {activeRaw.path}
-            </Badge>
-            <Badge variant="secondary" className="font-mono text-[10px]">
-              @{activeRaw.member_id}
-            </Badge>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="outline" className="gap-1 font-mono text-[10px]">
+                <FileText className="size-3" />
+                {activeSource.path}
+              </Badge>
+              <Badge variant="secondary" className="font-mono text-[10px]">
+                @{activeSource.member_id}
+              </Badge>
+            </div>
+            <div className="flex items-center gap-1">
+              {activeSource.url && (
+                <a
+                  href={activeSource.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                >
+                  <ExternalLink className="size-3" />
+                  GitHub
+                </a>
+              )}
+              {loadedRaw && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  className="h-6 gap-1 px-2 text-[11px]"
+                  onClick={() => {
+                    const fname =
+                      activeSource.path.split("/").pop() || "raw-note.md";
+                    downloadMarkdownFile(fname, loadedRaw.markdown);
+                  }}
+                >
+                  <Download className="size-3" />
+                  下载原稿
+                </Button>
+              )}
+            </div>
           </div>
-          <div className="max-h-[420px] overflow-y-auto rounded-lg border bg-muted/30 p-3">
-            <MarkdownBlock text={activeRaw.markdown} />
-          </div>
+
+          {rawLoadingPath === activeSource.path && !loadedRaw ? (
+            <div className="flex items-center justify-center gap-2 rounded-lg border bg-muted/30 py-10 text-xs text-muted-foreground">
+              <Loader2 className="size-3.5 animate-spin" />
+              正在按需拉取 @{activeSource.member_id} 的原始笔记…
+            </div>
+          ) : rawError && !loadedRaw ? (
+            <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
+              拉取原始笔记失败：{rawError}
+            </div>
+          ) : loadedRaw ? (
+            <div className="max-h-[460px] overflow-y-auto rounded-lg border bg-muted/30 p-3">
+              <MarkdownBlock text={loadedRaw.markdown} />
+            </div>
+          ) : (
+            <div className="rounded-lg border py-6 text-center text-xs text-muted-foreground">
+              等待加载原稿内容…
+            </div>
+          )}
         </>
       ) : (
         <div className="rounded-lg border py-6 text-center text-xs text-muted-foreground">
-          未找到关联的原始笔记
+          未关联原始投递笔记
         </div>
       )}
     </div>
@@ -266,37 +487,22 @@ export function NoteCompareView({
       </CardHeader>
 
       <CardContent className="space-y-3 p-3.5">
-        {/* Narrow sidebar (<640px): Tabs switching Raw vs Polished */}
-        <div className="sm:hidden">
-          <Tabs defaultValue="compare-raw" className="gap-2.5">
-            <TabsList className="grid h-8 w-full grid-cols-2">
-              <TabsTrigger value="compare-raw" className="text-xs">
-                原始笔记 ({raws.length})
-              </TabsTrigger>
-              <TabsTrigger value="compare-polished" className="text-xs">
-                润色后 Wiki
-              </TabsTrigger>
-            </TabsList>
-            <TabsContent value="compare-raw">{RawPane}</TabsContent>
-            <TabsContent value="compare-polished">{PolishedPane}</TabsContent>
-          </Tabs>
-        </div>
-
-        {/* Wide sidebar (>=640px): Side-by-side comparison */}
-        <div className="hidden gap-4 sm:grid sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <div className="text-xs font-semibold text-muted-foreground">
-              原始投稿（成员原稿）
-            </div>
-            {RawPane}
-          </div>
-          <div className="space-y-1.5">
-            <div className="text-xs font-semibold text-muted-foreground">
-              润色后共享 Wiki
-            </div>
-            {PolishedPane}
-          </div>
-        </div>
+        <Tabs
+          value={activeTab}
+          onValueChange={(v) => setActiveTab(v === "raw" ? "raw" : "polished")}
+          className="gap-2.5"
+        >
+          <TabsList className="grid h-8 w-full grid-cols-2">
+            <TabsTrigger value="polished" className="text-xs">
+              润色笔记
+            </TabsTrigger>
+            <TabsTrigger value="raw" className="text-xs">
+              原始笔记 ({rawSources.length})
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="polished">{PolishedPane}</TabsContent>
+          <TabsContent value="raw">{RawPane}</TabsContent>
+        </Tabs>
 
         {payload.related && payload.related.length > 0 && (
           <>

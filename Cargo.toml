@@ -1,8 +1,8 @@
 [package]
 name = "colib"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Collaborative Librarian: Markdown-first team knowledge base with Remote MCP, PDF library, and single-writer Gemini curation"
+description = "Collaborative Librarian: Zero-cloud-AI Markdown + Git team knowledge base with pure-logic SQLite graph engine, Remote MCP, and on-demand reader"
 
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "fs", "io-util"] }
@@ -12,7 +12,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
 rusqlite = { version = "0.32", features = ["bundled", "modern_sqlite"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 lopdf = "0.34"
 clap = { version = "4", features = ["derive", "env"] }
 chrono = { version = "0.4", features = ["serde"] }
@@ -30,6 +29,7 @@ base64 = "0.22"
 
 [dev-dependencies]
 tempfile = "3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 [profile.release]
 lto = "thin"

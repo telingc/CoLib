@@ -30,15 +30,12 @@ pub fn inspect_pdf(path: &Path, fallback_title: &str) -> Result<PdfInspection> {
         .map(|s| sanitize_catalog_text(&s))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| sanitize_catalog_text(fallback_title));
-    let mut raw_chapters = extract_outline_chapters(&doc, &id_to_page, page_count);
-    if raw_chapters.is_empty() {
-        raw_chapters = build_fallback_chapters(page_count);
-    }
+    let chapters = extract_outline_chapters(&doc, &id_to_page, page_count);
 
     Ok(PdfInspection {
         title,
         page_count,
-        chapters: raw_chapters,
+        chapters,
     })
 }
 
@@ -139,8 +136,6 @@ fn extract_outline_chapters(
             title: title.trim().to_string(),
             start_page,
             end_page: end_page.min(page_count),
-            status: "unparsed".to_string(),
-            concepts_count: 0,
         });
     }
     chapters
@@ -185,36 +180,7 @@ fn page_from_dest(
     id_to_page.get(&page_ref).copied()
 }
 
-fn build_fallback_chapters(page_count: u32) -> Vec<CatalogChapter> {
-    if page_count <= 30 {
-        return vec![CatalogChapter {
-            num: 1,
-            title: "全本正文".to_string(),
-            start_page: 1,
-            end_page: page_count,
-            status: "unparsed".to_string(),
-            concepts_count: 0,
-        }];
-    }
-    let chunk = 25u32;
-    let mut chapters = Vec::new();
-    let mut start = 1u32;
-    let mut num = 1u32;
-    while start <= page_count {
-        let end = (start + chunk - 1).min(page_count);
-        chapters.push(CatalogChapter {
-            num,
-            title: format!("Part {num} (pp. {start}-{end})"),
-            start_page: start,
-            end_page: end,
-            status: "unparsed".to_string(),
-            concepts_count: 0,
-        });
-        start = end + 1;
-        num += 1;
-    }
-    chapters
-}
+
 
 fn decode_pdf_text(obj: &Object) -> Option<String> {
     match obj {
