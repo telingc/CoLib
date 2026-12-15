@@ -174,8 +174,25 @@ export function PagesApp() {
               activeBountyId={activeBountyId}
               isDark={isDark}
               onSelectBounty={(bid) => {
-                setActiveBountyId((prev) => (prev === bid ? null : bid));
-                setSelectedNodeId(`bounty:${bid}`);
+                const nextActive = activeBountyId === bid ? null : bid;
+                setActiveBountyId(nextActive);
+                if (!nextActive) {
+                  setSelectedNodeId(null);
+                  return;
+                }
+                const bounty = (data.bounties || []).find((b) => b.id === bid);
+                if (!bounty) return;
+                const bSec = bounty.citation?.match(/§\s*(\d+(?:\.\d+)?)/)?.[1];
+                const bText = `${bounty.title} ${bounty.citation}`.toLowerCase();
+                const match = (data.graph?.nodes || []).find((n) => {
+                  if (n.kind !== "concept" && n.kind !== "gap") return false;
+                  const slug = (n.slug ?? "").toLowerCase();
+                  const slugSpaced = slug.replace(/-/g, " ");
+                  if (slug && (bText.includes(slug) || bText.includes(slugSpaced))) return true;
+                  if (bSec && n.citation && n.citation.includes(`§${bSec}`)) return true;
+                  return false;
+                });
+                setSelectedNodeId(match ? match.id : null);
               }}
             />
           </div>

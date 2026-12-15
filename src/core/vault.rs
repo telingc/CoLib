@@ -1492,10 +1492,10 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
         });
 
     let today_str = today_date.format("%Y-%m-%d").to_string();
-    let dash_graph = build_dashboard_graph(&scanned, &graph.nodes, &books, &bounties, &today_str);
+    let dash_graph = build_dashboard_graph(&scanned, &graph.nodes);
 
     let dashboard = DashboardData {
-        schema_version: 2,
+        schema_version: 3,
         today: today_str,
         streak,
         members,
@@ -1543,7 +1543,7 @@ pub fn load_or_build_dashboard(vault_dir: &Path, db: &Db) -> Result<DashboardDat
     if path.is_file() {
         if let Ok(raw) = fs::read_to_string(&path) {
             if let Ok(parsed) = serde_json::from_str::<DashboardData>(&raw) {
-                if parsed.schema_version >= 2
+                if parsed.schema_version >= 3
                     && (!parsed.graph.nodes.is_empty() || !vault_dir.join("graph.json").is_file())
                 {
                     return Ok(parsed);
@@ -1570,37 +1570,6 @@ fn extract_section_key(text: &str) -> Option<String> {
     sec_re.captures(text).map(|c| format!("§{}", &c[1]))
 }
 
-fn text_matches_book(text_lower: &str, book: &BookSummary) -> bool {
-    if text_lower.contains(&book.id.to_lowercase()) || text_lower.contains(&book.title.to_lowercase())
-    {
-        return true;
-    }
-    for tok in book
-        .id
-        .split('-')
-        .chain(book.title.split(|c: char| !c.is_alphanumeric()))
-    {
-        let t = tok.trim().to_lowercase();
-        if t.len() >= 4
-            && !matches!(
-                t.as_str(),
-                "introduction"
-                    | "electrodynamics"
-                    | "electromagnetism"
-                    | "quantum"
-                    | "physics"
-                    | "david"
-                    | "edition"
-                    | "press"
-            )
-            && text_lower.contains(&t)
-        {
-            return true;
-        }
-    }
-    false
-}
-
 fn is_valid_iso_date(s: &str) -> bool {
     let trimmed = s.trim();
     trimmed.len() == 10 && NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").is_ok()
@@ -1620,9 +1589,6 @@ fn extract_date_from_raw_path(rel_path: &str) -> Option<String> {
 fn build_dashboard_graph(
     scanned: &[ScannedWikiPage],
     graph_nodes: &[GraphNode],
-    books: &[BookSummary],
-    bounties: &[BountyEntry],
-    today_str: &str,
 ) -> DashboardGraph {
     let mut nodes: Vec<DashboardGraphNode> = Vec::new();
     let mut edges: Vec<DashboardGraphEdge> = Vec::new();
@@ -1655,10 +1621,8 @@ fn build_dashboard_graph(
     let mut slug_to_concept: HashMap<String, String> = HashMap::new();
     let mut title_to_concept: HashMap<String, String> = HashMap::new();
     let mut section_buckets: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut concept_texts: HashMap<String, String> = HashMap::new();
     let mut concept_meta_by_id: HashMap<String, (Option<String>, Vec<String>, Vec<String>)> =
         HashMap::new();
-    let mut book_dates: HashMap<String, BTreeSet<String>> = HashMap::new();
 
     for p in scanned {
         let cid = format!("concept:{}", p.path);
@@ -1692,27 +1656,9 @@ fn build_dashboard_graph(
             (created_at.clone(), active_dates.clone(), p.contributors.clone()),
         );
 
-        let search_blob = format!(
-            "{} {} {} {}",
-            p.title,
-            p.tags.join(" "),
-            citation.as_deref().unwrap_or(""),
-            p.body
-        )
-        .to_lowercase();
-        concept_texts.insert(cid.clone(), search_blob);
-
-        let mut cited_books: HashSet<String> = HashSet::new();
         for cstr in &p.citations {
             if let Some(sec) = extract_section_key(cstr) {
                 section_buckets.entry(sec).or_default().push(cid.clone());
-            }
-            let clower = cstr.to_lowercase();
-            for bk in books {
-                if text_matches_book(&clower, bk) {
-                    cited_books.insert(bk.id.clone());
-                    add_edge(cid.clone(), format!("book:{}", bk.id), "cites");
-                }
             }
         }
         if p.citations.is_empty() {
@@ -1720,19 +1666,6 @@ fn build_dashboard_graph(
                 if let Some(sec) = extract_section_key(cstr) {
                     section_buckets.entry(sec).or_default().push(cid.clone());
                 }
-                let clower = cstr.to_lowercase();
-                for bk in books {
-                    if text_matches_book(&clower, bk) {
-                        cited_books.insert(bk.id.clone());
-                        add_edge(cid.clone(), format!("book:{}", bk.id), "cites");
-                    }
-                }
-            }
-        }
-        for bk_id in cited_books {
-            let entry = book_dates.entry(bk_id).or_default();
-            for d in &active_dates {
-                entry.insert(d.clone());
             }
         }
 
@@ -1746,27 +1679,6 @@ fn build_dashboard_graph(
             citation,
             meta: Some(p.updated.clone()),
             created_at,
-            active_dates,
-        });
-    }
-
-    for bk in books {
-        let dates_set = book_dates.remove(&bk.id).unwrap_or_default();
-        let active_dates: Vec<String> = dates_set.into_iter().collect();
-        let created_at = active_dates
-            .first()
-            .cloned()
-            .unwrap_or_else(|| today_str.to_string());
-        nodes.push(DashboardGraphNode {
-            id: format!("book:{}", bk.id),
-            kind: "book".to_string(),
-            label: bk.title.clone(),
-            slug: Some(bk.id.clone()),
-            path: Some(format!("library/books/{}/CATALOG.md", bk.id)),
-            contributors: bk.readers.clone(),
-            citation: None,
-            meta: Some(format!("{} pp", bk.pages)),
-            created_at: Some(created_at),
             active_dates,
         });
     }
@@ -1826,10 +1738,8 @@ fn build_dashboard_graph(
         }
     }
 
-    let mut gap_slugs: Vec<String> = Vec::new();
     for (gap_slug, acc) in gap_map {
         let gap_id = format!("gap:{gap_slug}");
-        gap_slugs.push(gap_slug.clone());
         let active_dates: Vec<String> = acc.active_dates.into_iter().collect();
         let created_at = active_dates.first().cloned();
         for ref_cid in &acc.referencing_cids {
@@ -1855,52 +1765,6 @@ fn build_dashboard_graph(
         for pair in group.windows(2) {
             add_edge(pair[0].clone(), pair[1].clone(), "section");
         }
-    }
-
-    for b in bounties {
-        if b.status == "solved" {
-            continue;
-        }
-        let bid = format!("bounty:{}", b.id);
-        let b_cite_lower = b.citation.to_lowercase();
-        let b_text_lower = format!("{} {}", b.title, b.citation).to_lowercase();
-        for bk in books {
-            if text_matches_book(&b_cite_lower, bk) {
-                add_edge(bid.clone(), format!("book:{}", bk.id), "cites");
-            }
-        }
-        let b_sec = extract_section_key(&b.citation);
-        let b_id_lower = b.id.to_lowercase();
-        for (cid, blob) in &concept_texts {
-            let matches_id = blob.contains(&b_id_lower);
-            let matches_sec = b_sec
-                .as_ref()
-                .map(|s| blob.contains(&s.to_lowercase()))
-                .unwrap_or(false);
-            if matches_id || matches_sec {
-                add_edge(bid.clone(), cid.clone(), "bounty");
-            }
-        }
-        for gs in &gap_slugs {
-            let gs_lower = gs.to_lowercase();
-            let gs_spaced = gs_lower.replace('-', " ");
-            if b_text_lower.contains(&gs_lower) || b_text_lower.contains(&gs_spaced) {
-                add_edge(bid.clone(), format!("gap:{gs}"), "bounty");
-            }
-        }
-        let b_date = is_valid_iso_date(&b.created_at).then(|| b.created_at.trim().to_string());
-        nodes.push(DashboardGraphNode {
-            id: bid,
-            kind: "bounty".to_string(),
-            label: format!("{} {}", b.id, b.title),
-            slug: Some(b.id.clone()),
-            path: Some("wiki/OPEN_QUESTIONS.md".to_string()),
-            contributors: vec![b.author_id.clone()],
-            citation: Some(b.citation.clone()),
-            meta: Some(b.status.clone()),
-            created_at: b_date.clone(),
-            active_dates: b_date.into_iter().collect(),
-        });
     }
 
     DashboardGraph { nodes, edges }

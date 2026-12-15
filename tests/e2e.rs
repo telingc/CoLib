@@ -674,7 +674,7 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         >= 2);
     assert_eq!(
         dash_res["result"]["structuredContent"]["schema_version"],
-        2
+        3
     );
     assert_eq!(
         dash_res["result"]["structuredContent"]["heatmap"]
@@ -687,11 +687,15 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .as_array()
         .unwrap()
         .is_empty());
-    assert!(dash_res["result"]["structuredContent"]["graph"]["nodes"]
+    let graph_nodes = dash_res["result"]["structuredContent"]["graph"]["nodes"]
         .as_array()
-        .unwrap()
+        .unwrap();
+    assert!(graph_nodes
         .iter()
         .any(|n| n["kind"] == "gap" && n["slug"] == "gauss-law"));
+    assert!(graph_nodes
+        .iter()
+        .all(|n| n["kind"] == "concept" || n["kind"] == "gap"));
     assert!(dash_res["result"]["content"][0]["text"]
         .as_str()
         .unwrap()

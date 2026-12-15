@@ -14,7 +14,7 @@ const dates = recentDates(252);
 const d = (ago: number) => dates[dates.length - 1 - ago] ?? dates[0];
 
 export const FALLBACK_DASHBOARD: DashboardData = {
-  schema_version: 2,
+  schema_version: 3,
   today: d(0),
   streak: 5,
   members: [
@@ -178,18 +178,6 @@ export const FALLBACK_DASHBOARD: DashboardData = {
   graph: {
     nodes: [
       {
-        id: "book:griffiths-introduction-to-electrodynamics-4e",
-        kind: "book",
-        label: "Griffiths 4e",
-        slug: "griffiths-introduction-to-electrodynamics-4e",
-        path: "library/books/griffiths-introduction-to-electrodynamics-4e/CATALOG.md",
-        contributors: ["conway"],
-        citation: null,
-        meta: "623 pp",
-        created_at: d(7),
-        active_dates: [d(7)],
-      },
-      {
         id: "concept:wiki/electric-potential.md",
         kind: "concept",
         label: "Electric Potential",
@@ -224,6 +212,30 @@ export const FALLBACK_DASHBOARD: DashboardData = {
         meta: d(1),
         created_at: d(1),
         active_dates: [d(1), d(0)],
+      },
+      {
+        id: "concept:wiki/gauss-law.md",
+        kind: "concept",
+        label: "Gauss Law",
+        slug: "gauss-law",
+        path: "wiki/gauss-law.md",
+        contributors: ["xavier"],
+        citation: "《Griffiths 4e》§2.2",
+        meta: d(3),
+        created_at: d(3),
+        active_dates: [d(3)],
+      },
+      {
+        id: "concept:wiki/multipole-expansion.md",
+        kind: "concept",
+        label: "Multipole Expansion",
+        slug: "multipole-expansion",
+        path: "wiki/multipole-expansion.md",
+        contributors: ["yukawa"],
+        citation: "《Griffiths 4e》§3.4",
+        meta: d(1),
+        created_at: d(1),
+        active_dates: [d(1)],
       },
       {
         id: "concept:wiki/boundary-conditions-uniqueness-theorems.md",
@@ -261,41 +273,12 @@ export const FALLBACK_DASHBOARD: DashboardData = {
         created_at: d(1),
         active_dates: [d(1)],
       },
-      {
-        id: "bounty:Q-001",
-        kind: "bounty",
-        label: "Q-001 无限长带电直线参考点",
-        slug: "Q-001",
-        path: "wiki/OPEN_QUESTIONS.md",
-        contributors: ["xavier"],
-        citation: "《Griffiths 4e》§2.3.1, p.81",
-        meta: "open",
-        created_at: d(1),
-        active_dates: [d(1)],
-      },
-      {
-        id: "bounty:Q-002",
-        kind: "bounty",
-        label: "Q-002 镜像法边界条件唯一性",
-        slug: "Q-002",
-        path: "wiki/OPEN_QUESTIONS.md",
-        contributors: ["yukawa"],
-        citation: "《Griffiths 4e》§3.2.1, p.124",
-        meta: "open",
-        created_at: d(2),
-        active_dates: [d(2)],
-      },
     ],
     edges: [
       {
         source: "concept:wiki/electric-potential.md",
-        target: "book:griffiths-introduction-to-electrodynamics-4e",
-        kind: "cites",
-      },
-      {
-        source: "concept:wiki/infinite-line-reference.md",
-        target: "book:griffiths-introduction-to-electrodynamics-4e",
-        kind: "cites",
+        target: "concept:wiki/gauss-law.md",
+        kind: "wikilink",
       },
       {
         source: "concept:wiki/electric-potential.md",
@@ -318,19 +301,9 @@ export const FALLBACK_DASHBOARD: DashboardData = {
         kind: "gap",
       },
       {
-        source: "concept:wiki/method-of-images.md",
+        source: "concept:wiki/multipole-expansion.md",
         target: "gap:multipole-quadrupole",
         kind: "gap",
-      },
-      {
-        source: "bounty:Q-001",
-        target: "concept:wiki/infinite-line-reference.md",
-        kind: "bounty",
-      },
-      {
-        source: "bounty:Q-002",
-        target: "concept:wiki/method-of-images.md",
-        kind: "bounty",
       },
     ],
   },

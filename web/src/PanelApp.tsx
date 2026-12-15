@@ -696,14 +696,12 @@ export function PanelApp() {
           canAttachContext={hostCaps.canUpdateModelContext}
           onSelectNode={setSelectedNodeId}
           onInspect={handleInspectPath}
-          onOpenBook={(bookSlug) => handleOpenPdf(bookSlug)}
           onOpenGapBounty={handleOpenGapModal}
           onAttachContext={(label, text) => void attachModelContext(label, text)}
           onEnterExplore={(slug) => {
             setExploreFocusSlug(slug);
             setActiveMode("explore");
           }}
-          onAction={(txt) => void sendUserAction(txt)}
         />
 
         {gapModalSlug && (
@@ -782,8 +780,25 @@ export function PanelApp() {
               isDark={isDark}
               compact={!isWide}
               onSelectBounty={(bid) => {
-                setActiveBountyId((prev) => (prev === bid ? null : bid));
-                setSelectedNodeId(`bounty:${bid}`);
+                const nextActive = activeBountyId === bid ? null : bid;
+                setActiveBountyId(nextActive);
+                if (!nextActive) {
+                  setSelectedNodeId(null);
+                  return;
+                }
+                const bounty = (activeData.bounties || []).find((b) => b.id === bid);
+                if (!bounty) return;
+                const bSec = bounty.citation?.match(/§\s*(\d+(?:\.\d+)?)/)?.[1];
+                const bText = `${bounty.title} ${bounty.citation}`.toLowerCase();
+                const match = (activeData.graph?.nodes || []).find((n) => {
+                  if (n.kind !== "concept" && n.kind !== "gap") return false;
+                  const slug = (n.slug ?? "").toLowerCase();
+                  const slugSpaced = slug.replace(/-/g, " ");
+                  if (slug && (bText.includes(slug) || bText.includes(slugSpaced))) return true;
+                  if (bSec && n.citation && n.citation.includes(`§${bSec}`)) return true;
+                  return false;
+                });
+                setSelectedNodeId(match ? match.id : null);
               }}
               onClaim={(bid) =>
                 void sendUserAction(

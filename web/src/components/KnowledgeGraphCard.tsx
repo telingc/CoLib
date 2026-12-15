@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeftRight, BookOpen, Compass, PlusCircle, Sparkles } from "lucide-react";
+import { ArrowLeftRight, Compass, PlusCircle, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type {
   DashboardGraph,
+  DashboardGraphEdge,
   DashboardGraphNode,
   DashboardMember,
 } from "@/lib/types";
@@ -21,53 +22,36 @@ interface KnowledgeGraphCardProps {
   canAttachContext?: boolean;
   onSelectNode?: (nodeId: string | null) => void;
   onInspect?: (path: string) => void;
-  onOpenBook?: (bookSlug: string) => void;
   onOpenGapBounty?: (gapSlug: string) => void;
   onAttachContext?: (label: string, text: string) => void;
   onEnterExplore?: (focusSlug?: string) => void;
-  onAction?: (promptText: string) => void;
 }
 
 interface PositionedNode {
   node: DashboardGraphNode;
+  col: number;
   x: number;
   y: number;
   isHub: boolean;
 }
+
+const COLS = 3;
+const COL_TIE_ORDER = [1, 0, 2];
 
 function shortLabel(label: string, maxLen: number): string {
   const clean = label.replace(/^导读：/, "").trim();
   return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
 }
 
-function bezierPath(x1: number, y1: number, x2: number, y2: number): string {
-  const dy = y2 - y1;
-  const dx = x2 - x1;
-  const bend = Math.min(64, Math.max(22, Math.abs(dy) * 0.42 + Math.abs(dx) * 0.16));
-  const cy1 = y1 + (dy >= 0 ? bend : -bend) * 0.65;
-  const cy2 = y2 - (dy >= 0 ? bend : -bend) * 0.65;
-  return `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx * 0.18).toFixed(1)} ${cy1.toFixed(1)}, ${(x2 - dx * 0.18).toFixed(1)} ${cy2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+function crossColBezier(x1: number, y1: number, x2: number, y2: number): string {
+  const midY = (y1 + y2) * 0.5;
+  return `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${x1.toFixed(1)} ${midY.toFixed(1)}, ${x2.toFixed(1)} ${midY.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
 }
 
-function spreadVerticalSlots(items: Array<{ id: string; desiredY: number }>, minGap: number, minY: number, maxY: number): Record<string, number> {
-  const sorted = [...items].sort((a, b) => a.desiredY - b.desiredY);
-  const ys = sorted.map((it) => Math.max(minY, Math.min(maxY, it.desiredY)));
-  for (let i = 1; i < ys.length; i++) {
-    if (ys[i] - ys[i - 1] < minGap) {
-      ys[i] = ys[i - 1] + minGap;
-    }
-  }
-  for (let i = ys.length - 1; i >= 0; i--) {
-    if (ys[i] > maxY) ys[i] = maxY;
-    if (i > 0 && ys[i] - ys[i - 1] < minGap) {
-      ys[i - 1] = ys[i] - minGap;
-    }
-  }
-  const out: Record<string, number> = {};
-  sorted.forEach((it, idx) => {
-    out[it.id] = Math.max(minY, Math.min(maxY, ys[idx]));
-  });
-  return out;
+function edgeWeight(kind: string): number {
+  if (kind === "wikilink") return 3;
+  if (kind === "section") return 2;
+  return 1;
 }
 
 export function KnowledgeGraphCard({
@@ -82,14 +66,30 @@ export function KnowledgeGraphCard({
   canAttachContext = false,
   onSelectNode,
   onInspect,
-  onOpenBook,
   onOpenGapBounty,
   onAttachContext,
   onEnterExplore,
-  onAction,
 }: KnowledgeGraphCardProps) {
-  const nodes = useMemo(() => graph?.nodes ?? [], [graph]);
-  const edges = useMemo(() => graph?.edges ?? [], [graph]);
+  const wikiNodes = useMemo(
+    () =>
+      (graph?.nodes ?? []).filter(
+        (n) => n.kind === "concept" || n.kind === "gap",
+      ),
+    [graph],
+  );
+
+  const wikiNodeIds = useMemo(
+    () => new Set(wikiNodes.map((n) => n.id)),
+    [wikiNodes],
+  );
+
+  const wikiEdges = useMemo(
+    () =>
+      (graph?.edges ?? []).filter(
+        (e) => wikiNodeIds.has(e.source) && wikiNodeIds.has(e.target),
+      ),
+    [graph, wikiNodeIds],
+  );
 
   const [internalSelectedId, setInternalSelectedId] = useState<string>("");
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -103,112 +103,130 @@ export function KnowledgeGraphCard({
 
   const degreeMap = useMemo(() => {
     const deg: Record<string, number> = {};
-    for (const e of edges) {
+    for (const e of wikiEdges) {
       deg[e.source] = (deg[e.source] || 0) + 1;
       deg[e.target] = (deg[e.target] || 0) + 1;
     }
     return deg;
-  }, [edges]);
+  }, [wikiEdges]);
 
-  const width = compact ? 380 : 680;
-  const rowH = compact ? 54 : 58;
+  const width = compact ? 360 : 640;
 
-  const { positioned, svgHeight, trunkPoints } = useMemo(() => {
-    const books = nodes.filter((n) => n.kind === "book");
-    const bounties = nodes.filter((n) => n.kind === "bounty");
-    const growth = nodes
-      .filter((n) => n.kind === "concept" || n.kind === "gap")
-      .sort((a, b) => {
-        const da = a.created_at || a.meta || "0000-00-00";
-        const db = b.created_at || b.meta || "0000-00-00";
-        if (da !== db) return da.localeCompare(db);
-        if (a.kind !== b.kind) return a.kind === "concept" ? -1 : 1;
-        return a.label.localeCompare(b.label);
-      });
+  const {
+    positioned,
+    svgHeight,
+    railSegments,
+    backboneSegments,
+  } = useMemo(() => {
+    const sorted = [...wikiNodes].sort((a, b) => {
+      const da = a.created_at || a.meta || "0000-00-00";
+      const db = b.created_at || b.meta || "0000-00-00";
+      if (db !== da) return db.localeCompare(da);
+      if (a.kind !== b.kind) return a.kind === "concept" ? -1 : 1;
+      return a.label.localeCompare(b.label);
+    });
 
-    const totalRows = Math.max(growth.length, books.length, bounties.length, 1);
-    const height = Math.max(256, totalRows * rowH + 64);
+    const colXs = [width * 0.22, width * 0.5, width * 0.78];
+    const rowStep = 48;
+    const topPad = 34;
+    const height = Math.max(
+      240,
+      topPad + Math.max(0, sorted.length - 1) * rowStep + 38,
+    );
 
+    // Adjacency lookup for lane-affinity placement
+    const adj: Record<string, Array<{ other: string; weight: number }>> = {};
+    for (const e of wikiEdges as DashboardGraphEdge[]) {
+      const w = edgeWeight(e.kind);
+      (adj[e.source] ??= []).push({ other: e.target, weight: w });
+      (adj[e.target] ??= []).push({ other: e.source, weight: w });
+    }
+
+    const colCounts = [0, 0, 0];
+    const placedCol: Record<string, number> = {};
+    const placedRow: Record<string, number> = {};
     const map: Record<string, PositionedNode> = {};
-    const centerX = compact ? width * 0.52 : width * 0.5;
-    const laneOffsets = compact ? [0, -56, 56, -28, 34] : [0, -112, 112, -58, 66];
-    const stemCoords: Array<{ id: string; x: number; y: number }> = [];
+    const colNodes: Array<Array<{ x: number; y: number; kind: string }>> = [
+      [],
+      [],
+      [],
+    ];
 
-    // Oldest at the bottom -> newest growing upward at the top
-    const topPad = 36;
-    const bottomY = height - 34;
-    const usableSpan = Math.max(120, bottomY - topPad);
+    sorted.forEach((node, idx) => {
+      const minLoad = Math.min(...colCounts);
 
-    growth.forEach((node, idx) => {
-      const t = growth.length <= 1 ? 0.5 : idx / (growth.length - 1);
-      const y = bottomY - t * usableSpan;
-      const lane =
-        node.kind === "gap"
-          ? idx % 2 === 0
-            ? laneOffsets[2] + (compact ? 14 : 26)
-            : laneOffsets[1] - (compact ? 12 : 24)
-          : laneOffsets[idx % laneOffsets.length];
-      const x = centerX + lane;
-      const isHub = (degreeMap[node.id] || 0) >= 3 || node.contributors.length >= 2;
-      map[node.id] = { node, x, y, isHub };
-      if (node.kind === "concept") {
-        stemCoords.push({ id: node.id, x, y });
+      let prefCol: number | null = null;
+      let bestScore = -1;
+      let bestRowDist = Infinity;
+      for (const nb of adj[node.id] ?? []) {
+        const nbCol = placedCol[nb.other];
+        if (nbCol === undefined) continue;
+        const rowDist = Math.abs(idx - (placedRow[nb.other] ?? idx));
+        if (
+          nb.weight > bestScore ||
+          (nb.weight === bestScore && rowDist < bestRowDist)
+        ) {
+          bestScore = nb.weight;
+          bestRowDist = rowDist;
+          prefCol = nbCol;
+        }
       }
+
+      let col: number;
+      if (prefCol !== null && colCounts[prefCol] <= minLoad + 2) {
+        col = prefCol;
+      } else {
+        col = COL_TIE_ORDER.reduce((best, c) =>
+          colCounts[c] < colCounts[best] ? c : best,
+        );
+      }
+
+      colCounts[col] += 1;
+      placedCol[node.id] = col;
+      placedRow[node.id] = idx;
+
+      const x = colXs[col];
+      const y = topPad + idx * rowStep;
+      const isHub =
+        (degreeMap[node.id] || 0) >= 3 || node.contributors.length >= 2;
+      map[node.id] = { node, col, x, y, isHub };
+      colNodes[col].push({ x, y, kind: node.kind });
     });
 
-    const bookX = compact ? 34 : 68;
-    const desiredBooks = books.map((bk, idx) => {
-      const linkedYs = edges
-        .filter((e) => e.source === bk.id || e.target === bk.id)
-        .map((e) => (e.source === bk.id ? map[e.target]?.y : map[e.source]?.y))
-        .filter((v): v is number => typeof v === "number");
-      const avgY =
-        linkedYs.length > 0
-          ? linkedYs.reduce((a, b) => a + b, 0) / linkedYs.length
-          : bottomY - ((idx + 0.5) / Math.max(1, books.length)) * usableSpan * 0.7;
-      return { id: bk.id, desiredY: avgY };
-    });
-    const bookYs = spreadVerticalSlots(desiredBooks, 44, 34, height - 34);
-    books.forEach((bk) => {
-      map[bk.id] = {
-        node: bk,
-        x: bookX,
-        y: bookYs[bk.id] ?? height * 0.5,
-        isHub: false,
-      };
-    });
+    const rails: Array<{ x: number; y1: number; y2: number }> = [];
+    const backbones: Array<{ x: number; y1: number; y2: number }> = [];
+    for (let c = 0; c < COLS; c++) {
+      const list = colNodes[c];
+      if (list.length >= 2) {
+        rails.push({
+          x: colXs[c],
+          y1: list[0].y,
+          y2: list[list.length - 1].y,
+        });
+      }
+      const conceptsInCol = list.filter((it) => it.kind === "concept");
+      for (let i = 0; i < conceptsInCol.length - 1; i++) {
+        backbones.push({
+          x: conceptsInCol[i].x,
+          y1: conceptsInCol[i].y,
+          y2: conceptsInCol[i + 1].y,
+        });
+      }
+    }
 
-    const bountyX = compact ? width - 32 : width - 66;
-    const desiredBounties = bounties.map((b, idx) => {
-      const linkedYs = edges
-        .filter((e) => e.source === b.id || e.target === b.id)
-        .map((e) => (e.source === b.id ? map[e.target]?.y : map[e.source]?.y))
-        .filter((v): v is number => typeof v === "number");
-      const avgY =
-        linkedYs.length > 0
-          ? linkedYs.reduce((a, c) => a + c, 0) / linkedYs.length
-          : topPad + ((idx + 0.5) / Math.max(1, bounties.length)) * usableSpan * 0.7;
-      return { id: b.id, desiredY: avgY };
-    });
-    const bountyYs = spreadVerticalSlots(desiredBounties, 42, 34, height - 34);
-    bounties.forEach((b) => {
-      map[b.id] = {
-        node: b,
-        x: bountyX,
-        y: bountyYs[b.id] ?? height * 0.35,
-        isHub: false,
-      };
-    });
+    return {
+      positioned: map,
+      svgHeight: height,
+      railSegments: rails,
+      backboneSegments: backbones,
+    };
+  }, [wikiNodes, wikiEdges, degreeMap, width]);
 
-    return { positioned: map, svgHeight: height, trunkPoints: stemCoords };
-  }, [nodes, edges, degreeMap, width, rowH, compact]);
-
-  // Keep the newest top growth tips visible when the graph updates
   useEffect(() => {
     if (scrollWrapRef.current) {
       scrollWrapRef.current.scrollTop = 0;
     }
-  }, [nodes.length]);
+  }, [wikiNodes.length]);
 
   const effectiveSelectedId = useMemo(() => {
     if (selectedId && positioned[selectedId]) return selectedId;
@@ -220,12 +238,12 @@ export function KnowledgeGraphCard({
     const focusId = hoveredId || effectiveSelectedId;
     if (!focusId) return set;
     set.add(focusId);
-    for (const e of edges) {
+    for (const e of wikiEdges) {
       if (e.source === focusId) set.add(e.target);
       if (e.target === focusId) set.add(e.source);
     }
     return set;
-  }, [edges, effectiveSelectedId, hoveredId]);
+  }, [wikiEdges, effectiveSelectedId, hoveredId]);
 
   const selectedNode = effectiveSelectedId
     ? positioned[effectiveSelectedId]?.node
@@ -240,8 +258,8 @@ export function KnowledgeGraphCard({
 
   const hasDateMatch = useMemo(() => {
     if (!activeDate) return false;
-    return nodes.some((n) => n.active_dates?.includes(activeDate));
-  }, [nodes, activeDate]);
+    return wikiNodes.some((n) => n.active_dates?.includes(activeDate));
+  }, [wikiNodes, activeDate]);
 
   return (
     <section
@@ -251,13 +269,13 @@ export function KnowledgeGraphCard({
         compact ? "space-y-2 p-2.5" : "space-y-2.5 p-3.5",
       )}
     >
-      {nodes.length === 0 ? (
+      {wikiNodes.length === 0 ? (
         <div
           onClick={() => onEnterExplore?.()}
           className="flex h-44 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg bg-muted/25 text-xs text-muted-foreground transition-colors hover:bg-muted/40"
         >
           <Compass className="size-4 opacity-70" />
-          <span>暂无知识节点 · 点击进入探索大陆</span>
+          <span>暂无 Wiki 知识节点 · 点击进入探索大陆</span>
         </div>
       ) : (
         <>
@@ -290,7 +308,7 @@ export function KnowledgeGraphCard({
                 className="block w-full select-none"
               >
                 <defs>
-                  {nodes.map((node) => {
+                  {wikiNodes.map((node) => {
                     if (node.contributors.length < 2) return null;
                     const colors = node.contributors
                       .map((id) => memberMap[id])
@@ -329,31 +347,42 @@ export function KnowledgeGraphCard({
                   onClick={() => onEnterExplore?.()}
                 />
 
-                {/* Upward chronological trunk (straight line segments bottom -> top) */}
-                {trunkPoints.length >= 2 &&
-                  trunkPoints.slice(0, -1).map((pt, idx) => {
-                    const next = trunkPoints[idx + 1];
-                    return (
-                      <line
-                        key={`stem-${pt.id}-${next.id}`}
-                        x1={pt.x}
-                        y1={pt.y}
-                        x2={next.x}
-                        y2={next.y}
-                        stroke="currentColor"
-                        strokeWidth={1.1}
-                        className="pointer-events-none text-foreground/12"
-                      />
-                    );
-                  })}
+                {/* Fixed 3-column faint vertical guide rails */}
+                {railSegments.map((r, idx) => (
+                  <line
+                    key={`rail-${idx}`}
+                    x1={r.x}
+                    y1={r.y1}
+                    x2={r.x}
+                    y2={r.y2}
+                    stroke="currentColor"
+                    strokeWidth={1}
+                    className="pointer-events-none text-foreground/8"
+                  />
+                ))}
 
-                {/* Cross-branch curved links (Bezier curves + dashed gaps/bounties) */}
-                {edges.map((e, idx) => {
+                {/* Within-column vertical backbone segments (straight vertical lines) */}
+                {backboneSegments.map((seg, idx) => (
+                  <line
+                    key={`bb-${idx}`}
+                    x1={seg.x}
+                    y1={seg.y1}
+                    x2={seg.x}
+                    y2={seg.y2}
+                    stroke="currentColor"
+                    strokeWidth={1.2}
+                    className="pointer-events-none text-foreground/18"
+                  />
+                ))}
+
+                {/* Wiki edges: straight vertical within same column, S-curve cubic Bezier across columns */}
+                {wikiEdges.map((e, idx) => {
                   const s = positioned[e.source];
                   const t = positioned[e.target];
                   if (!s || !t) return null;
                   const focusId = hoveredId || effectiveSelectedId;
-                  const touchesFocus = e.source === focusId || e.target === focusId;
+                  const touchesFocus =
+                    e.source === focusId || e.target === focusId;
                   const memberDim =
                     activeMember &&
                     !isNodeVisibleByMember(s.node) &&
@@ -363,35 +392,53 @@ export function KnowledgeGraphCard({
                     ((s.node.active_dates?.includes(activeDate) ?? false) ||
                       (t.node.active_dates?.includes(activeDate) ?? false));
 
+                  const dash =
+                    e.kind === "gap"
+                      ? "4 3"
+                      : e.kind === "section"
+                        ? "2 2"
+                        : undefined;
+                  const cls = cn(
+                    "pointer-events-none transition-opacity duration-150",
+                    touchesFocus || dateHighlight
+                      ? "text-foreground/75"
+                      : e.kind === "gap"
+                        ? "text-muted-foreground/45"
+                        : "text-border",
+                    memberDim && "opacity-15",
+                  );
+
+                  if (s.col === t.col) {
+                    return (
+                      <line
+                        key={`${e.source}-${e.target}-${idx}`}
+                        x1={s.x}
+                        y1={s.y}
+                        x2={t.x}
+                        y2={t.y}
+                        stroke="currentColor"
+                        strokeDasharray={dash}
+                        strokeWidth={touchesFocus || dateHighlight ? 1.8 : 1.15}
+                        className={cls}
+                      />
+                    );
+                  }
+
                   return (
                     <path
                       key={`${e.source}-${e.target}-${idx}`}
-                      d={bezierPath(s.x, s.y, t.x, t.y)}
+                      d={crossColBezier(s.x, s.y, t.x, t.y)}
                       fill="none"
                       stroke="currentColor"
-                      strokeDasharray={
-                        e.kind === "gap" || e.kind === "bounty"
-                          ? "4 3"
-                          : e.kind === "section"
-                            ? "2 2"
-                            : undefined
-                      }
-                      strokeWidth={touchesFocus || dateHighlight ? 1.75 : 1}
-                      className={cn(
-                        "pointer-events-none transition-opacity duration-150",
-                        touchesFocus || dateHighlight
-                          ? "text-foreground/70"
-                          : e.kind === "gap"
-                            ? "text-muted-foreground/45"
-                            : "text-border",
-                        memberDim && "opacity-15",
-                      )}
+                      strokeDasharray={dash}
+                      strokeWidth={touchesFocus || dateHighlight ? 1.8 : 1.15}
+                      className={cls}
                     />
                   );
                 })}
 
-                {/* Nodes */}
-                {nodes.map((node) => {
+                {/* Wiki nodes (concepts + unresolved gaps only) */}
+                {wikiNodes.map((node) => {
                   const pos = positioned[node.id];
                   if (!pos) return null;
                   const isSel = node.id === effectiveSelectedId;
@@ -400,7 +447,9 @@ export function KnowledgeGraphCard({
                   const dateMatch = Boolean(
                     activeDate && node.active_dates?.includes(activeDate),
                   );
-                  const memberDimmed = Boolean(activeMember && !isNodeVisibleByMember(node));
+                  const memberDimmed = Boolean(
+                    activeMember && !isNodeVisibleByMember(node),
+                  );
                   const focusDimmed =
                     Boolean(hoveredId || effectiveSelectedId) &&
                     !isNeighbor &&
@@ -409,8 +458,7 @@ export function KnowledgeGraphCard({
                     !hoveredId &&
                     !effectiveSelectedId &&
                     hasDateMatch &&
-                    !dateMatch &&
-                    node.kind !== "book";
+                    !dateMatch;
                   const dimmed = memberDimmed || focusDimmed || dateDimmed;
 
                   const gradId = `grad-${node.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
@@ -426,7 +474,13 @@ export function KnowledgeGraphCard({
                     node.contributors.length >= 2 &&
                     node.contributors.filter((id) => memberMap[id]).length >= 2;
                   const fillColor = hasCoAuthors ? `url(#${gradId})` : memberColor;
-                  const baseR = pos.isHub ? (compact ? 7.5 : 8.5) : compact ? 5.8 : 6.8;
+                  const baseR = pos.isHub
+                    ? compact
+                      ? 7.5
+                      : 8.5
+                    : compact
+                      ? 5.8
+                      : 6.8;
 
                   return (
                     <g
@@ -438,12 +492,16 @@ export function KnowledgeGraphCard({
                       }}
                       onMouseEnter={() => setHoveredId(node.id)}
                       onMouseLeave={() =>
-                        setHoveredId((prev) => (prev === node.id ? null : prev))
+                        setHoveredId((prev) =>
+                          prev === node.id ? null : prev,
+                        )
                       }
                       tabIndex={0}
                       onFocus={() => setHoveredId(node.id)}
                       onBlur={() =>
-                        setHoveredId((prev) => (prev === node.id ? null : prev))
+                        setHoveredId((prev) =>
+                          prev === node.id ? null : prev,
+                        )
                       }
                       className={cn(
                         "cursor-pointer outline-none transition-opacity duration-150",
@@ -452,7 +510,6 @@ export function KnowledgeGraphCard({
                     >
                       <circle r={compact ? 14 : 17} fill="transparent" />
 
-                      {/* Heatmap date cross-highlight pulse ring */}
                       {dateMatch && (
                         <circle
                           r={baseR + 5.5}
@@ -461,38 +518,6 @@ export function KnowledgeGraphCard({
                           strokeOpacity={0.75}
                           strokeWidth={1.4}
                         />
-                      )}
-
-                      {node.kind === "book" && (
-                        <>
-                          {isSel && (
-                            <rect
-                              x={-11}
-                              y={-11}
-                              width={22}
-                              height={22}
-                              rx={6}
-                              className="fill-none stroke-foreground/75"
-                              strokeWidth={1.3}
-                            />
-                          )}
-                          <rect
-                            x={-8}
-                            y={-8}
-                            width={16}
-                            height={16}
-                            rx={4}
-                            className="fill-card stroke-foreground/65"
-                            strokeWidth={isSel || isHovered ? 1.8 : 1.2}
-                          />
-                          <text
-                            textAnchor="middle"
-                            dy="0.34em"
-                            className="pointer-events-none fill-foreground font-mono text-[8px] font-semibold"
-                          >
-                            B
-                          </text>
-                        </>
                       )}
 
                       {node.kind === "concept" && (
@@ -540,28 +565,8 @@ export function KnowledgeGraphCard({
                           />
                           <circle
                             r={2}
-                            className="fill-muted-foreground/60 pointer-events-none"
+                            className="pointer-events-none fill-muted-foreground/60"
                           />
-                        </>
-                      )}
-
-                      {node.kind === "bounty" && (
-                        <>
-                          <circle
-                            r={compact ? 7 : 8.5}
-                            fill="var(--background)"
-                            stroke={memberColor}
-                            strokeWidth={isSel || isHovered ? 1.9 : 1.35}
-                            strokeDasharray="3 2"
-                          />
-                          <text
-                            textAnchor="middle"
-                            dy="0.34em"
-                            fill={memberColor}
-                            className="pointer-events-none font-mono text-[9px] font-bold"
-                          >
-                            ?
-                          </text>
                         </>
                       )}
                     </g>
@@ -615,13 +620,7 @@ export function KnowledgeGraphCard({
                   variant="secondary"
                   className="shrink-0 px-1.5 py-0 font-mono text-[10px]"
                 >
-                  {selectedNode.kind === "book"
-                    ? "教材"
-                    : selectedNode.kind === "bounty"
-                      ? "悬赏"
-                      : selectedNode.kind === "gap"
-                        ? "缺口"
-                        : "概念"}
+                  {selectedNode.kind === "gap" ? "缺口" : "概念"}
                 </Badge>
                 <span className="truncate text-xs font-medium">
                   {selectedNode.label}
@@ -667,20 +666,6 @@ export function KnowledgeGraphCard({
                     </Button>
                   )}
 
-                {onOpenBook && selectedNode.kind === "book" && (
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    className="h-6 gap-1 px-2 text-[11px]"
-                    onClick={() =>
-                      onOpenBook(selectedNode.id.replace(/^book:/, ""))
-                    }
-                  >
-                    <BookOpen className="size-3" />
-                    打开 PDF
-                  </Button>
-                )}
-
                 {onOpenGapBounty && selectedNode.kind === "gap" && (
                   <Button
                     variant="secondary"
@@ -692,21 +677,6 @@ export function KnowledgeGraphCard({
                   >
                     <PlusCircle className="size-3" />
                     发起悬赏
-                  </Button>
-                )}
-
-                {onAction && selectedNode.kind === "bounty" && (
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    className="h-6 px-2 text-[11px]"
-                    onClick={() =>
-                      onAction(
-                        `请帮我调取 ${selectedNode.label} 的关联资料，我想接榜解答。`,
-                      )
-                    }
-                  >
-                    接榜
                   </Button>
                 )}
               </div>

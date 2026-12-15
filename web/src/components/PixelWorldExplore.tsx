@@ -187,8 +187,13 @@ function getPalette(isDark: boolean): Palette {
 }
 
 function buildWorldLayout(data: DashboardData): WorldLayout {
-  const rawNodes = data.graph?.nodes ?? [];
-  const edges = data.graph?.edges ?? [];
+  const rawNodes = (data.graph?.nodes ?? []).filter(
+    (n) => n.kind === "concept" || n.kind === "gap",
+  );
+  const rawNodeIds = new Set(rawNodes.map((n) => n.id));
+  const edges = (data.graph?.edges ?? []).filter(
+    (e) => rawNodeIds.has(e.source) && rawNodeIds.has(e.target),
+  );
   const deg: Record<string, number> = {};
   for (const e of edges) {
     deg[e.source] = (deg[e.source] || 0) + 1;
@@ -206,9 +211,7 @@ function buildWorldLayout(data: DashboardData): WorldLayout {
   const byId: Record<string, PlacedLandmark> = {};
 
   const concepts = ordered.filter((n) => n.kind === "concept");
-  const books = ordered.filter((n) => n.kind === "book");
   const gaps = ordered.filter((n) => n.kind === "gap");
-  const bounties = ordered.filter((n) => n.kind === "bounty");
 
   // Place concepts in golden-angle outward expansion by age
   concepts.forEach((node, idx) => {
@@ -221,22 +224,6 @@ function buildWorldLayout(data: DashboardData): WorldLayout {
       node,
       wx,
       wy,
-      degree: deg[node.id] || 0,
-      bornDate: node.created_at || data.today,
-    };
-    landmarks.push(lm);
-    byId[node.id] = lm;
-  });
-
-  // Place books on northern/western highland ridge
-  books.forEach((node, idx) => {
-    const h = hashStr(node.id);
-    const angle = -Math.PI * 0.72 + idx * 0.65 + ((h % 40) / 40) * 0.25;
-    const radius = 138 + idx * 44;
-    const lm: PlacedLandmark = {
-      node,
-      wx: Math.round(Math.cos(angle) * radius),
-      wy: Math.round(Math.sin(angle) * radius * 0.85),
       degree: deg[node.id] || 0,
       bornDate: node.created_at || data.today,
     };
@@ -259,31 +246,6 @@ function buildWorldLayout(data: DashboardData): WorldLayout {
       const dir = Math.atan2(avgY || 0.2, avgX || 0.8) + (((h % 60) - 30) * Math.PI) / 180;
       wx = Math.round(avgX + Math.cos(dir) * 105);
       wy = Math.round(avgY + Math.sin(dir) * 95);
-    }
-    const lm: PlacedLandmark = {
-      node,
-      wx,
-      wy,
-      degree: deg[node.id] || 0,
-      bornDate: node.created_at || data.today,
-    };
-    landmarks.push(lm);
-    byId[node.id] = lm;
-  });
-
-  // Place bounty notice posts next to linked targets
-  bounties.forEach((node, idx) => {
-    const linked = edges
-      .filter((e) => e.source === node.id || e.target === node.id)
-      .map((e) => (e.source === node.id ? byId[e.target] : byId[e.source]))
-      .filter(Boolean);
-    const h = hashStr(node.id);
-    const a = ((h % 360) * Math.PI) / 180;
-    let wx = Math.round(Math.cos(a) * (120 + idx * 40));
-    let wy = Math.round(Math.sin(a) * (100 + idx * 35));
-    if (linked.length > 0) {
-      wx = Math.round(linked[0].wx + Math.cos(a) * 68);
-      wy = Math.round(linked[0].wy + Math.sin(a) * 64);
     }
     const lm: PlacedLandmark = {
       node,
@@ -731,7 +693,9 @@ export function PixelWorldExplore({
   const timelineDates = useMemo(() => {
     const set = new Set<string>();
     for (const n of data.graph?.nodes ?? []) {
-      if (n.created_at) set.add(n.created_at);
+      if ((n.kind === "concept" || n.kind === "gap") && n.created_at) {
+        set.add(n.created_at);
+      }
     }
     for (const d of data.heatmap ?? []) {
       if (d.entries.length > 0) set.add(d.date);
