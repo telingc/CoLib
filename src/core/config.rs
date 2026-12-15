@@ -11,6 +11,7 @@ pub struct AppConfig {
     pub vault_dir: PathBuf,
     pub pdf_dir: PathBuf,
     pub db_path: PathBuf,
+    pub prompts_dir: PathBuf,
     pub git_remote: Option<String>,
     pub git_branch: String,
     pub git_auto_push: bool,
@@ -54,6 +55,11 @@ impl AppConfig {
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| data_dir.join("state.db"));
+        let prompts_dir = env::var("COLIB_PROMPTS_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| data_dir.join("prompts"));
 
         let git_remote = env::var("COLIB_GIT_REMOTE")
             .ok()
@@ -87,6 +93,7 @@ impl AppConfig {
             vault_dir,
             pdf_dir,
             db_path,
+            prompts_dir,
             git_remote,
             git_branch,
             git_auto_push,
@@ -104,6 +111,14 @@ impl AppConfig {
         })
     }
 
+    pub fn with_data_dir(&mut self, data_dir: PathBuf) {
+        self.vault_dir = data_dir.join("vault");
+        self.pdf_dir = data_dir.join("library").join("pdfs");
+        self.db_path = data_dir.join("state.db");
+        self.prompts_dir = data_dir.join("prompts");
+        self.data_dir = data_dir;
+    }
+
     pub fn for_test(base_dir: PathBuf) -> Self {
         Self {
             host: "127.0.0.1".to_string(),
@@ -113,6 +128,7 @@ impl AppConfig {
             vault_dir: base_dir.join("vault"),
             pdf_dir: base_dir.join("library").join("pdfs"),
             db_path: base_dir.join("state.db"),
+            prompts_dir: base_dir.join("prompts"),
             git_remote: None,
             git_branch: "main".to_string(),
             git_auto_push: false,

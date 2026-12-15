@@ -1,16 +1,19 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
-use colib::auth::create_or_rotate_member;
-use colib::client_pack::export_client_pack;
-use colib::config::AppConfig;
-use colib::db::Db;
-use colib::gemini::{AiBackend, GeminiClient, MockAiClient};
-use colib::git;
-use colib::librarian::{revert_commit_safe, run_lint, spawn_librarian_worker};
-use colib::ui::render_github_pages_html;
-use colib::search::reindex_vault;
-use colib::server::{build_router, AppState};
-use colib::vault::{init_vault, rebuild_derived_files};
+use colib::adapters::client_pack::{export_client_pack_with_options, LocalStdioSpec};
+use colib::adapters::http::build_router;
+use colib::adapters::mcp_stdio::run_stdio;
+use colib::adapters::ui::render_github_pages_html;
+use colib::core::auth::{authenticate_bearer, create_or_rotate_member};
+use colib::core::config::AppConfig;
+use colib::core::db::Db;
+use colib::core::gemini::{AiBackend, GeminiClient, MockAiClient};
+use colib::core::git;
+use colib::core::librarian::{revert_commit_safe, run_lint, spawn_librarian_worker};
+use colib::core::search::reindex_vault;
+use colib::core::service::CoreService;
+use colib::core::vault::{init_vault, rebuild_derived_files};
+use colib::prompts::PromptStore;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -20,6 +23,10 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser)]
 #[command(name = "colib", version, about = "CoLib · Collaborative Librarian Knowledge Base")]
 struct Cli {
+    /// Override COLIB_DATA_DIR (updates vault, pdfs, db, and prompts paths together)
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -43,6 +50,17 @@ enum Commands {
         #[arg(long)]
         mock_ai: bool,
     },
+    /// Run CoLib as a local Stdio MCP server (for Antigravity Plugin lifecycle management)
+    McpStdio {
+        #[arg(long)]
+        member: Option<String>,
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long)]
+        mock_ai: bool,
+        #[arg(long)]
+        http_port: Option<u16>,
+    },
     /// Rebuild SQLite FTS5 & vector index from vault Markdown files
     Reindex {
         #[arg(long)]
@@ -65,12 +83,12 @@ enum Commands {
         #[arg(long)]
         mock_ai: bool,
     },
-    /// Generate sanitized Shopify Polaris static site for GitHub Pages
+    /// Generate sanitized shadcn/ui static site for GitHub Pages
     BuildPages {
         #[arg(long, default_value = "./dist")]
         out: PathBuf,
     },
-    /// Export zero-config onboarding pack (Antigravity, Codex, SKILL.md, drag-drop .cmd)
+    /// Export zero-config onboarding pack (Antigravity Plugin, Codex, SKILL.md, drag-drop .cmd)
     ExportClient {
         #[arg(long)]
         member: String,
@@ -80,6 +98,12 @@ enum Commands {
         out: PathBuf,
         #[arg(long)]
         token: Option<String>,
+        #[arg(long)]
+        local_stdio: bool,
+        #[arg(long)]
+        http_port: Option<u16>,
+        #[arg(long)]
+        mock_ai: bool,
     },
 }
 
@@ -101,20 +125,27 @@ enum MemberAction {
     Revoke { id: String },
 }
 
-fn build_ai_backend(config: &AppConfig, db: Db, force_mock: bool) -> Result<Arc<dyn AiBackend>> {
+fn build_ai_backend(
+    config: &AppConfig,
+    db: Db,
+    prompts: Arc<PromptStore>,
+    force_mock: bool,
+) -> Result<Arc<dyn AiBackend>> {
     if force_mock || config.mock_ai || config.gemini_api_key.is_none() {
         if !force_mock && !config.mock_ai && config.gemini_api_key.is_none() {
             tracing::warn!("GEMINI_API_KEY not set; falling back to MockAiClient");
         }
         Ok(Arc::new(MockAiClient::new(config.embed_dim)))
     } else {
-        Ok(Arc::new(GeminiClient::new(config, db)?))
+        Ok(Arc::new(GeminiClient::new(config, db, prompts)?))
     }
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Diagnostics strictly target stderr so `mcp-stdio` keeps stdout pure JSON-RPC.
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("colib=info")),
         )
@@ -122,6 +153,10 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     let mut config = AppConfig::from_env()?;
+    if let Some(d) = cli.data_dir {
+        config.with_data_dir(d);
+    }
+    let prompts = Arc::new(PromptStore::new(Some(config.prompts_dir.clone())));
 
     match cli.command {
         Commands::InitVault { path } => {
@@ -191,16 +226,12 @@ async fn main() -> Result<()> {
             fs::create_dir_all(&config.pdf_dir)?;
 
             let db = Db::open(&config.db_path)?;
-            let ai = build_ai_backend(&config, db.clone(), mock_ai)?;
+            let ai = build_ai_backend(&config, db.clone(), prompts.clone(), mock_ai)?;
             let config = Arc::new(config);
             let librarian = spawn_librarian_worker(config.clone(), db.clone(), ai.clone());
+            let service = CoreService::new(config.clone(), db, ai, librarian, prompts);
 
-            let app = build_router(AppState {
-                config: config.clone(),
-                db: db.clone(),
-                ai: ai.clone(),
-                librarian,
-            });
+            let app = build_router(service.clone());
 
             let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
             let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -209,43 +240,78 @@ async fn main() -> Result<()> {
             println!("  MCP endpoint    : http://{addr}/mcp");
             println!("  Upload endpoint : http://{addr}/api/upload");
 
-            // Background startup sync so port is ready immediately (<50ms)
-            let bg_cfg = config.clone();
-            let bg_db = db.clone();
-            let bg_ai = ai.clone();
-            tokio::spawn(async move {
-                if let Err(e) = git::ensure_repo(
-                    &bg_cfg.vault_dir,
-                    &bg_cfg.git_branch,
-                    bg_cfg.git_remote.as_deref(),
-                ) {
-                    tracing::warn!(error = %e, "background git ensure_repo warning");
-                }
-                match reindex_vault(&bg_cfg.vault_dir, &bg_db, bg_ai.as_ref(), false).await {
-                    Ok(indexed) => {
-                        let _ = rebuild_derived_files(&bg_cfg.vault_dir, &bg_db);
-                        tracing::info!(indexed, "background vault sync complete");
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "background vault sync warning");
-                    }
-                }
-            });
+            service.spawn_background_sync();
 
             axum::serve(listener, app)
                 .with_graceful_shutdown(shutdown_signal())
                 .await?;
         }
+        Commands::McpStdio {
+            member,
+            token,
+            mock_ai,
+            http_port,
+        } => {
+            if mock_ai {
+                config.mock_ai = true;
+            }
+            init_vault(&config.vault_dir)?;
+            fs::create_dir_all(&config.pdf_dir)?;
+
+            let db = Db::open(&config.db_path)?;
+            let member_rec = if let Some(tok) = token {
+                let header = format!("Bearer {tok}");
+                match authenticate_bearer(&db, Some(&header))? {
+                    Some(m) => m,
+                    None => bail!("invalid or revoked CoLib bearer token"),
+                }
+            } else if let Some(member_id) = member {
+                match db.get_member(&member_id)? {
+                    Some(m) if !m.revoked => m,
+                    Some(_) => bail!("member '{member_id}' is revoked"),
+                    None => bail!("member '{member_id}' not found; run `colib member add {member_id}` first"),
+                }
+            } else {
+                bail!("--member <id> or --token <bearer> is required for mcp-stdio");
+            };
+
+            let ai = build_ai_backend(&config, db.clone(), prompts.clone(), mock_ai)?;
+            let config = Arc::new(config);
+            let librarian = spawn_librarian_worker(config.clone(), db.clone(), ai.clone());
+            let service = CoreService::new(config, db, ai, librarian, prompts);
+
+            service.spawn_background_sync();
+
+            if let Some(port) = http_port {
+                let bind_addr: SocketAddr = format!("127.0.0.1:{port}").parse()?;
+                match tokio::net::TcpListener::bind(bind_addr).await {
+                    Ok(listener) => {
+                        let http_router = build_router(service.clone());
+                        tracing::info!(%bind_addr, "CoLib stdio also serving local HTTP upload/MCP");
+                        tokio::spawn(async move {
+                            if let Err(e) = axum::serve(listener, http_router).await {
+                                tracing::warn!(error = %e, "optional local HTTP listener stopped");
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        tracing::warn!(%bind_addr, error = %e, "optional local HTTP port busy; continuing in stdio-only mode");
+                    }
+                }
+            }
+
+            run_stdio(service, member_rec).await?;
+        }
         Commands::Reindex { full, mock_ai } => {
             let db = Db::open(&config.db_path)?;
-            let ai = build_ai_backend(&config, db.clone(), mock_ai)?;
+            let ai = build_ai_backend(&config, db.clone(), prompts, mock_ai)?;
             let count = reindex_vault(&config.vault_dir, &db, ai.as_ref(), full).await?;
             rebuild_derived_files(&config.vault_dir, &db)?;
             println!("Reindexed {count} Markdown documents.");
         }
         Commands::Lint { full, mock_ai } => {
             let db = Db::open(&config.db_path)?;
-            let ai = build_ai_backend(&config, db.clone(), mock_ai)?;
+            let ai = build_ai_backend(&config, db.clone(), prompts, mock_ai)?;
             let (report_rel, summary) =
                 run_lint(&config.vault_dir, &db, ai.as_ref(), full).await?;
             println!("{summary}");
@@ -257,7 +323,7 @@ async fn main() -> Result<()> {
             mock_ai,
         } => {
             let db = Db::open(&config.db_path)?;
-            let ai = build_ai_backend(&config, db.clone(), mock_ai)?;
+            let ai = build_ai_backend(&config, db.clone(), prompts, mock_ai)?;
             let (reverted, new_hash) =
                 revert_commit_safe(&config, &db, ai.as_ref(), &actor, &target).await?;
             println!("Reverted {reverted} -> {new_hash}");
@@ -277,15 +343,37 @@ async fn main() -> Result<()> {
             url,
             out,
             token,
+            local_stdio,
+            http_port,
+            mock_ai,
         } => {
             let db = Db::open(&config.db_path)?;
             if db.get_member(&member)?.is_none() {
                 bail!("member '{member}' does not exist; run `colib member add {member}` first");
             }
             let target_url = url.unwrap_or_else(|| config.public_url.clone());
-            let tok = token.unwrap_or_else(|| format!("<PASTE_{}_BEARER_TOKEN_HERE>", member.to_ascii_uppercase()));
-            export_client_pack(&out, &target_url, &member, &tok)?;
-            println!("Exported onboarding pack for @{member} to {}", out.display());
+            let tok = token.unwrap_or_else(|| {
+                format!("<PASTE_{}_BEARER_TOKEN_HERE>", member.to_ascii_uppercase())
+            });
+            let local_spec = if local_stdio {
+                Some(LocalStdioSpec {
+                    binary_path: std::env::current_exe()?,
+                    data_dir: config.data_dir.clone(),
+                    mock_ai: mock_ai || config.mock_ai || config.gemini_api_key.is_none(),
+                    http_port,
+                })
+            } else {
+                None
+            };
+            export_client_pack_with_options(
+                &out,
+                &target_url,
+                &member,
+                &tok,
+                &prompts,
+                local_spec.as_ref(),
+            )?;
+            println!("Exported onboarding pack & Antigravity plugin for @{member} to {}", out.display());
         }
     }
 

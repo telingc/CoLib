@@ -1,4 +1,4 @@
-use crate::db::{Db, MemberRecord};
+use crate::core::db::{Db, MemberRecord};
 use anyhow::{bail, Result};
 use chrono::Utc;
 use rand::RngCore;

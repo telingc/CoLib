@@ -1,6 +1,6 @@
-use crate::db::{ChunkInput, Db, DocumentRecord, FtsHit};
-use crate::gemini::AiBackend;
-use crate::vault::{
+use crate::core::db::{ChunkInput, Db, DocumentRecord, FtsHit};
+use crate::core::gemini::AiBackend;
+use crate::core::vault::{
     extract_title, load_graph, normalize_rel_path, parse_frontmatter, parse_open_questions,
     split_markdown_chunks, content_sha256,
 };
@@ -282,7 +282,7 @@ pub async fn search_library(
         }
     }
 
-    let graph = load_graph(vault_dir).unwrap_or(crate::vault::GraphData {
+    let graph = load_graph(vault_dir).unwrap_or(crate::core::vault::GraphData {
         generated_at: String::new(),
         nodes: Vec::new(),
     });

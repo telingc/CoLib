@@ -1,10 +1,10 @@
-use crate::config::AppConfig;
-use crate::db::{Db, JobRecord};
-use crate::gemini::{AiBackend, CompileInput, CompilePlan, DuplicatePair};
-use crate::git;
-use crate::pdf;
-use crate::search::{find_recent_duplicate_candidates, index_single_markdown, reindex_vault, search_library};
-use crate::vault::{
+use crate::core::config::AppConfig;
+use crate::core::db::{Db, JobRecord};
+use crate::core::gemini::{AiBackend, CompileInput, CompilePlan, DuplicatePair};
+use crate::core::git;
+use crate::core::pdf;
+use crate::core::search::{find_recent_duplicate_candidates, index_single_markdown, reindex_vault, search_library};
+use crate::core::vault::{
     add_bounty, append_log_entry, load_graph, normalize_rel_path,
     parse_frontmatter, parse_open_questions, rebuild_derived_files, render_with_frontmatter,
     safe_vault_path, slugify, solve_bounty, update_catalog_chapter_status, DocFrontmatter,
@@ -249,7 +249,7 @@ pub async fn process_job(
             let payload: IngestChapterPayload = serde_json::from_str(&job.payload_json)?;
             let catalog_rel = format!("library/books/{}/CATALOG.md", payload.book_slug);
             let catalog_full = safe_vault_path(vault_dir, &catalog_rel)?;
-            let summary = crate::vault::parse_book_catalog(&catalog_full)?
+            let summary = crate::core::vault::parse_book_catalog(&catalog_full)?
                 .with_context(|| format!("missing catalog for book '{}'", payload.book_slug))?;
 
             let book_pdf = config.pdf_dir.join(format!("{}.pdf", payload.book_slug));
@@ -415,7 +415,7 @@ async fn compile_and_apply(
     for h in hits {
         if let Ok(p) = safe_vault_path(vault_dir, &h.path) {
             if let Ok(content) = fs::read_to_string(p) {
-                related_pages.push((h.path, crate::search::truncate_chars(&content, 2400)));
+                related_pages.push((h.path, crate::core::search::truncate_chars(&content, 2400)));
             }
         }
     }
@@ -693,7 +693,7 @@ pub async fn revert_commit_safe(
     Ok((resolved_hash, revert_hash))
 }
 
-fn parse_all_chapters(catalog_path: &Path) -> Result<Vec<crate::vault::CatalogChapter>> {
+fn parse_all_chapters(catalog_path: &Path) -> Result<Vec<crate::core::vault::CatalogChapter>> {
     let text = fs::read_to_string(catalog_path)?;
     let row_re = regex::Regex::new(
         r"^\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|\s*pp\.\s*(\d+)-(\d+)\s*\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|$",
@@ -702,7 +702,7 @@ fn parse_all_chapters(catalog_path: &Path) -> Result<Vec<crate::vault::CatalogCh
     let mut chapters = Vec::new();
     for line in text.lines() {
         if let Some(cap) = row_re.captures(line.trim()) {
-            chapters.push(crate::vault::CatalogChapter {
+            chapters.push(crate::core::vault::CatalogChapter {
                 num: cap[1].parse().unwrap_or(1),
                 title: cap[2].trim().to_string(),
                 start_page: cap[3].parse().unwrap_or(1),

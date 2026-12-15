@@ -1,4 +1,4 @@
-use crate::vault::CatalogChapter;
+use crate::core::vault::CatalogChapter;
 use anyhow::{bail, Context, Result};
 use lopdf::{Document, Object, ObjectId};
 use std::collections::HashMap;

@@ -1,13 +1,3 @@
-pub mod auth;
-pub mod client_pack;
-pub mod config;
-pub mod db;
-pub mod gemini;
-pub mod git;
-pub mod librarian;
-pub mod mcp;
-pub mod pdf;
-pub mod search;
-pub mod server;
-pub mod ui;
-pub mod vault;
+pub mod adapters;
+pub mod core;
+pub mod prompts;

@@ -1,4 +1,4 @@
-use crate::db::{Db, MemberRecord};
+use crate::core::db::{Db, MemberRecord};
 use anyhow::{bail, Context, Result};
 use chrono::{Duration, NaiveDate, Utc};
 use regex::Regex;
@@ -1652,7 +1652,7 @@ pub fn build_pdf_view(
         if let Some(cf) = candidate_file {
             if let Ok(raw_md) = fs::read_to_string(cf) {
                 let (_, body) = parse_frontmatter(&raw_md);
-                ingested_markdown = Some(crate::search::truncate_chars(body.trim(), 12000));
+                ingested_markdown = Some(crate::core::search::truncate_chars(body.trim(), 12000));
             }
         }
     }

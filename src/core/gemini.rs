@@ -1,5 +1,6 @@
-use crate::config::AppConfig;
-use crate::db::Db;
+use crate::core::config::AppConfig;
+use crate::core::db::Db;
+use crate::prompts::PromptStore;
 use anyhow::{bail, Context, Result};
 use base64::Engine;
 use reqwest::Client;
@@ -7,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,10 +83,11 @@ pub struct GeminiClient {
     embed_dim: usize,
     daily_limit: usize,
     db: Db,
+    prompts: Arc<PromptStore>,
 }
 
 impl GeminiClient {
-    pub fn new(config: &AppConfig, db: Db) -> Result<Self> {
+    pub fn new(config: &AppConfig, db: Db, prompts: Arc<PromptStore>) -> Result<Self> {
         let api_key = config
             .gemini_api_key
             .clone()
@@ -101,6 +104,7 @@ impl GeminiClient {
             embed_dim: config.embed_dim,
             daily_limit: config.daily_ai_call_limit,
             db,
+            prompts,
         })
     }
 
@@ -174,13 +178,7 @@ impl AiBackend for GeminiClient {
                 model
             );
             let b64 = base64::engine::general_purpose::STANDARD.encode(pdf_bytes);
-            let prompt = format!(
-                "你是学术教材高保真转写员。请将这份《{book_title}》PDF（对应原书第 {page_start} 至 {page_end} 页）逐页高保真转写为干净的 Markdown。\n\
-                 要求：\n\
-                 1. 每页开头插入 HTML 锚点 `<!-- p.N -->`（N 从 {page_start} 递增到 {page_end}）。\n\
-                 2. 严格保留定理编号、例题编号、边界条件，数学公式使用标准 `$...$` 与 `$$...$$` LaTeX。\n\
-                 3. 不要删减或概括核心推导，不要编造原文不存在的结论。"
-            );
+            let prompt = self.prompts.render_pdf_transcribe(book_title, page_start, page_end);
             let body = serde_json::json!({
                 "contents": [{
                     "parts": [
@@ -211,28 +209,19 @@ impl AiBackend for GeminiClient {
                 .collect::<Vec<_>>()
                 .join("\n\n");
 
-            let prompt = format!(
-                "你是 CoLib 学习小组的中央图书管理员。请严格遵守 SCHEMA.md，将新投稿整理为结构化共享 Wiki 更新计划。\n\n\
-                 ## SCHEMA.md\n{}\n\n\
-                 ## 当前目录 INDEX.md\n{}\n\n\
-                 ## 当前悬赏墙 OPEN_QUESTIONS.md\n{}\n\n\
-                 ## 相关已有页面\n{}\n\n\
-                 ## 本次新投稿\n- 提交者: @{}\n- 类型: {}\n- 原始路径: {}\n- 标题: {}\n- 馆藏引用: {}\n\n正文：\n{}\n\n\
-                 ## 输出要求（JSON）\n\
-                 必须严格返回符合 CompilePlan 的 JSON：concept_updates 中 path 必须以 `wiki/concepts/` 或 `wiki/topics/` 开头；\
-                 markdown_body 必须包含 `## 馆藏权威出处` 与 `## 小组共学理解` 双层引证区块，并使用 `[[概念名]]` 双向链接。\
-                 如果本次投稿属于未解提问（kind=question），填写 new_bounty_title 与 new_bounty_citation；如果解答了已有悬赏，填写 resolves_bounty_id（如 Q-001）。",
-                input.schema_md,
-                input.index_md,
-                input.open_questions_md,
-                related_ctx,
-                input.member_id,
-                input.source_kind,
-                input.source_rel_path,
-                input.source_title,
-                input.library_citation.as_deref().unwrap_or("无"),
-                input.source_text
-            );
+            let citation = input.library_citation.as_deref().unwrap_or("无");
+            let prompt = self.prompts.render_compile(&[
+                ("schema_md", &input.schema_md),
+                ("index_md", &input.index_md),
+                ("open_questions_md", &input.open_questions_md),
+                ("related_ctx", &related_ctx),
+                ("member_id", &input.member_id),
+                ("source_kind", &input.source_kind),
+                ("source_rel_path", &input.source_rel_path),
+                ("source_title", &input.source_title),
+                ("library_citation", citation),
+                ("source_text", &input.source_text),
+            ]);
 
             let body = serde_json::json!({
                 "contents": [{ "parts": [{ "text": prompt }] }],
@@ -265,9 +254,7 @@ impl AiBackend for GeminiClient {
                 .map(|p| format!("- `{}` <-> `{}` (cosine={:.3})", p.path_a, p.path_b, p.similarity))
                 .collect::<Vec<_>>()
                 .join("\n");
-            let prompt = format!(
-                "以下是相似度较高的共享概念页候选对，请简明判断哪些建议合并、哪些应保留区分：\n{lines}"
-            );
+            let prompt = self.prompts.render_semantic_lint(&lines);
             let body = serde_json::json!({
                 "contents": [{ "parts": [{ "text": prompt }] }],
                 "generationConfig": { "temperature": 0.2 }
@@ -319,7 +306,7 @@ impl AiBackend for MockAiClient {
 
     fn compile_wiki<'a>(&'a self, input: &'a CompileInput) -> BoxFuture<'a, Result<CompilePlan>> {
         Box::pin(async move {
-            let slug = crate::vault::slugify(&input.source_title);
+            let slug = crate::core::vault::slugify(&input.source_title);
             let concept_path = format!("wiki/concepts/{slug}.md");
             let cite_line = input
                 .library_citation
@@ -342,7 +329,7 @@ impl AiBackend for MockAiClient {
             let summary = if preview.is_empty() {
                 input.source_title.clone()
             } else {
-                crate::search::truncate_chars(&preview, 80)
+                crate::core::search::truncate_chars(&preview, 80)
             };
 
             let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
@@ -354,7 +341,7 @@ impl AiBackend for MockAiClient {
                 input.member_id,
                 today,
                 source_slug,
-                crate::search::truncate_chars(input.source_text.trim(), 220)
+                crate::core::search::truncate_chars(input.source_text.trim(), 220)
             );
 
             let (new_bounty_title, new_bounty_citation) = if input.source_kind == "question" {

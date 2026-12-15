@@ -1,21 +1,26 @@
 use base64::Engine;
-use colib::auth::{authenticate_bearer, create_or_rotate_member};
-use colib::client_pack::export_client_pack;
-use colib::config::AppConfig;
-use colib::db::{ChunkInput, Db, DocumentRecord};
-use colib::gemini::{AiBackend, MockAiClient};
-use colib::git;
-use colib::librarian::spawn_librarian_worker;
-use colib::pdf::{inspect_pdf, slice_pdf_pages};
-use colib::ui::render_github_pages_html;
-use colib::search::{find_study_peers, search_library};
-use colib::server::{build_router, AppState};
-use colib::vault::{count_distinct_members, init_vault, rebuild_derived_files, HeatmapEntry};
+use colib::adapters::client_pack::{
+    export_client_pack, export_client_pack_with_options, LocalStdioSpec,
+};
+use colib::adapters::http::build_router;
+use colib::adapters::mcp_stdio::process_stdio_line;
+use colib::adapters::ui::render_github_pages_html;
+use colib::core::auth::{authenticate_bearer, create_or_rotate_member};
+use colib::core::config::AppConfig;
+use colib::core::db::{ChunkInput, Db, DocumentRecord};
+use colib::core::gemini::{AiBackend, MockAiClient};
+use colib::core::git;
+use colib::core::librarian::spawn_librarian_worker;
+use colib::core::pdf::{inspect_pdf, slice_pdf_pages};
+use colib::core::search::{find_study_peers, search_library};
+use colib::core::service::CoreService;
+use colib::core::vault::{count_distinct_members, init_vault, rebuild_derived_files, HeatmapEntry};
+use colib::prompts::PromptStore;
 use lopdf::content::{Content, Operation};
 use lopdf::{dictionary, Document, Object, Stream};
 use serde_json::{json, Value};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::TempDir;
 
@@ -201,13 +206,10 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
     let ai: Arc<dyn AiBackend> = Arc::new(MockAiClient::new(cfg.embed_dim));
     let config = Arc::new(cfg);
     let librarian = spawn_librarian_worker(config.clone(), db.clone(), ai.clone());
+    let prompts = Arc::new(PromptStore::new(Some(config.prompts_dir.clone())));
+    let service = CoreService::new(config.clone(), db.clone(), ai.clone(), librarian, prompts);
 
-    let router = build_router(AppState {
-        config: config.clone(),
-        db: db.clone(),
-        ai: ai.clone(),
-        librarian,
-    });
+    let router = build_router(service);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -292,6 +294,18 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
         .find(|t| t["name"] == "app_pdf_page")
         .unwrap();
     assert_eq!(app_pdf_tool["_meta"]["ui"]["visibility"], json!(["app"]));
+    let dash_tool = batch_resp[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "dashboard")
+        .unwrap();
+    let entrypoints = dash_tool["_meta"]["com.google.antigravity/ui"]["entrypoints"]
+        .as_array()
+        .unwrap();
+    assert_eq!(entrypoints.len(), 2);
+    assert_eq!(entrypoints[0]["type"], "aux_pane");
+    assert_eq!(entrypoints[1]["type"], "global");
 
     // Verify read(path="SCHEMA.md") can be used by Skill init workflow
     let schema_read: Value = client
@@ -748,5 +762,186 @@ async fn test_full_e2e_mcp_upload_git_pdf_revert_lint_and_pages() {
     assert!(skill_dir.join("scripts").join("upload.sh").is_file());
     let codex_cfg = fs::read_to_string(pack_dir.join("codex-config.toml")).unwrap();
     assert!(codex_cfg.contains("startup_timeout_sec = 5"));
+    assert!(codex_cfg.contains("[mcp_servers.colib.http_headers]"));
     assert!(pack_dir.join("Drop to CoLib.cmd").is_file());
+    assert!(pack_dir.join("plugins").join("colib").join("plugin.json").is_file());
+}
+
+#[test]
+fn test_prompt_store_embedded_and_hot_override() {
+    let embedded = PromptStore::embedded();
+    let default_inst = embedded.mcp_instructions();
+    assert!(default_inst.contains("browse"));
+    assert!(default_inst.contains("双层引证"));
+
+    let compiled = embedded.render_compile(&[
+        ("schema_md", "S"),
+        ("index_md", "I"),
+        ("open_questions_md", "Q"),
+        ("related_ctx", "R"),
+        ("member_id", "lin"),
+        ("source_kind", "note"),
+        ("source_rel_path", "raw/lin/a.md"),
+        ("source_title", "Gauss"),
+        ("library_citation", "Griffiths"),
+        ("source_text", "Body"),
+    ]);
+    assert!(compiled.contains("@lin") && compiled.contains("Griffiths"));
+
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("mcp_instructions.md"),
+        "Custom runtime prompt override",
+    )
+    .unwrap();
+    let overridden = PromptStore::new(Some(tmp.path().to_path_buf()));
+    assert_eq!(overridden.mcp_instructions(), "Custom runtime prompt override");
+    assert!(overridden.skill_init_workflow().contains("init"));
+}
+
+#[tokio::test]
+async fn test_core_service_and_mcp_stdio_roundtrip() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = AppConfig::for_test(tmp.path().join("data"));
+    init_vault(&cfg.vault_dir).unwrap();
+    let db = Db::open(&cfg.db_path).unwrap();
+    let (member, _) = create_or_rotate_member(&db, "telingc", "telingc", true, None).unwrap();
+    let ai: Arc<dyn AiBackend> = Arc::new(MockAiClient::new(cfg.embed_dim));
+    let config = Arc::new(cfg);
+    let librarian = spawn_librarian_worker(config.clone(), db.clone(), ai.clone());
+    let prompts = Arc::new(PromptStore::new(Some(config.prompts_dir.clone())));
+    let service = CoreService::new(config, db, ai, librarian, prompts);
+
+    // CoreService direct browse works without HTTP/MCP
+    let overview = service.browse_overview().unwrap();
+    assert!(overview.contains("CoLib"));
+
+    // Notification produces no stdout frame
+    let notif = process_stdio_line(
+        &service,
+        &member,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    )
+    .await;
+    assert!(notif.is_none());
+
+    // initialize returns custom instructions & protocol version
+    let init_reply = process_stdio_line(
+        &service,
+        &member,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+    )
+    .await
+    .unwrap();
+    assert_eq!(init_reply["result"]["protocolVersion"], "2025-06-18");
+    assert!(init_reply["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("dashboard"));
+
+    // tools/list returns admin + dashboard with aux_pane + global entrypoints
+    let list_reply = process_stdio_line(
+        &service,
+        &member,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+    )
+    .await
+    .unwrap();
+    let tools = list_reply["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 8);
+
+    // tools/call dashboard(view="overview")
+    let dash_reply = process_stdio_line(
+        &service,
+        &member,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"dashboard","arguments":{"view":"overview"}}}"#,
+    )
+    .await
+    .unwrap();
+    assert_eq!(dash_reply["result"]["structuredContent"]["mode"], "overview");
+
+    // Malformed JSON yields -32700 parse error
+    let bad_reply = process_stdio_line(&service, &member, "{not json").await.unwrap();
+    assert_eq!(bad_reply["error"]["code"], -32700);
+}
+
+#[test]
+fn test_export_antigravity_plugin_bundle() {
+    let tmp = TempDir::new().unwrap();
+    let prompts = PromptStore::embedded();
+
+    // 1. Remote HTTP plugin bundle
+    let remote_out = tmp.path().join("remote");
+    export_client_pack_with_options(
+        &remote_out,
+        "https://colib.example.com",
+        "lin",
+        "clb_lin_secret",
+        &prompts,
+        None,
+    )
+    .unwrap();
+    let plugin_dir = remote_out.join("plugins").join("colib");
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(plugin_dir.join("plugin.json")).unwrap()).unwrap();
+    let keys: Vec<&str> = manifest
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    for k in &keys {
+        assert!(
+            matches!(
+                *k,
+                "name" | "displayName" | "version" | "description" | "logo" | "suggestedPrompts"
+            ),
+            "unexpected top-level key in plugin.json: {k}"
+        );
+    }
+    assert_eq!(manifest["name"], "colib");
+    assert_eq!(manifest["logo"], "assets/logo.svg");
+    assert!(plugin_dir.join("assets").join("logo.svg").is_file());
+    let mcp_cfg: Value =
+        serde_json::from_str(&fs::read_to_string(plugin_dir.join("mcp_config.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        mcp_cfg["mcpServers"]["colib"]["url"],
+        "https://colib.example.com/mcp"
+    );
+    let skill_md = fs::read_to_string(
+        plugin_dir
+            .join("skills")
+            .join("colib-librarian")
+            .join("SKILL.md"),
+    )
+    .unwrap();
+    assert!(!skill_md.contains("clb_lin_secret"));
+
+    // 2. Local Stdio plugin bundle
+    let local_out = tmp.path().join("local");
+    let spec = LocalStdioSpec {
+        binary_path: PathBuf::from(r"e:\myspace\apps\colib\target\release\colib.exe"),
+        data_dir: PathBuf::from(r"e:\myspace\apps\colib\data"),
+        mock_ai: true,
+        http_port: Some(3456),
+    };
+    export_client_pack_with_options(
+        &local_out,
+        "http://127.0.0.1:3456",
+        "telingc",
+        "clb_telingc_secret",
+        &prompts,
+        Some(&spec),
+    )
+    .unwrap();
+    let local_plugin = local_out.join("plugins").join("colib");
+    let local_mcp: Value =
+        serde_json::from_str(&fs::read_to_string(local_plugin.join("mcp_config.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        local_mcp["mcpServers"]["colib"]["command"],
+        r"e:\myspace\apps\colib\target\release\colib.exe"
+    );
+    assert!(local_plugin.join("mcp_config.remote.json").is_file());
 }
