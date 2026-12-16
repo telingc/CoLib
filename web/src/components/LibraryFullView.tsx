@@ -151,7 +151,9 @@ export function LibraryFullView(props: LibraryViewProps) {
           <ArrowLeft />
         </Button>
         <h1 className="text-lg font-semibold tracking-tight sm:text-xl">图书馆</h1>
-        <span className="text-xs tabular-nums text-muted-foreground">{items.length} 本馆藏</span>
+        {props.uploadAction ?? (
+          <span className="text-xs tabular-nums text-muted-foreground">{items.length} 本馆藏</span>
+        )}
         <CollectionSearch
           input={search}
           noun="馆藏"

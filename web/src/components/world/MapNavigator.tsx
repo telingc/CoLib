@@ -1,6 +1,6 @@
 import { memo, useState } from "react";
 import { GRAPH_TOP, type GraphLayout, type PositionedNode } from "@/lib/graphLayout";
-import { clamp, type Camera, type Size } from "@/lib/world/camera";
+import { clamp, hasNavigator, type Camera, type Size } from "@/lib/world/camera";
 
 const Lanes = memo(function Lanes({ layout }: { layout: GraphLayout }) {
   // One path per kind, even for a large vault. The viewport indicator moves
@@ -39,7 +39,7 @@ export function MapNavigator({ layout, camera, size, selected, onJump }: Navigat
   const [previewY, setPreviewY] = useState<number | null>(null);
   const span = size.height / camera.scale;
   const { rows, rowStep, svgHeight } = layout;
-  if (!rows.length || svgHeight < span * 1.35 || size.height < 370) return null;
+  if (!rows.length || !hasNavigator(layout, camera, size)) return null;
   const from = clamp((camera.y - span / 2) / svgHeight, 0, 1);
   const to = clamp((camera.y + span / 2) / svgHeight, 0, 1);
   const nearest = (y: number) =>

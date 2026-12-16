@@ -9,7 +9,10 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-const PANEL_URI: &str = "ui://colib/panel.html";
+// Hosts may cache UI resources by URI across server upgrades. Keep old
+// bookmarks readable but advertise a fresh immutable resource per release.
+const PANEL_URI: &str = concat!("ui://colib/v", env!("CARGO_PKG_VERSION"), "/panel.html");
+const LEGACY_PANEL_URI: &str = "ui://colib/panel.html";
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 const SUPPORTED_PROTOCOLS: [&str; 3] = ["2025-03-26", "2025-06-18", "2025-11-25"];
 
@@ -201,9 +204,20 @@ async fn dispatch_method(
             let name = p["name"]
                 .as_str()
                 .ok_or((-32602, "missing tool name".to_string()))?;
+            // Sample before reading the snapshot. A concurrent change can
+            // cause an extra patch, never a missed update.
+            let revision = matches!(name, "dashboard" | "explore")
+                .then(|| service.db.revisions().ok())
+                .flatten();
             match call_tool(service, member, name, args).await {
-                Ok(result) => Ok(result),
-                Err(e) => Ok(tool_error(&e.to_string())),
+                Ok(mut result) => {
+                    if let Some(rev) = revision {
+                        let data = &mut result["structuredContent"];
+                        data["revision"] = json!(rev);
+                    }
+                    Ok(result)
+                }
+                Err(e) => Ok(tool_error(&e)),
             }
         }
         "resources/list" => Ok(json!({
@@ -219,26 +233,33 @@ async fn dispatch_method(
             let uri = p["uri"]
                 .as_str()
                 .ok_or((-32602, "missing resource uri".to_string()))?;
-            if uri != PANEL_URI {
+            if !matches!(uri, PANEL_URI | LEGACY_PANEL_URI) {
                 return Err((-32602, format!("unknown resource uri '{uri}'")));
             }
-            Ok(panel_resource())
+            Ok(panel_resource(&service.config.public_url, uri))
         }
         "prompts/list" => Ok(json!({ "prompts": [] })),
         other => Err((-32601, format!("method '{other}' not found"))),
     }
 }
 
-fn panel_resource() -> Value {
+fn panel_resource(base: &str, uri: &str) -> Value {
+    let origins = crate::core::config::setup_url(base)
+        .ok()
+        .and_then(|url| {
+            let (scheme, rest) = url.split_once("://")?;
+            Some(format!("{scheme}://{}", rest.split('/').next()?))
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
     json!({
         "contents": [{
-            "uri": PANEL_URI,
+            "uri": uri,
             "mimeType": "text/html;profile=mcp-app",
             "text": render_mcp_panel_html(),
             "_meta": {
-                "ui": {
-                    "prefersBorder": false
-                }
+                "ui": { "prefersBorder": false, "csp":{"connectDomains":origins} },
+                "openai/ui":{"availableDisplayModes":["fullscreen","inline"],"preferredDisplayMode":"fullscreen"}
             }
         }]
     })
@@ -247,7 +268,7 @@ fn panel_resource() -> Value {
 /// A single panel read always returns the same immutable HTML. Encode it once
 /// and stream it after the caller-specific JSON-RPC id. Batches, invalid
 /// requests and other resources follow the standard dispatcher.
-pub(super) fn panel_reply_parts(body: &Value) -> Option<(String, &'static [u8])> {
+pub(super) fn panel_reply_parts(body: &Value, base: &str) -> Option<(String, &'static [u8])> {
     if body.get("method")? != "resources/read"
         || body.get("jsonrpc")? != "2.0"
         || body.get("params")?.get("uri")? != PANEL_URI
@@ -258,12 +279,16 @@ pub(super) fn panel_reply_parts(body: &Value) -> Option<(String, &'static [u8])>
     if !(id.is_string() || id.is_number()) {
         return None;
     }
-    static SUFFIX: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    let suffix = SUFFIX.get_or_init(|| {
-        let mut bytes = serde_json::to_vec(&panel_resource()).expect("JSON panel resource");
+    static SUFFIX: std::sync::OnceLock<(String, Vec<u8>)> = std::sync::OnceLock::new();
+    let (origin, suffix) = SUFFIX.get_or_init(|| {
+        let mut bytes =
+            serde_json::to_vec(&panel_resource(base, PANEL_URI)).expect("JSON panel resource");
         bytes.push(b'}');
-        bytes
+        (base.to_owned(), bytes)
     });
+    if base != origin {
+        return None;
+    }
     // Value::Display encodes and escapes the id, including quotes and Unicode.
     Some((format!(r#"{{"jsonrpc":"2.0","id":{id},"result":"#), suffix))
 }
@@ -283,9 +308,12 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                     },
                     "view": {
                         "type": "string",
-                        "enum": ["wiki", "books", "bounties", "peers", "guide"],
+                        "enum": ["wiki","books","bounties","peers","guide","receipt"],
                         "default": "wiki"
                     },
+                    "request_id":{"type":"string","description":"Your own request ID for view=receipt."},
+                    "source_prefix":{"type":"string","description":"Restrict Wiki results to a vault-relative source prefix."},
+                    "exclude_tags":{"type":"array","items":{"type":"string"},"description":"Omit these exact tags, e.g. a synthetic dataset tag."},
                     "topic": { "type": "string", "description": "Optional topic filter when view='peers'" },
                     "days": { "type": "integer", "default": 14 },
                     "limit": { "type": "integer", "minimum":1, "description":"Default 8 for matches. Book and bounty searches support up to 100 per page. Omit both queries and limit to list all." },
@@ -295,7 +323,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
         json!({
             "name": "read",
-            "description": "Read full wiki/<slug>.md (or raw/meta path) with base_sha, 1-hop links/backlinks, and clickable raw source links. Also pins the target to the sidebar panel by default. Set with_sources=true only when exact raw wording is needed.",
+            "description": "Read full wiki/<slug>.md (or raw/meta path) with base_sha, 1-hop links/backlinks, and clickable raw source links. Silent by default. Set pin_to_panel only for explicit navigation. Set with_sources=true only when exact raw wording is needed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -306,7 +334,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                     },
                     "path": { "type": "string", "description": "Single target alias (slug or path)" },
                     "with_sources": { "type": "boolean", "default": false },
-                    "pin_to_panel": { "type": "boolean", "default": true }
+                    "pin_to_panel": { "type": "boolean", "default": false }
                 }
             }
         }),
@@ -316,6 +344,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "request_id":{"type":"string","maxLength":128,"description":"Stable ID per logical write. Use the same ID after transport loss. Receipt lookup via locate(view=receipt,request_id=...)."},
                     "raw": {
                         "type": "object",
                         "properties": {
@@ -334,7 +363,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                                 "tags": { "type": "array","minItems":4,"description":"4–8 distinct Chinese/English keywords or aliases", "items": { "type": "string" } },
                                 "links": { "type": "array", "items": { "type": "string" } },
                                 "sources": { "type": "array","description":"Existing raw/ or library/ paths. At least one source is required unless raw is supplied with this commit.", "items": { "type": "string" } },
-                                "citations": { "type": "array", "items": { "type": "string" } },
+                                "citations": { "type": "array", "items": { "type": "string" }, "description":"Preserve existing references. An empty array is valid. Never open PDFs just to add citations." },
                                 "markdown_body": { "type": "string", "description": "Full Chinese Markdown starting with '# 标题', no frontmatter. With raw in the same commit, {{colib:raw-citation}} expands to the actual member, date and archive path." },
                                 "base_sha": { "type": "string", "description": "Required when updating an existing wiki page (from read)" },
                                 "allow_shrink": { "type": "boolean", "default": false }
@@ -345,14 +374,16 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                     "bounty": {
                         "type": "object",
                         "properties": {
-                            "action": { "type": "string", "enum": ["open", "claim", "release", "solve"], "description": "Multiple members may claim. Release only your own claim. For solve, review evidence locally as the author or a participant and confirm the verdict with the user first." },
-                            "title": { "type": "string" },
-                            "citation": { "type": "string" },
+                            "action": { "type": "string", "enum": ["open","claim","release","review"], "description":"Review only. Only members can confirm archiving in the UI. A positive review requires a saved solution_slug and the exact solution_sha from read." },
+                            "verdict":{"type":"string","enum":["pass","revise"]},
+                            "solution_sha":{"type":"string","description":"Exact base_sha of the answer reviewed."},
+                            "title":{"type":"string"},
+                            "citation":{"type":"string"},
                             "bounty_id": { "type": "string" },
                             "reward": { "type": "string", "enum": REWARDS, "description": "Optional offline reward selected by the author when opening" },
-                            "resolution": { "type": "string", "description": "Required on solve. State the verified answer and cite the supporting reasoning or evidence." },
+                            "resolution": { "type": "string", "description": "Required on review. State the conclusion, evidence, conditions or missing work." },
                             "gap_slug": { "type": "string", "description": "Original missing Wiki concept for open" },
-                            "solution_slug": { "type": "string", "description": "Answer Wiki slug for solve, existing or in the same commit" }
+                            "solution_slug": { "type": "string", "description": "Existing answer page. Submit edits before reviewing." }
                         },
                         "required": ["action"]
                     },
@@ -361,8 +392,8 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
             }
         }),
         json!({
-            "name": "dashboard",
-            "description": "Drive the persistent CoLib companion side pane: view='overview' (searchable Wiki graph, activity heatmap, bounties, bookshelf), view='library' (all books, optional query), view='bounties' (optional query or exact bounty_id, only opens details), view='note' (Wiki and on-demand original notes with section navigation and wide-screen comparison), or view='pdf' (PDF library reader).",
+            "name":"dashboard","title":"CoLib",
+            "description": "Open CoLib as a content tab only on a display request. Use show_colib in an existing tab when available. Background searches use locate/read. Views: view='overview' (searchable Wiki graph, activity heatmap, bounties, bookshelf), view='library' (all books, optional query), view='bounties' (optional query or exact bounty_id, only opens details), view='note' (Wiki and on-demand original notes with section navigation and wide-screen comparison), or view='pdf' (PDF library reader).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -374,11 +405,12 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                     "book_slug": { "type": "string", "description": "Cataloged book slug for view='pdf'" },
                     "page": { "type": "integer", "description": "1-based PDF page number for view='pdf'" },
                     "chapter_num": { "type": "integer", "description": "1-based chapter number for view='pdf'" },
-                    "update_focus": { "type": "boolean", "default": true, "description": "Set false for UI-initiated clicks so background focus polling never pulls the user back after returning." }
+                    "update_focus": { "type": "boolean", "default": false, "description": "Only set true when explicitly asked to synchronize an idle companion panel." }
                 }
             },
             "_meta": {
                 "ui": { "resourceUri": PANEL_URI },
+                "openai/ui":{"entrypoints":[{"type":"thread"}]},
                 "com.google.antigravity/ui": {
                     "entrypoints": [
                         { "type": "aux_pane", "title": "CoLib", "hideFloatingComposer": true }
@@ -387,7 +419,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
             }
         }),
         json!({
-            "name": "explore",
+            "name":"explore","title":"CoLib",
             "description": "Open the CoLib graph and study dashboard (default view='global') or the same graph as a pixel map (view='pixel'). Buildings represent Wiki notes and ruins mark missing notes. Focusing a node only selects it. This tool never posts a bounty.",
             "inputSchema": {
                 "type": "object",
@@ -398,6 +430,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
             },
             "_meta": {
                 "ui": { "resourceUri": PANEL_URI },
+                "openai/ui":{"entrypoints":[{"type":"global"}]},
                 "com.google.antigravity/ui": {
                     "entrypoints": [
                         { "type": "global", "title": "CoLib" }
@@ -424,11 +457,12 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
         json!({
             "name": "app_bounty",
-            "description": "App-only: read one bounty status, join others, or release only your own claim. Only the local Agent performs the evidence review through commit.",
+            "description": "App-only: status, join, release your own claim, or explicitly archive a passing review by its exact review_id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["status", "claim", "release"] },
+                    "action": { "type": "string", "enum": ["status", "claim", "release","archive"] },
+                    "review_id":{"type":"string"},
                     "bounty_id": { "type": "string" }
                 },
                 "required": ["action", "bounty_id"]
@@ -464,8 +498,28 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
             }
         }),
         json!({
+            "name":"app_upload","description":"Issue a single-use, PDF-only capability for an explicit manual selection.",
+            "inputSchema":{"type":"object","properties":{"page":{"type":"boolean"}}},
+            "_meta":{"ui":{"visibility":["app"]}}
+        }),
+        json!({
+            "name":"app_sync","description":"Check the dashboard, graph, current member's inbox and focus for changes.",
+            "inputSchema":{"type":"object","properties":{"since":{"type":"object"},"inbox_cursor":{"type":"string"},"force":{"type":"boolean"}}},
+            "_meta":{"ui":{"visibility":["app"]}}
+        }),
+        json!({
+            "name":"app_seen","description":"Mark one or all visible personal notices as read.",
+            "inputSchema":{"type":"object","required":["id"],"properties":{"id":{"type":"integer"},"through":{"type":"boolean"}}},
+            "_meta":{"ui":{"visibility":["app"]}}
+        }),
+        json!({
+            "name":"notifications","description":"Read only your personal CoLib updates. Suitable for a Dot status request. Does not mark anything read or open the board.",
+            "inputSchema":{"type":"object","properties":{"unread_only":{"type":"boolean","default":true}}},
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
+        }),
+        json!({
             "name": "app_focus",
-            "description": "App-only tool: check whether the member's active focus target changed from chat read/commit.",
+            "description": "App-only tool for legacy panels. Check whether the member explicitly pinned a reader target.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -559,6 +613,19 @@ async fn call_tool(
         "locate" => {
             let view = args["view"].as_str().unwrap_or("wiki");
             match view {
+                "receipt" => {
+                    let key = args["request_id"]
+                        .as_str()
+                        .context("request_id is required")?;
+                    let saved = service.db.receipt(&member.id, key, None)?;
+                    let result = saved
+                        .as_deref()
+                        .map(serde_json::from_str::<Value>)
+                        .transpose()?;
+                    Ok(
+                        json!({"content":[{"type":"text","text":if result.is_some(){"已找到本成员的原回执"}else{"未找到该请求，请核对目标后再决定是否重试"}}],"structuredContent":{"receipt":result}}),
+                    )
+                }
                 "guide" => Ok(json!({
                     "content": [{"type":"text", "text":service.prompts.agent_guide()}],
                     "structuredContent": {"view":"guide", "version":env!("CARGO_PKG_VERSION")}
@@ -568,7 +635,13 @@ async fn call_tool(
                         .get("queries")
                         .and_then(|v| serde_json::from_value(v.clone()).ok());
                     let limit = args["limit"].as_u64().unwrap_or(8) as usize;
-                    let res = service.locate_wiki(queries.as_deref(), limit)?;
+                    let excluded: Vec<String> =
+                        serde_json::from_value(args["exclude_tags"].clone()).unwrap_or_default();
+                    let filter = crate::core::lookup::Filter {
+                        source: args["source_prefix"].as_str(),
+                        exclude_tags: &excluded,
+                    };
+                    let res = service.locate_filtered(queries.as_deref(), limit, filter)?;
 
                     if res.mode == "directory" {
                         let mut out = format!(
@@ -634,6 +707,9 @@ async fn call_tool(
                                 h.sources_count,
                                 h.snippet
                             ));
+                            for citation in &h.matched_citations {
+                                buf.push_str(&format!("   题号匹配的已有引证：{citation}\n"));
+                            }
                         }
                         buf
                     };
@@ -680,7 +756,9 @@ async fn call_tool(
                                 .as_ref()
                                 .map(|s| format!(" [[{s}]]"))
                                 .unwrap_or_default();
-                            let action = if b.resolution.is_some() {
+                            let action = if b.assessment.is_some() {
+                                "归档"
+                            } else if b.resolution.is_some() {
                                 "验收"
                             } else {
                                 "解答"
@@ -694,6 +772,8 @@ async fn call_tool(
                                 "已解决 · {action} @{}{people}{link}",
                                 b.solved_by.as_deref().unwrap_or("—")
                             )
+                        } else if b.status == "reviewed" {
+                            "评阅通过 · 待归档".to_string()
                         } else if !b.claimants.is_empty() {
                             format!("@{} 解答中", b.claimants.join("、@"))
                         } else {
@@ -708,6 +788,18 @@ async fn call_tool(
                         }
                         if let Some(review) = b.resolution.as_deref() {
                             out.push_str(&format!("  验收 · {review}\n"));
+                        } else if let Some(r) = &b.assessment {
+                            let label = if r.stale {
+                                "评阅已失效"
+                            } else if r.verdict == "pass" {
+                                "通过"
+                            } else {
+                                "待补充"
+                            };
+                            out.push_str(&format!(
+                                "  {} · @{} · {}\n",
+                                label, r.reviewer_id, r.feedback
+                            ));
                         }
                     }
                     Ok(list_result("bounties", out, page))
@@ -763,10 +855,20 @@ async fn call_tool(
                 }
             }
             let with_sources = args["with_sources"].as_bool().unwrap_or(false);
-            let pin_to_panel = args["pin_to_panel"].as_bool().unwrap_or(true);
+            let pin_to_panel = args["pin_to_panel"].as_bool().unwrap_or(false);
             let items = service.read_targets(member, &targets, with_sources, pin_to_panel)?;
 
             let mut out = String::new();
+            // Existing vaults may have a customized SCHEMA.md. Preserve its
+            // text and SHA, and keep the protocol update outside the file.
+            let compatibility = items.iter().any(|it| {
+                it.path == "SCHEMA.md"
+                    && (it.markdown.contains("双层引证") || it.markdown.contains("action:\"solve\""))
+            }).then_some("当前服务提示：下方文件包含旧版说明。默认追溯原稿，不为补引证查 PDF。使用 review 提交评阅，归档由成员在详情确认。");
+            if let Some(note) = compatibility {
+                out.push_str(note);
+                out.push_str("\n\n");
+            }
             for (idx, it) in items.iter().enumerate() {
                 if idx > 0 {
                     out.push_str("\n\n---\n\n");
@@ -826,15 +928,23 @@ async fn call_tool(
                 }
             }
 
+            let mut structured = json!({"items": items});
+            if let Some(note) = compatibility {
+                structured["compatibility_note"] = json!(note);
+            }
             Ok(json!({
                 "content": [{ "type": "text", "text": out }],
-                "structuredContent": { "items": items }
+                "structuredContent": structured
             }))
         }
         "commit" => {
+            let key = args
+                .get("request_id")
+                .map(|s| s.as_str().map(String::from).context("invalid request_id"))
+                .transpose()?;
             let req: CommitKnowledgeRequest = serde_json::from_value(args)
                 .map_err(|e| anyhow!("invalid commit arguments: {e}"))?;
-            let res = service.commit_knowledge(member, req).await?;
+            let res = service.commit_identified(member, req, key).await?;
 
             let mut out = format!(
                 "已提交 @{} 的知识库更新（commit `{}`）：\n",
@@ -847,6 +957,9 @@ async fn call_tool(
                     .as_deref()
                     .map(|u| format!(" · {u}"))
                     .unwrap_or_default();
+                if res.raw_reused {
+                    out.push_str("已复用相同原稿，未生成重复副本。\n");
+                }
                 out.push_str(&format!("- 原文归档：`{rp}`{url_note}\n"));
             }
             for w in &res.wiki_pages {
@@ -942,15 +1055,22 @@ async fn call_tool(
                     let open_bounties: Vec<_> = dash
                         .bounties
                         .iter()
-                        .filter(|b| b.status == "open")
+                        .filter(|b| b.status != "solved")
                         .take(3)
                         .collect();
                     let mut summary = String::from("共学看板\n");
                     if !open_bounties.is_empty() {
-                        summary.push_str("\n待解悬赏：\n");
+                        summary.push_str("\n进行中的悬赏\n");
                         for b in open_bounties {
-                            summary
-                                .push_str(&format!("- {} (@{}): {}\n", b.id, b.author_id, b.title));
+                            let stage = match b.status.as_str() {
+                                "reviewed" => "待归档",
+                                "claimed" => "解答中",
+                                _ => "待认领",
+                            };
+                            summary.push_str(&format!(
+                                "- {} · {} · @{} · {}\n",
+                                b.id, stage, b.author_id, b.title
+                            ));
                         }
                     }
                     if !dash.books.is_empty() {
@@ -982,7 +1102,7 @@ async fn call_tool(
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                         });
-                    let update_focus = args["update_focus"].as_bool().unwrap_or(true);
+                    let update_focus = args["update_focus"].as_bool().unwrap_or(false);
                     let payload = service.inspect_note_on_demand(
                         member,
                         target_or_path,
@@ -1009,11 +1129,16 @@ async fn call_tool(
                             list
                         )
                     };
-                    let text =
-                        format!("已在 CoLib 边栏打开阅读视图：\n{polished_line}\n{raw_desc}");
+                    let text = format!("CoLib 阅读视图：\n{polished_line}\n{raw_desc}");
+                    let mut view = serde_json::to_value(&payload)?;
+                    if let Some(path) =
+                        target_or_path.filter(|p| payload.raw_sources.iter().any(|r| r.path == *p))
+                    {
+                        view["preferred_raw"] = json!(path);
+                    }
                     Ok(json!({
                         "content": [{ "type": "text", "text": text }],
-                        "structuredContent": payload
+                        "structuredContent": view
                     }))
                 }
                 "pdf" => {
@@ -1063,7 +1188,7 @@ async fn call_tool(
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
             let summary = format!(
-                "CoLib {} · {} 篇 Wiki 节点 · {} 处待补缺口 · {} 个待解悬赏",
+                "CoLib {} · {} 篇 Wiki · {} 处缺口 · 悬赏 {} 待认领、{} 解答中、{} 待归档",
                 if mode == "explore" {
                     "探索"
                 } else {
@@ -1071,7 +1196,15 @@ async fn call_tool(
                 },
                 concept_count,
                 gap_count,
-                dash.bounties.iter().filter(|b| b.status == "open").count()
+                dash.bounties.iter().filter(|b| b.status == "open").count(),
+                dash.bounties
+                    .iter()
+                    .filter(|b| b.status == "claimed")
+                    .count(),
+                dash.bounties
+                    .iter()
+                    .filter(|b| b.status == "reviewed")
+                    .count()
             );
             let mut sc = dashboard_payload(&dash, member, mode)?;
             if let Some(slug) = focus_slug {
@@ -1149,23 +1282,34 @@ async fn call_tool(
                 }
                 "claim" => "接下",
                 "release" => "放弃",
+                "archive" => "归档",
                 _ => return Err(anyhow!("unknown app_bounty action")),
             };
-            let committed = service
-                .commit_knowledge(
-                    member,
-                    CommitKnowledgeRequest {
-                        raw: None,
-                        wiki_updates: Vec::new(),
-                        bounty: Some(CommitBountyInput {
-                            action: action.to_string(),
-                            bounty_id: Some(bid.to_string()),
-                            ..Default::default()
-                        }),
-                        log_summary: Some(format!("{verb}悬赏 {bid}")),
-                    },
-                )
-                .await?;
+            let committed = if action == "archive" {
+                service
+                    .archive_bounty(
+                        member,
+                        bid,
+                        args["review_id"].as_str().context("缺少评阅编号")?,
+                    )
+                    .await?
+            } else {
+                service
+                    .commit_knowledge(
+                        member,
+                        CommitKnowledgeRequest {
+                            raw: None,
+                            wiki_updates: Vec::new(),
+                            bounty: Some(CommitBountyInput {
+                                action: action.to_string(),
+                                bounty_id: Some(bid.to_string()),
+                                ..Default::default()
+                            }),
+                            log_summary: Some(format!("{verb}悬赏 {bid}")),
+                        },
+                    )
+                    .await?
+            };
             let receipt = committed.commit_hash.map(|hash| {
                 json!({
                     "commit_hash":hash,"member_id":member.id,"text":"悬赏更新","reverted":false
@@ -1241,6 +1385,67 @@ async fn call_tool(
                 "structuredContent": raw_view
             }))
         }
+        "app_upload" => {
+            let base = crate::core::config::setup_url(&service.config.public_url)?;
+            let page = args["page"] == true;
+            let grant = service
+                .db
+                .pdf_grants(member, page, 1)?
+                .pop()
+                .context("授权失败")?;
+            Ok(
+                json!({"content":[],"structuredContent":{"max_bytes":service.config.max_pdf_bytes},
+                "_meta":{"upload_base":base,"upload_grant":grant}}),
+            )
+        }
+        "app_sync" => {
+            let rev = service.db.revisions()?;
+            let old = &args["since"];
+            let full = old["epoch"] != rev.epoch || args["force"] == true;
+            let cursor = if full {
+                None
+            } else {
+                args["inbox_cursor"].as_str()
+            };
+            let inbox = service.db.inbox(&member.id, cursor, false)?;
+            let focus = service.get_member_focus(&member.id)?;
+            let mut data =
+                json!({"revision":rev,"inbox":inbox,"focus":focus,"viewer_id":member.id});
+            if full || old["board"] != rev.board || old["day"] != rev.day {
+                let graph = full || old["graph"] != rev.graph;
+                let dash = service.dashboard_update(graph)?;
+                let mut patch = dashboard_payload(&dash, member, "overview")?;
+                let map = patch.as_object_mut().unwrap();
+                if !graph {
+                    map.remove("graph");
+                }
+                if !full && old["books"] == rev.books {
+                    map.remove("books");
+                }
+                if !full && old["bounties"] == rev.bounties {
+                    map.remove("bounties");
+                }
+                data["patch"] = patch;
+            }
+            Ok(json!({"content":[],"structuredContent":data}))
+        }
+        "notifications" | "app_seen" => {
+            if name == "app_seen" {
+                service.db.mark_seen(
+                    &member.id,
+                    args["id"].as_i64().context("invalid notice")?,
+                    args["through"] == true,
+                )?;
+            }
+            let inbox = service.db.inbox(
+                &member.id,
+                None,
+                name == "notifications" && args["unread_only"] != false,
+            )?;
+            Ok(
+                json!({"content":[{"type":"text","text":format!("{} 条未读通知",inbox.unread)}],"structuredContent":inbox}),
+            )
+        }
         "app_focus" => {
             let since_rev = args["since_rev"].as_i64();
             let focus = service.get_member_focus(&member.id)?;
@@ -1315,9 +1520,19 @@ async fn call_tool(
     }
 }
 
-fn tool_error(msg: &str) -> Value {
+fn tool_error(error: &anyhow::Error) -> Value {
+    let code = if let Some(rejection) = error.downcast_ref::<crate::core::Rejection>() {
+        rejection.code
+    } else if error.is::<crate::core::service::SubmissionLimit>() {
+        "rate_limited"
+    } else if error.is::<std::io::Error>() || error.is::<rusqlite::Error>() {
+        "storage_error"
+    } else {
+        "request_failed"
+    };
     json!({
-        "content": [{ "type": "text", "text": format!("错误：{msg}") }],
+        "content": [{ "type": "text", "text": format!("错误：{error}") }],
+        "structuredContent": {"error_code":code,"message":error.to_string()},
         "isError": true
     })
 }

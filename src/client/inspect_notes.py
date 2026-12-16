@@ -38,6 +38,14 @@ MAX_BYTES = 512 * 1024
 MAX_PATHS = 10000
 MAX_READ = 24 * 1024 * 1024
 
+# Signals are hints for the local preview. Never resolve an attachment path
+# or copy a matched value into the inventory returned to the Agent.
+PREFLIGHT = {
+    "attachment": re.compile(r"!\[\[|!\[[^\]\r\n]*\]\s*[\[(]|<img\b|\\includegraphics\b", re.I),
+    "local-path": re.compile(r"file://|(?<![a-z0-9])(?:[a-z]:[\\/]|/(?:Users|home)/|~/)", re.I),
+    "unfinished": re.compile(r"(?im)^[ \t]*(?:[#>*-]+[ \t]*)?(?:TODO\b|TBD\b|待续|待补(?:证|全|充)?|未完|仅题号)"),
+}
+
 
 def normalized(path):
     return os.path.normcase(str(path.resolve())).replace("\\", "/")
@@ -84,6 +92,7 @@ def inventory(root, profile):
     private_tags = [t.casefold() for t in profile.get("transform", {}).get("strip_tags", []) if t]
     groups = defaultdict(list)
     counts = Counter()
+    preflight = Counter()
     scanned = 0
     remaining = MAX_READ
     limited = False
@@ -169,9 +178,12 @@ def inventory(root, profile):
         else:
             suffix = path.suffix.lower()
             hints = [] if suffix == ".ipynb" else [k for k, exp in HINTS.items() if re.search(exp, text[:16384], re.M)]
-            add("source_candidate", path=rel, format=suffix, syntax=hints)
+            flags = [key for key, regex in PREFLIGHT.items() if regex.search(text)]
+            preflight.update(flags)
+            add("source_candidate", path=rel, format=suffix, syntax=hints, flags=flags)
     return {"profile_key": profile_key(root), "existing_version": profile.get("version"),
-            "limited": limited, "counts": dict(counts), "examples": dict(groups)}
+            "limited": limited, "counts": dict(counts), "examples": dict(groups),
+            "preflight": dict(preflight)}
 
 
 def main():

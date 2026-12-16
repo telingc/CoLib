@@ -2,20 +2,21 @@ import { useHoverIntent } from "@/components/useHoverIntent";
 import "./world/world.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LandmarkDrawer, type LandmarkActions } from "@/components/world/LandmarkDrawer";
-import { MapToolbar, ReplayControls, ZoomControls } from "@/components/world/MapControls";
+import { MapMembers, MapToolbar, ZoomControls } from "@/components/world/MapControls";
 import { ContributorDots } from "@/components/ContributorDots";
 import { RelatedNodes } from "@/components/RelatedNodes";
 import { MapGuide } from "@/components/world/MapGuide";
 import { MapNavigator } from "@/components/world/MapNavigator";
 import { useMapCamera } from "@/components/world/useMapCamera";
-import { useHistoryReplay } from "@/components/world/useHistoryReplay";
 import type { DashboardData, DashboardMember } from "@/lib/types";
 import { nextPoint, type GraphLayout, type PositionedNode } from "@/lib/graphLayout";
 import { loadArt, readyArt, type Art } from "@/lib/world/art";
 import {
   boardCamera,
+  hasNavigator,
   homeCamera,
   inView,
+  mapCaption,
   project,
   type Camera,
   type Size,
@@ -101,15 +102,9 @@ function World({
   const [previewMember, setPreviewMember] = useState<string | null>(null);
   const [drawerId, setDrawerId] = useState<string | null>(null);
   const member = previewMember ?? filterMemberId;
-  const replay = useHistoryReplay(layout, data.today);
-  const { visible } = replay;
-  const eligible = (id: string | null) =>
-    id && layout.positioned[id] && (!visible || visible.has(id)) ? id : null;
+  const eligible = (id: string | null) => (id && layout.positioned[id] ? id : null);
   const selected = eligible(selectedNodeId);
-  const { bind: previewNode, cancel: cancelPreview } = useHoverIntent(
-    setHover,
-    !drawerId && !replay.playing,
-  );
+  const { bind: previewNode, cancel: cancelPreview } = useHoverIntent(setHover, !drawerId);
   const focus = selected ?? eligible(hover);
   const drawer = drawerId ? layout.positioned[drawerId] : undefined;
   const drawerWidth = drawer && size.width >= 960 ? 472 : 0;
@@ -145,27 +140,23 @@ function World({
       canvas.current?.focus({ preventScroll: true });
     }
   };
-  const pauseMotion = useCallback(() => {
-    cancelPreview();
-    replay.pause();
-  }, [replay.pause, cancelPreview]);
-  const view = useMapCamera(layout, size, initial.camera, selected, stage, activate, pauseMotion);
+  const view = useMapCamera(layout, size, initial.camera, selected, stage, activate, cancelPreview);
   const { camera, move } = view;
   const home = homeCamera(layout, size);
+  const mapWidth = size.width - drawerWidth;
+  const clearBottom = size.height - (mapWidth < 640 ? 116 : 68);
+  const navReach = hasNavigator(layout, camera, size) ? Math.min(size.height * 0.17, 113) + 16 : 0;
   const painter = useMemo(() => getPainter(layout, isDark, art), [layout, isDark, art]);
   useEffect(() => painter.pause, [painter]);
-  const points = useMemo(
-    () => inView(layout, camera, size, visible),
-    [layout, camera, size, visible],
-  );
+  const points = useMemo(() => inView(layout, camera, size), [layout, camera, size]);
   const neighbors = useMemo(
     () => (focus ? new Set((layout.adjacency[focus] ?? []).map((n) => n.other)) : null),
     [focus, layout],
   );
   useLayoutEffect(() => {
     if (canvas.current)
-      return painter.paint(canvas.current, { camera, size, visible, focus, neighbors, member });
-  }, [camera, size, visible, focus, neighbors, member, painter]);
+      return painter.paint(canvas.current, { camera, size, focus, neighbors, member });
+  }, [camera, size, focus, neighbors, member, painter]);
 
   // Keep the source board mounted and inert. It maintains its own scroll
   // position, reader history and draft while the map is in front.
@@ -198,7 +189,6 @@ function World({
     if (!el || closing.current) return;
     closing.current = true;
     view.stop();
-    replay.pause();
     const board = viewport.current;
     if (board && !selected && Math.abs(initial.camera.y - camera.y) > layout.rowStep) {
       board.scrollTop = camera.y - board.clientHeight / 2;
@@ -232,17 +222,7 @@ function World({
         ?.focus({ preventScroll: true });
   }, [covered, drawerId]);
 
-  const previousDate = useRef(replay.date);
-  function revealDate(id: string) {
-    if (visible && !visible.has(id)) {
-      // Explicit navigation outranks the replay's automatic camera follow.
-      previousDate.current = replay.dates[replay.latest];
-      replay.change(replay.latest);
-    } else replay.pause();
-  }
-
   function jump(point: PositionedNode) {
-    revealDate(point.node.id);
     setDrawerId(null);
     cancelPreview();
     onSelectNode(point.node.id);
@@ -253,7 +233,6 @@ function World({
   function open(id: string) {
     const point = layout.positioned[id];
     if (!point) return;
-    revealDate(id);
     cancelPreview();
     onSelectNode(id);
     setDrawerId(id);
@@ -268,7 +247,6 @@ function World({
       open(point.node.id);
       return true;
     }
-    revealDate(point.node.id);
     cancelPreview();
     onSelectNode(point.node.id);
     reveal(point);
@@ -308,21 +286,8 @@ function World({
     }
   }
 
-  // Scroll a long map to the part being built without moving any landmarks.
-  useEffect(() => {
-    if (previousDate.current === replay.date) return;
-    previousDate.current = replay.date;
-    if (drawerId && visible && !visible.has(current?.node.id ?? drawerId)) setDrawerId(null);
-    const born = replay.points.find((p) => p.node.created_at === replay.date);
-    if (!born) return;
-    const screen = project(born, camera, size);
-    if (screen.y < 74 || screen.y > size.height - 88 || screen.x < 0 || screen.x > size.width) {
-      move(homeCamera(layout, size, born.y));
-    }
-  }, [camera, layout, size, visible, drawerId, current, move, replay.date, replay.points]);
-
   function showGuide() {
-    pauseMotion();
+    cancelPreview();
     setGuide(true);
   }
 
@@ -330,8 +295,7 @@ function World({
     setDrawerId(null);
     cancelPreview();
     onSelectNode(null);
-    replay.pause();
-    view.home(visible ? replay.points[0]?.y : undefined);
+    view.home();
     canvas.current?.focus({ preventScroll: true });
   }
 
@@ -366,7 +330,7 @@ function World({
       else exit();
       return;
     }
-    if (target.matches("input:not([type=range]),textarea,select,[contenteditable=true]")) return;
+    if (target.matches("input,textarea,select,[contenteditable=true]")) return;
     if (event.key.toLowerCase() === "m" && !event.repeat) {
       event.preventDefault();
       exit();
@@ -386,8 +350,8 @@ function World({
     if (!stage.current?.contains(target)) return;
     if (event.key.startsWith("Arrow")) {
       const choices = member
-        ? replay.points.filter((p) => p.node.contributors.includes(member))
-        : replay.points;
+        ? layout.rows.filter((p) => p.node.contributors.includes(member))
+        : layout.rows;
       const current = target.dataset.worldId ?? selected;
       const point = nextPoint(choices, current, event.key);
       if (point) jump(point);
@@ -433,36 +397,38 @@ function World({
           const previous = layout.rows[p.row - 1];
           const next = layout.rows[p.row + 1];
           const adjacent = previous?.col === p.col || next?.col === p.col;
-          const clearBottom = size.height - (size.width < 560 && size.height > 500 ? 138 : 80);
-          const tabbable = x > 0 && x < size.width - drawerWidth && y > 66 && y < clearBottom;
-          const low = y + Math.max(12, (extent.h * camera.scale) / 2) + 24 > clearBottom;
-          const side =
-            (adjacent && layout.rowStep * camera.scale < 134) || low
-              ? p.col === 2 || x > size.width - 80
-                ? "left"
-                : "right"
-              : undefined;
-          const show = active || names;
+          const width = Math.max(26, extent.w * camera.scale);
+          const height = Math.max(24, extent.h * camera.scale);
+          const nearNav =
+            navReach > 0 && Math.abs(y - size.height / 2) < navReach + height / 2 + 12;
+          const right = mapWidth - (nearNav ? (mapWidth <= 470 ? 44 : 56) : 0);
+          const tabbable = x > 0 && x < right && y > 66 && y < clearBottom;
+          const label = mapCaption(
+            x,
+            y,
+            width,
+            height,
+            (layout.width / 3) * camera.scale,
+            adjacent && layout.rowStep * camera.scale < 134,
+            p.col === 2,
+            right,
+            clearBottom,
+          );
           const level = emphasis(p, { focus, neighbors, member });
           return (
             <button
               key={node.id}
               data-world-id={node.id}
-              data-side={side}
-              data-new={(replay.playing && node.created_at === replay.date) || undefined}
+              data-side={label?.side}
               className={cn("world-landmark", gap && "world-gap", active && "world-active")}
               style={
                 {
                   left: x,
                   top: y,
-                  width: Math.max(26, extent.w * camera.scale),
-                  height: Math.max(24, extent.h * camera.scale),
+                  width,
+                  height,
                   opacity: level < 0.5 ? 0.62 : level,
-                  "--label-limit":
-                    Math.max(
-                      66,
-                      Math.min(200, (layout.width / 3) * camera.scale - (side ? 36 : 8)),
-                    ) + "px",
+                  "--label-limit": label && label.max + "px",
                 } as React.CSSProperties
               }
               tabIndex={tabbable ? 0 : -1}
@@ -477,12 +443,12 @@ function World({
                 <span
                   data-world-control=""
                   aria-hidden="true"
-                  className={cn("world-question", side && "world-question-near")}
+                  className={cn("world-question", label?.side && "world-question-near")}
                 >
                   ?
                 </span>
               )}
-              {show && (
+              {label && (active || names) && (
                 <span className="world-label" data-world-label={node.id}>
                   {!gap && (
                     <ContributorDots ids={node.contributors} members={memberMap} dark={isDark} />
@@ -519,18 +485,10 @@ function World({
       >
         <MapToolbar
           layout={layout}
-          members={data.members || []}
-          filter={filterMemberId}
-          dark={isDark}
           input={input}
           onGuide={showGuide}
           onLocate={jump}
           onReturn={exit}
-          onFilter={(id) => {
-            setPreviewMember(null);
-            onFilterMember(id);
-          }}
-          onHover={setPreviewMember}
         />
         {!layout.rows.length ? (
           <p className="world-glass absolute top-1/2 left-1/2 w-max max-w-[90%] -translate-x-1/2 -translate-y-1/2 p-4 text-sm">
@@ -544,7 +502,7 @@ function World({
               size={size}
               selected={selected}
               onJump={(y, nearest) => {
-                pauseMotion();
+                cancelPreview();
                 const screen = project(nearest, camera, size);
                 const x =
                   screen.x < 48 || screen.x > size.width - drawerWidth - 48
@@ -553,26 +511,26 @@ function World({
                 move({ ...camera, x, y }, false);
               }}
             />
-            <ZoomControls
-              zoom={camera.scale / home.scale}
-              names={names}
-              onZoom={view.zoom}
-              onNames={() => setNames(!names)}
-              onHome={reset}
-            >
-              {selected && !drawer && (
-                <RelatedNodes map layout={layout} selected={selected} onJump={jump} />
-              )}
-            </ZoomControls>
-            <ReplayControls
-              dates={replay.dates}
-              index={replay.index}
-              playing={replay.playing}
-              concepts={replay.concepts}
-              gaps={replay.gaps}
-              onPlay={replay.toggle}
-              onChange={replay.change}
-            />
+            <div className="world-footer absolute z-10 flex items-center justify-between gap-2">
+              <MapMembers
+                members={data.members || []}
+                filter={filterMemberId}
+                dark={isDark}
+                onFilter={onFilterMember}
+                onHover={setPreviewMember}
+              />
+              <ZoomControls
+                zoom={camera.scale / home.scale}
+                names={names}
+                onZoom={view.zoom}
+                onNames={() => setNames(!names)}
+                onHome={reset}
+              >
+                {selected && !drawer && (
+                  <RelatedNodes map layout={layout} selected={selected} onJump={jump} />
+                )}
+              </ZoomControls>
+            </div>
           </>
         )}
       </div>

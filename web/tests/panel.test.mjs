@@ -113,6 +113,20 @@ async function workspace(t, initial, tool, options = {}) {
     );
   const notify = (structuredContent) =>
     send({ method: "ui/notifications/tool-result", params: { content: [], structuredContent } });
+  if (host.webmcp) {
+    await page.addInitScript(() => {
+      Object.defineProperty(document, "modelContext", {
+        value: {
+          registerTool: (tool) => {
+            window[tool.name] = tool;
+          },
+          unregisterTool: (name) => {
+            delete window[name];
+          },
+        },
+      });
+    });
+  }
   await page.route("**/*", (route) => {
     const url = route.request().url();
     if (url === origin)
@@ -126,9 +140,11 @@ async function workspace(t, initial, tool, options = {}) {
         body: panel,
         headers: {
           "Content-Security-Policy":
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" +
+            (host.upload ? "; connect-src https://files.test" : ""),
         },
       });
+    if (host.upload && url === "https://files.test/api/upload/pdf") return host.upload(route);
     return route.abort();
   });
   await page.exposeFunction("host", async ({ id, method, params }) => {
@@ -165,7 +181,13 @@ async function workspace(t, initial, tool, options = {}) {
   await page.goto(origin);
   const frame = page.frameLocator("iframe");
   const button = (name) => frame.getByRole("button", { name, exact: true });
-  return { page, frame, button, notify, calls, ui, send };
+  const embedded = page.frames().find((f) => f.url() === origin + "panel");
+  const show = async (args) => {
+    await embedded.waitForFunction(() => window.show_colib);
+    return embedded.evaluate((args) => window.show_colib.execute(args), args);
+  };
+  const wake = () => embedded.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  return { page, frame, button, notify, calls, ui, send, show, wake, embedded };
 }
 
 test("Wiki search, outline, lazy raw cache, history and narrow layout", async (t) => {
@@ -531,14 +553,9 @@ test("Map and graph share positions and paths, including the animated handoff", 
   }
   await button("conway").click();
   assert.deepEqual(await positions(), placed);
-  const timeline = frame.getByLabel("回放日期");
-  await timeline.press("Home");
-  await frame.getByText("已建 0 座 · 迷雾 1 处").waitFor();
-  assert.deepEqual(await positions(), { "gap:wiki-7": placed["gap:wiki-7"] });
-  await timeline.press("End");
-  await frame.getByText("已建 0 座 · 迷雾 1 处").waitFor({ state: "hidden" });
-  assert.match(await timeline.getAttribute("aria-valuetext"), /已建 7 座 · 迷雾 1 处/);
-  assert.equal(await frame.locator(".world-totals").count(), 0);
+  await button("xavier").click();
+  assert.equal(await button("conway").getAttribute("aria-pressed"), "false");
+  await button("conway").click();
   assert.deepEqual(await positions(), placed);
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await button("切回看板").click();
@@ -1040,7 +1057,7 @@ test("A second host navigation replaces stale drawer state and respects the requ
   assert.equal(calls.length, 0);
 });
 
-test("A replay jump gives precedence to search, including off-screen Wiki links in a tablet reader", async (t) => {
+test("Map search and off-screen Wiki links retain the target in a tablet reader", async (t) => {
   const fixture = mapFixture(260);
   const { frame, button, calls, page } = await workspace(
     t,
@@ -1056,16 +1073,15 @@ test("A replay jump gives precedence to search, including off-screen Wiki links 
     },
     { viewport: { width: 740, height: 512 } },
   );
-  const timeline = frame.getByLabel("回放日期");
-  await timeline.press("Home");
-  await button("缺口 · 示例 259").waitFor();
   const input = frame.getByLabel("搜索地标");
+  await input.fill("wiki-259");
+  await input.press("Enter");
+  await button("缺口 · 示例 259").waitFor();
   await input.fill("wiki-110");
   await input.press("Enter");
   const mid = button("概念 · 示例 110");
   await mid.waitFor();
   assert.equal(await mid.getAttribute("aria-pressed"), "true");
-  assert.equal(await timeline.inputValue(), await timeline.getAttribute("max"));
   await mid.click();
   const reader = frame.getByLabel("地标详情");
   await reader.getByRole("button", { name: "跳到远处的笔记" }).click();
@@ -1132,6 +1148,92 @@ test("The map reuses short pans and does not leave holes in the viewport", async
   assert.ok(await bounds());
 });
 
+test("Four direct member buttons stay at the bottom without a timeline or dropdown, including touch and the reading pane", async (t) => {
+  const team = ["Conway", "Xavier", "Yukawa", "Zermelo"].map((name, i) => ({
+    ...members[i % 2],
+    id: name.toLowerCase(),
+    display_name: name,
+  }));
+  const fixture = { ...mapFixture(), members: team, mode: "explore" };
+  const { frame, page, button, calls } = await workspace(
+    t,
+    fixture,
+    (name) => (name === "dashboard" ? note(fixture.graph.nodes[0]) : null),
+    { hasTouch: true, host: { context: { theme: "dark" } } },
+  );
+  const map = frame.locator(".world-root");
+  const group = map.getByRole("group", { name: "筛选成员" });
+  await group.waitFor();
+  assert.deepEqual(
+    await group.getByRole("button").allTextContents(),
+    team.map((m) => m.display_name),
+  );
+  assert.equal(
+    await map.locator('input[type="range"],.world-replay,select[aria-label="筛选成员"]').count(),
+    0,
+  );
+  assert.equal(await map.getByText("全部", { exact: true }).count(), 0);
+  const check = async () => {
+    const measured = await group.evaluate((g) => {
+      const bounds = g.getBoundingClientRect();
+      const zoom = g
+        .closest(".world-controls")
+        .querySelector(".world-zoom")
+        .getBoundingClientRect();
+      return {
+        inset: innerHeight - bounds.bottom,
+        clipped: [...g.querySelectorAll("button")].some((b) => {
+          const r = b.getBoundingClientRect();
+          const label = b.lastElementChild;
+          return (
+            r.left < 0 ||
+            r.right > innerWidth ||
+            r.width < 50 ||
+            r.height < 30 ||
+            label.scrollWidth > label.clientWidth
+          );
+        }),
+        overlap: zoom.left < bounds.right && zoom.top < bounds.bottom && zoom.bottom > bounds.top,
+      };
+    });
+    assert.ok(measured.inset >= 0 && measured.inset <= 22);
+    assert.equal(measured.clipped, false, JSON.stringify(page.viewportSize()));
+    assert.equal(measured.overlap, false, JSON.stringify(page.viewportSize()));
+  };
+  for (const [width, height] of [
+    [1280, 840],
+    [1024, 768],
+    [984, 768],
+    [700, 405],
+    [640, 460],
+    [610, 440],
+    [375, 790],
+    [320, 390],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await check();
+  }
+  const pressed = () => group.locator("[aria-pressed=true]").allTextContents();
+  assert.deepEqual(await pressed(), []);
+  await button("Conway").tap();
+  assert.deepEqual(await pressed(), ["Conway"]);
+  await button("Xavier").tap();
+  assert.deepEqual(await pressed(), ["Xavier"]);
+  await button("Xavier").tap();
+  assert.deepEqual(await pressed(), []);
+  await button("Yukawa").press("Space");
+  assert.deepEqual(await pressed(), ["Yukawa"]);
+  assert.equal(calls.length, 0);
+  await page.setViewportSize({ width: 1040, height: 780 });
+  await button("概念 · 示例 0").click();
+  await frame.getByLabel("地标详情").waitFor();
+  await check();
+  await button("Zermelo").click();
+  assert.deepEqual(await pressed(), ["Zermelo"]);
+  await frame.getByLabel("地标详情").waitFor();
+  assert.equal(calls.length, 1);
+});
+
 test("On short and narrow screens, controls leave space for labels and tooltip citations", async (t) => {
   const { page, frame, button } = await workspace(
     t,
@@ -1169,6 +1271,59 @@ test("On short and narrow screens, controls leave space for labels and tooltip c
         .map((node) => node.textContent);
     });
     assert.deepEqual(clipped, [], width + " × " + height);
+  }
+});
+
+test("Long maps keep captions clear of member buttons, zoom and navigation after panning", async (t) => {
+  const { page, frame, button } = await workspace(
+    t,
+    { ...mapFixture(311), mode: "explore" },
+    () => null,
+  );
+  const map = frame.locator('[data-phase="open"]');
+  await map.waitFor();
+  const check = async () => {
+    const labels = await map.evaluate(async (el) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const controls = [...el.querySelectorAll(".world-glass")].map((n) =>
+        n.getBoundingClientRect(),
+      );
+      const nodes = [...el.querySelectorAll(".world-label")];
+      return {
+        count: nodes.length,
+        clipped: nodes
+          .filter((n) => {
+            const r = n.getBoundingClientRect();
+            return (
+              r.left < 0 ||
+              r.right > innerWidth ||
+              r.top < 0 ||
+              r.bottom > innerHeight ||
+              controls.some(
+                (c) => r.left < c.right && r.right > c.left && r.top < c.bottom && r.bottom > c.top,
+              )
+            );
+          })
+          .map((n) => n.innerText),
+      };
+    });
+    assert.ok(labels.count >= 2, JSON.stringify(page.viewportSize()));
+    assert.deepEqual(labels.clipped, [], JSON.stringify(page.viewportSize()));
+  };
+  for (const [width, height] of [
+    [1140, 678],
+    [354, 693],
+    [320, 380],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await button("重置视角").click();
+    await check();
+    await page.mouse.move(width / 2, height * 0.54);
+    await page.mouse.down();
+    await page.mouse.move(width / 2 - 31, height * 0.27, { steps: 5 });
+    await page.mouse.up();
+    await page.mouse.move(2, 2);
+    await check();
   }
 });
 
@@ -1289,7 +1444,7 @@ test("Only the detail can claim, another member stays after release, and context
   await dialog.getByText("2 人解答中").waitFor();
   await button("请 Agent 验收").click();
   const text = await frame.getByLabel("Agent 指令").inputValue();
-  assert.match(text, /Q-012.+证据不足.+确认.+resolution/);
+  assert.match(text, /Q-012.+不查 PDF.+review.+revise.+resolution.+solution_sha.+点击归档/);
   assert.equal(ui.filter((c) => c.method !== "ui/initialize").length, 0);
   await button("复制指令").click();
   await page.keyboard.press("Escape");
@@ -1368,7 +1523,7 @@ test("Codex display negotiation, explicit message handoff, live review receipt a
   await frame.getByText("已发给当前对话").waitFor();
   const messages = ui.filter((c) => c.method === "ui/message");
   assert.equal(messages.length, 1);
-  assert.match(messages[0].params.content[0].text, /Q-012.+确认.+resolution/);
+  assert.match(messages[0].params.content[0].text, /Q-012.+action="review".+resolution.+点击归档/);
   assert.ok(calls.every((c) => c.name === "app_bounty" && c.arguments.action !== "solve"));
   assert.equal(await frame.locator(".bounty-burst").count(), 0);
   sim.solve();
@@ -2381,4 +2536,641 @@ test("An admin invites privately and cancels only this link, ordinary members se
   await button("关闭邀请").click();
   await notify({ ...data, can_invite: false });
   await button("邀请成员").waitFor({ state: "detached" });
+});
+
+const initialClock = { epoch: "test", day: data.today, board: 1, graph: 1, bounties: 1, books: 1 };
+const liveBoard = { ...tickets(), revision: initialClock };
+function liveHost(start = liveBoard) {
+  let board = structuredClone(start);
+  let notices = [];
+  let count = 0;
+  return {
+    get data() {
+      return board;
+    },
+    update(patch) {
+      const revision = { ...board.revision, board: board.revision.board + 1 };
+      for (const field of ["graph", "bounties", "books"]) if (patch[field]) revision[field]++;
+      board = { ...board, ...patch, revision };
+    },
+    notices(items) {
+      notices = items;
+    },
+    action(name, args) {
+      if (!["app_sync", "app_seen"].includes(name)) return;
+      if (name === "app_seen") {
+        notices = notices.map((n) =>
+          n.id === args.id || (args.through && n.id < args.id) ? { ...n, seen: true } : n,
+        );
+      }
+      const unread = notices.filter((n) => !n.seen).length;
+      const cursor = notices.length + "-" + unread;
+      const inbox = { cursor, unread, ...(cursor === args.inbox_cursor ? {} : { items: notices }) };
+      if (name === "app_seen") return inbox;
+      const since = args.since;
+      const changed = args.force || since?.board !== board.revision.board;
+      const { mode, revision, graph, bounties, books, ...main } = board;
+      const patch = changed ? { ...main } : undefined;
+      if (changed) {
+        for (const field of ["graph", "bounties", "books"]) {
+          if (args.force || since?.[field] !== revision[field]) patch[field] = board[field];
+        }
+      }
+      count++;
+      return { revision, viewer_id: board.viewer_id, inbox, patch };
+    },
+    get polls() {
+      return count;
+    },
+  };
+}
+
+test("Live tab updates the library and events without dropping graph search, drafts or hidden-tab throttling", async (t) => {
+  const live = liveHost();
+  const { frame, button, calls, wake, embedded, show } = await workspace(
+    t,
+    live.data,
+    live.action,
+    {
+      host: { name: "Codex", webmcp: true, context: { displayMode: "fullscreen" } },
+      viewport: { width: 342, height: 680 },
+    },
+  );
+  await button("我的通知").waitFor();
+  await button("缺口 · 边界条件").click();
+  const draft = frame.getByLabel("悬赏问题描述");
+  await draft.fill("这是还没写完的题目");
+  await frame.getByLabel("查找图谱节点").fill("高斯");
+  live.update({ books: [{ ...data.books[0], title: "即时馆藏" }] });
+  await wake();
+  await frame.getByText("即时馆藏", { exact: true }).first().waitFor();
+  assert.equal(await draft.inputValue(), "这是还没写完的题目");
+  assert.equal(await frame.getByLabel("查找图谱节点").inputValue(), "高斯");
+  assert.equal((await show({ view: "library" })).isError, true);
+  assert.ok(calls.every((c) => c.name === "app_sync"));
+  assert.equal(await frame.locator("body").evaluate((el) => el.scrollWidth), 342);
+  await embedded.evaluate(() =>
+    Object.defineProperty(document, "hidden", { configurable: true, value: true }),
+  );
+  const polls = live.polls;
+  await wake();
+  await embedded.evaluate(() => window.dispatchEvent(new Event("focus")));
+  assert.equal(live.polls, polls);
+  await embedded.evaluate(() => {
+    delete document.hidden;
+  });
+  await wake();
+  await button("刷新看板").click();
+  await button("刷新看板").waitFor();
+  assert.ok(calls.some((c) => c.arguments.force && c.arguments.since.books === 2));
+});
+
+test("Live reader retains the paragraph until a changed Wiki is explicitly accepted", async (t) => {
+  const live = liveHost();
+  let reads = 0,
+    version = 1;
+  const { frame, button, wake } = await workspace(t, live.data, (name, args) => {
+    if (name !== "dashboard") return live.action(name, args);
+    reads++;
+    const page = note(potential);
+    page.polished.markdown += "\n\n版本 " + version + "\n\n" + "一段补充推导。\n\n".repeat(65);
+    return page;
+  });
+  await button("概念 · 电势").click();
+  await frame.getByText("版本 1", { exact: true }).waitFor();
+  const body = frame.locator(".reading-body").first();
+  await body.evaluate((el) => {
+    el.scrollTop = 440;
+  });
+  live.update({ books: [] });
+  await wake();
+  await button("刷新看板").click();
+  await button("刷新看板").waitFor();
+  assert.equal(reads, 1, "a catalogue update never fetches a note");
+  version++;
+  live.update({ graph: data.graph });
+  await wake();
+  await button("查看新版").waitFor();
+  assert.equal(reads, 2);
+  assert.equal(await frame.getByText("版本 2", { exact: true }).count(), 0);
+  assert.equal(await body.evaluate((el) => el.scrollTop), 440);
+  await button("查看新版").click();
+  await frame.getByText("版本 2", { exact: true }).waitFor();
+  assert.equal(await body.evaluate((el) => el.scrollTop), 440);
+});
+
+test("WebMCP opens the requested original, catalogue, pixel map and ticket in one live tab without writes", async (t) => {
+  const live = liveHost();
+  const { frame, show, calls } = await workspace(
+    t,
+    live.data,
+    (name, args) => {
+      if (name === "app_raw_note") return { ...sources[1], markdown: "# 指定的原稿" };
+      if (name === "dashboard") {
+        if (args.view === "note")
+          return { ...note(potential), preferred_raw: args.target, revision: initialClock };
+        return {
+          ...live.data,
+          mode: args.view,
+          search_query: args.query,
+          focus_bounty_id: args.bounty_id,
+        };
+      }
+      if (name === "explore") return { ...live.data, mode: "explore", focus_slug: args.focus_slug };
+      return live.action(name, args);
+    },
+    { host: { name: "Codex", webmcp: true } },
+  );
+  assert.equal((await show({ view: "raw", target: sources[1].path })).isError, false);
+  await frame.getByText("指定的原稿").first().waitFor();
+  assert.equal(calls.find((c) => c.name === "app_raw_note").arguments.path, sources[1].path);
+  assert.equal(calls.find((c) => c.name === "dashboard").arguments.update_focus, false);
+  assert.equal((await show({ view: "library", query: "第1册" })).isError, false);
+  await frame.getByRole("heading", { name: "图书馆" }).waitFor();
+  assert.equal(await frame.getByPlaceholder("查找书名、编号或上传者").inputValue(), "第1册");
+  assert.equal((await show({ view: "pixel", focus_slug: gauss.slug })).isError, false);
+  await frame.locator("canvas").first().waitFor({ state: "visible" });
+  assert.equal((await show({ view: "bounties", bounty_id: sharedBounty.id })).isError, false);
+  await frame.getByRole("dialog", { name: "悬赏详情 Q-012" }).waitFor();
+  assert.equal((await show({ view: "overview" })).isError, true);
+  assert.equal((await show({ view: "commit" })).isError, true);
+  assert.ok(
+    calls.every((c) => ["app_sync", "app_raw_note", "dashboard", "explore"].includes(c.name)),
+  );
+});
+
+const assessment = {
+  id: "review-id-1",
+  verdict: "pass",
+  feedback: "已核对边界与积分方向。",
+  reviewer_id: "conway",
+  solution_slug: "potential",
+  solution_sha: "abc123",
+  reviewed_at: "2026-12-16T00:02:00Z",
+  stale: false,
+};
+const reviewedTicket = {
+  ...sharedBounty,
+  claimants: ["conway", "xavier"],
+  status: "reviewed",
+  assessment,
+};
+const archivedTicket = {
+  ...reviewedTicket,
+  status: "solved",
+  solved_by: "conway",
+  solved_at: "2026-12-16T01:00:00Z",
+  resolution: assessment.feedback,
+  solution_slug: "potential",
+};
+test("Live review, revision invalidation, explicit archive, and one celebration for the archiving member only", async (t) => {
+  const live = liveHost({
+    ...liveBoard,
+    bounties: [{ ...sharedBounty, claimants: ["conway", "xavier"] }],
+  });
+  const { frame, button, calls, wake } = await workspace(
+    t,
+    live.data,
+    (name, args) => {
+      if (name === "app_bounty" && args.action === "archive" && args.review_id === "review-id-2") {
+        live.update({ bounties: [archivedTicket] });
+        return { bounty: archivedTicket };
+      }
+      return live.action(name, args);
+    },
+    { reducedMotion: "no-preference" },
+  );
+  const tile = frame.locator('[data-bounty="Q-012"]');
+  await tile.click();
+  await button("请 Agent 验收").waitFor();
+  assert.equal(await button("确认归档").count(), 0);
+  live.update({ bounties: [reviewedTicket] });
+  await wake();
+  await button("确认归档").waitFor();
+  assert.equal(await frame.locator(".bounty-burst").count(), 0);
+  live.update({
+    bounties: [
+      { ...reviewedTicket, status: "claimed", assessment: { ...assessment, stale: true } },
+    ],
+  });
+  await wake();
+  await frame.getByText(/请重新评阅/).waitFor();
+  assert.equal(await button("确认归档").count(), 0);
+  live.update({
+    bounties: [{ ...reviewedTicket, assessment: { ...assessment, id: "review-id-2" } }],
+  });
+  await wake();
+  await button("确认归档").click();
+  await frame.locator(".bounty-burst > *").first().waitFor({ state: "attached" });
+  await frame.getByText("conway 已归档").waitFor();
+  assert.deepEqual(
+    calls.filter((c) => c.name === "app_bounty").map((c) => c.arguments),
+    [{ action: "archive", bounty_id: "Q-012", review_id: "review-id-2" }],
+  );
+  await button("关闭悬赏详情").click();
+  await tile.click();
+  await frame.getByText("conway 已归档").waitFor();
+  assert.equal(await frame.locator(".bounty-burst").count(), 0);
+});
+
+test("A remote archive stays quiet, marks no notices until read, and an inbox link opens the correct ticket", async (t) => {
+  const live = liveHost({ ...liveBoard, viewer_id: "yukawa", bounties: [reviewedTicket] });
+  const { frame, button, wake, calls } = await workspace(t, live.data, live.action, {
+    reducedMotion: "no-preference",
+  });
+  await frame.locator('[data-bounty="Q-012"]').click();
+  await button("确认归档").waitFor();
+  live.notices([
+    {
+      id: 3,
+      actor_id: "conway",
+      kind: "archive",
+      title: sharedBounty.title,
+      target: sharedBounty.id,
+      seen: false,
+      created_at: archivedTicket.solved_at,
+    },
+  ]);
+  live.update({ bounties: [archivedTicket] });
+  await wake();
+  await frame.getByText("conway 已归档").waitFor();
+  assert.equal(await frame.locator(".bounty-burst").count(), 0);
+  await button("关闭悬赏详情").click();
+  await button("我的通知，1 条未读").click();
+  assert.ok(calls.every((c) => c.name === "app_sync"));
+  await frame.getByText(/归档了你的悬赏/).click();
+  await frame.getByRole("dialog", { name: "悬赏详情 Q-012" }).waitFor();
+  assert.deepEqual(calls.find((c) => c.name === "app_seen").arguments, { id: 3, through: false });
+  await button("关闭悬赏详情").click();
+  await button("我的通知").waitFor();
+});
+
+test("Manual PDF queue uses direct multipart, keeps existing books, retries just the renamed row and can request a separate page", async (t) => {
+  const live = liveHost({ ...liveBoard, mode: "library", books: [] });
+  const uploads = [];
+  let next = 0;
+  const { frame, button, calls, ui } = await workspace(
+    t,
+    live.data,
+    (name, args) => {
+      if (name === "app_upload")
+        return {
+          content: [],
+          structuredContent: { max_bytes: 1024 * 1024 },
+          _meta: {
+            upload_base: "https://files.test",
+            upload_grant: (++next).toString().padStart(64, "0"),
+          },
+        };
+      return live.action(name, args);
+    },
+    {
+      host: {
+        capabilities: { openLinks: {} },
+        upload: async (route) => {
+          const req = route.request();
+          const headers = {
+            "access-control-allow-origin": "*",
+            "access-control-allow-headers": "*",
+            "access-control-allow-methods": "POST,OPTIONS",
+          };
+          if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+          uploads.push({ headers: req.headers(), data: req.postDataBuffer().toString() });
+          if (uploads.length === 1)
+            return route.fulfill({ headers, status: 409, json: { error: "duplicate_book" } });
+          live.update({ books: [{ ...data.books[0], title: "入馆讲义" }] });
+          return route.fulfill({
+            headers,
+            status: 201,
+            json: { status: "cataloged", page_count: 7 },
+          });
+        },
+      },
+      viewport: { width: 334, height: 730 },
+    },
+  );
+  await button("上传 PDF").click();
+  const dialog = frame.getByRole("dialog", { name: "上传 PDF" });
+  await dialog.getByText(/选择文件或拖到这里/).evaluate((node) => {
+    const files = new DataTransfer();
+    files.items.add(new File(["%PDF-1.4\ntest-binary"], "A.pdf", { type: "application/pdf" }));
+    files.items.add(new File(["%PDF-1.4\nsecond"], "讲义.pdf", { type: "application/pdf" }));
+    files.items.add(new File(["no"], "private.txt", { type: "text/plain" }));
+    node.dispatchEvent(new DragEvent("drop", { bubbles: true, dataTransfer: files }));
+  });
+  await dialog.getByText(/已跳过空文件/).waitFor();
+  assert.equal(await frame.getByLabel("类别 讲义.pdf").inputValue(), "lecture");
+  assert.equal(uploads.length, 0);
+  assert.equal(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+  await button("确认上传 2 份").click();
+  await dialog.getByText(/馆藏中已有同名资料/).waitFor();
+  await dialog.getByText("已入馆 · 7 页").waitFor();
+  await frame.getByLabel("书名 A.pdf").fill("A（第二版）");
+  await frame.getByLabel("类别 A.pdf").selectOption("paper");
+  await button("确认上传 1 份").click();
+  await dialog.getByText(/已全部入馆/).waitFor();
+  await button("完成").click();
+  await frame.getByText("入馆讲义", { exact: true }).first().waitFor();
+  assert.equal(uploads.length, 3);
+  assert.equal(new Set(uploads.map((u) => u.headers["x-colib-grant"])).size, 3);
+  assert.ok(
+    uploads.every(
+      (u) =>
+        u.headers["content-type"].startsWith("multipart/form-data") && !u.headers.authorization,
+    ),
+  );
+  assert.match(uploads[2].data, /A（第二版）/);
+  assert.match(uploads[2].data, /paper/);
+  assert.doesNotMatch(JSON.stringify(calls), /test-binary|private.txt|A.pdf/);
+  await button("上传 PDF").click();
+  await button("在独立页面上传").click();
+  await button("关闭上传").click();
+  assert.ok(calls.some((c) => c.name === "app_upload" && c.arguments.page === true));
+  assert.match(
+    ui.find((c) => c.method === "ui/open-link").params.url,
+    /^https:\/\/files\.test\/upload#[a-f0-9]{64}$/,
+  );
+});
+
+test("Independent PDF page consumes its fragment once, strips history and never needs MCP or cookies", async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  const url = "https://files.test/study/upload";
+  const requests = [];
+  await page.route("**/*", (route) => {
+    const req = route.request();
+    if (req.url() === url)
+      return route.fulfill({
+        contentType: "text/html",
+        body: panel,
+        headers: {
+          "Content-Security-Policy":
+            "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+        },
+      });
+    requests.push([req.url(), req.headers()["x-colib-grant"], req.headers()["cookie"]]);
+    if (req.url().endsWith("/api/upload/grant"))
+      return route.fulfill({
+        json: { member: "xavier", max_bytes: 12000000, grants: ["b".repeat(64)] },
+      });
+    return route.fulfill({ status: 201, json: { status: "cataloged", page_count: 4 } });
+  });
+  await page.goto(url + "#" + "a".repeat(64));
+  await page.getByText(/@xavier/).waitFor();
+  assert.equal(page.url(), url);
+  await page.getByLabel("选择 PDF 文件").setInputFiles({
+    name: "test.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("%PDF-1.4\n"),
+  });
+  await page.getByText("确认上传 1 份").click();
+  await page.getByText("已入馆 · 4 页").waitFor();
+  assert.deepEqual(requests, [
+    ["https://files.test/study/api/upload/grant", "a".repeat(64), undefined],
+    ["https://files.test/study/api/upload/pdf", "b".repeat(64), undefined],
+  ]);
+  await page.reload();
+  await page.getByText(/缺少一次性上传授权/).waitFor();
+  assert.equal(requests.length, 2);
+});
+
+function denseFixture(count) {
+  const model = mapFixture(count);
+  const { nodes, edges } = model.graph;
+  for (let i = 0; i < count - 3; ++i) {
+    edges.push({
+      source: nodes[i].id,
+      target: nodes[(i + Math.min(64, count - 9)) % nodes.length].id,
+      kind: "wikilink",
+    });
+  }
+  assert.equal(edges.length, 2 * count - 5);
+  return model;
+}
+
+// Keep real time measurements opt-in. CI asserts visibility and navigation,
+// without assuming a monitor refresh rate or a particular GPU.
+if (process.env.COLIB_MEASURE_UI === "1") {
+  for (const count of [40, 1040]) {
+    test("Map timing for " + count + " nodes", async (t) => {
+      const results = [];
+      const live = liveHost({ ...liveBoard, graph: denseFixture(count).graph });
+      for (let run = 0; run < 3; ++run) {
+        const { page, frame, button } = await workspace(t, live.data, live.action);
+        const graph = frame.locator(".graph-canvas");
+        await graph.locator("[data-node-id]").first().waitFor();
+        const first = await graph.evaluate(() => performance.now());
+        const visible = await graph.locator("[data-node-id]").count();
+        const canvas = frame.locator("[data-world-canvas]");
+        const start = performance.now();
+        await button("探索").click();
+        await canvas.waitFor();
+        await frame.locator("[data-world-id]").first().waitFor();
+        const opened = performance.now() - start;
+        await page.mouse.move(512, 690);
+        await page.mouse.down();
+        const before = await canvas.evaluate((el) => {
+          const frames = (window.panFrames = []);
+          const tick = (t) => {
+            frames.push(t);
+            window.panAnimation = requestAnimationFrame(tick);
+          };
+          window.panAnimation = requestAnimationFrame(tick);
+          return el.getBoundingClientRect().top;
+        });
+        await page.mouse.move(512, 165, { steps: 75 });
+        await page.mouse.up();
+        const stats = await canvas.evaluate((el) => {
+          cancelAnimationFrame(window.panAnimation);
+          const stamps = window.panFrames;
+          const diffs = stamps
+            .slice(1)
+            .map((v, i) => v - stamps[i])
+            .sort((a, b) => a - b);
+          return {
+            top: el.getBoundingClientRect().top,
+            frames: stamps.length,
+            fps: (1000 * (stamps.length - 1)) / (stamps.at(-1) - stamps[0]),
+            p95: diffs[Math.floor(diffs.length * 0.95)],
+          };
+        });
+        assert.ok(stats.frames >= 10 && Math.abs(stats.top - before) > 5);
+        results.push({ first, opened, visible, fps: stats.fps, frame_p95: stats.p95 });
+        await page.close();
+      }
+      const medians = Object.fromEntries(
+        Object.keys(results[0]).map((k) => [
+          k,
+          Number(
+            results
+              .map((r) => r[k])
+              .sort((a, b) => a - b)[1]
+              .toFixed(2),
+          ),
+        ]),
+      );
+      t.diagnostic(JSON.stringify({ nodes: count, ...medians }));
+    });
+  }
+}
+
+test("At 1040 nodes and 2075 edges, insertions preserve the visible graph row and a zoomed map anchor", async (t) => {
+  const model = denseFixture(1040);
+  const live = liveHost({ ...liveBoard, graph: model.graph });
+  const { frame, embedded, wake } = await workspace(t, live.data, live.action);
+  const viewport = frame.locator(".graph-canvas");
+  await viewport.evaluate((el) => {
+    el.scrollTop = 520 * 44;
+  });
+  const point = viewport.locator('[data-node-id="concept:wiki-523"]');
+  const distance = async () =>
+    point.evaluate(
+      (el) =>
+        el.getBoundingClientRect().top - el.closest(".graph-canvas").getBoundingClientRect().top,
+    );
+  const y = await distance();
+  const insert = async (id, title) => {
+    const graph = live.data.graph;
+    live.update({
+      graph: {
+        ...graph,
+        nodes: [{ ...node(id, title), created_at: "2026-12-16" }, ...graph.nodes],
+      },
+    });
+    await wake();
+  };
+  await insert("new-1", "刚提交的笔记");
+  await viewport.locator('[data-node-id="concept:wiki-523"][data-row="524"]').waitFor();
+  assert.ok(Math.abs(y - (await distance())) <= 1);
+  assert.ok((await viewport.locator("[data-node-id]").count()) <= 40);
+  await point.press("m");
+  const map = frame.getByRole("dialog");
+  const canvas = map.locator("[data-world-canvas]");
+  await canvas.press("/");
+  const search = map.getByLabel("搜索地标");
+  await search.fill("wiki-523");
+  await search.press("Enter");
+  const chosen = map.locator('[data-world-id="concept:wiki-523"][aria-pressed="true"]');
+  await chosen.waitFor();
+  const ratio = map.locator(".world-ratio");
+  const before = await ratio.innerText();
+  await canvas.press("+");
+  await ratio.filter({ hasNotText: before }).waitFor();
+  const zoom = await ratio.innerText();
+  const top = await chosen.evaluate((el) => el.getBoundingClientRect().top);
+  await insert("new-2", "刚提交的第二份笔记");
+  await embedded.waitForFunction(
+    () => document.querySelector('[data-node-id="concept:wiki-523"]')?.dataset.row === "525",
+  );
+  assert.equal(await ratio.innerText(), zoom);
+  assert.ok(Math.abs(top - (await chosen.evaluate((el) => el.getBoundingClientRect().top))) <= 2);
+  assert.ok((await map.locator("[data-world-id]").count()) < 35);
+  await canvas.press("m");
+  await map.waitFor({ state: "detached" });
+  await point.waitFor();
+  assert.equal(await point.getAttribute("aria-pressed"), "true");
+});
+
+test("A host changing between the Codex tab and a narrow panel preserves the selected PDF files", async (t) => {
+  const live = liveHost();
+  const { frame, button, send, page, notify } = await workspace(t, live.data, live.action, {
+    host: { context: { displayMode: "fullscreen" } },
+  });
+  await button("上传 PDF").click();
+  await frame.getByLabel("选择 PDF 文件").setInputFiles({
+    name: "x.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("%PDF-1.4\n"),
+  });
+  const title = frame.getByLabel("书名 x.pdf");
+  await title.fill("保留这份讲义");
+  await send({
+    method: "ui/notifications/host-context-changed",
+    params: { theme: "dark", displayMode: "inline" },
+  });
+  await page.setViewportSize({ width: 340, height: 720 });
+  await frame.locator(".global-grid").waitFor({ state: "detached" });
+  await notify({ ...live.data, mode: "bounties" });
+  await button("确认上传 1 份").waitFor();
+  assert.equal(await title.inputValue(), "保留这份讲义");
+  await button("关闭上传").click();
+  await button("刷新看板").waitFor();
+});
+
+test("After an interrupted request a live tab shows its stale state, retries and keeps the current view", async (t) => {
+  const live = liveHost({ ...liveBoard, mode: "library" });
+  let offline = true;
+  const { button, frame, wake } = await workspace(t, live.data, (name, args) =>
+    offline ? error("offline") : live.action(name, args),
+  );
+  await frame.getByRole("heading", { name: "图书馆" }).waitFor();
+  const search = frame.getByPlaceholder("查找书名、编号或上传者");
+  await search.fill("新讲义");
+  await wake();
+  await frame.getByText(/连接中断，当前内容/).waitFor();
+  offline = false;
+  live.update({ books: [{ ...data.books[0], title: "新讲义" }] });
+  await button("重试").click();
+  await frame.getByText("新讲义", { exact: true }).first().waitFor();
+  assert.equal(await search.inputValue(), "新讲义");
+  assert.equal(await frame.getByText(/连接中断，当前内容/).count(), 0);
+});
+
+test("Two originals and PDF pages 95 and 84 return to three saved reading positions without automatic PDF access", async (t) => {
+  const sheet = await samplePdf();
+  const pageNumbers = [95, 84];
+  const article = note(potential);
+  article.polished.markdown += "\n\n" + longParagraphs;
+  article.polished.citations = pageNumbers.map((n) => "《教材第1册》§2, p." + n);
+  const { frame, button, calls } = await workspace(
+    t,
+    { ...data, books: [{ ...data.books[0], pages: 120 }] },
+    (name, args) => {
+      if (name === "dashboard") return args.view === "pdf" ? pdfPayload(120, args.page) : article;
+      if (name === "app_pdf_page") return { page: args.page, pdf_base64: sheet };
+      if (name === "app_raw_note") {
+        const source = sources.find((s) => s.path === args.path);
+        return { ...source, markdown: "# " + source.member_id + " 的原稿\n\n" + longParagraphs };
+      }
+    },
+    { viewport: { width: 1360, height: 900 } },
+  );
+  const tab = (name) => frame.getByRole("tab", { name, exact: true });
+  const body = frame.locator(".note-body:visible");
+  await button("概念 · 电势").click();
+  await tab("润色笔记").waitFor();
+  await scrollTo(body, 333);
+  await tab("原始笔记").click();
+  const author = frame.getByLabel("选择原始笔记");
+  for (const [i, source] of sources.entries()) {
+    await author.selectOption(source.path);
+    await body.getByText(source.member_id + " 的原稿").waitFor();
+    await scrollTo(body, 410 + i * 100);
+  }
+  await tab("润色笔记").click();
+  assert.equal(await snapScroll(body), 333);
+  assert.equal(
+    calls.filter((c) => c.name === "app_pdf_page" || c.arguments.view === "pdf").length,
+    0,
+  );
+  for (const [i, n] of pageNumbers.entries()) {
+    await button("笔记详情与操作").click();
+    await frame
+      .locator("[data-note-menu]")
+      .getByRole("button", { name: "查看教材 " + article.polished.citations[i], exact: true })
+      .click();
+    await pdfAt(frame, n).waitFor();
+    assert.equal(calls.filter((c) => c.arguments.view === "pdf").at(-1).arguments.page, n);
+    await button("返回").click();
+    await tab("润色笔记").waitFor();
+    assert.equal(await snapScroll(body), 333);
+  }
+  await tab("原始笔记").click();
+  for (const [i, source] of sources.entries()) {
+    await author.selectOption(source.path);
+    await body.getByText(source.member_id + " 的原稿").waitFor();
+    assert.equal(await snapScroll(body), 410 + i * 100);
+  }
+  assert.equal(calls.filter((c) => c.name === "app_raw_note").length, 2);
 });

@@ -21,11 +21,46 @@ export function project(point: Point, cam: Camera, size: Size) {
   };
 }
 
+export function hasNavigator(layout: GraphLayout, cam: Camera, size: Size) {
+  return size.height >= 370 && layout.svgHeight * cam.scale >= size.height * 1.35;
+}
+
+// Keep the landmark and its hit target fixed to the map. Only the caption
+// changes sides or disappears as it crosses the controls. No DOM measurements
+// are needed during a pan, pinch or animated transition.
+export function mapCaption(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  lane: number,
+  beside: boolean,
+  preferLeft: boolean,
+  width: number,
+  bottom: number,
+) {
+  const below = y + h / 2;
+  const side = beside || below + 24 > bottom || Math.min(x, width - x) < 38;
+  const top = side ? y - 12 : below - 1;
+  if (top < 66 || top + 24 > bottom || x < 0 || x > width) return;
+  const limit = Math.max(66, Math.min(200, lane - (side ? 36 : 8)));
+  if (!side) return { max: Math.min(limit, 2 * (Math.min(x, width - x) - 4)) };
+  const left = x - w / 2 - 9;
+  const right = width - x - w / 2 - 9;
+  const useLeft = preferLeft ? left >= 66 || left >= right : right < 66 && left > right;
+  const max = Math.min(limit, useLeft ? left : right);
+  if (max >= 60) return { max, side: useLeft ? "left" : "right" };
+}
+
+// Below 640px the zoom tools sit in their own row above the member buttons.
+// Use the same space for fitting and for the zoom limit on short screens.
+const bottomLiftFor = (width: number) => (width < 640 ? 27 : 0);
+
 function minimumScale(size: Size, layout: GraphLayout) {
   const overview = Math.min(
     0.77,
     (size.width / layout.width) * 0.77,
-    (size.height - 164) / (layout.rowStep * 7 + 48),
+    (size.height - 164 - 2 * bottomLiftFor(size.width)) / (layout.rowStep * 7 + 48),
   );
   return Math.max(0.55, overview, size.height / 1100);
 }
@@ -50,7 +85,7 @@ export function limitCamera(cam: Camera, size: Size, layout: GraphLayout): Camer
 export function homeCamera(layout: GraphLayout, size: Size, centerY?: number): Camera {
   const { width, height } = size;
   const span = layout.svgHeight - 2 * GRAPH_TOP;
-  const bottomLift = width < 560 && height > 500 ? 36 : 6;
+  const bottomLift = bottomLiftFor(width);
   const usable = Math.max(140, height - 152 - 2 * bottomLift);
   const scale = Math.max(
     minimumScale(size, layout),
@@ -113,15 +148,11 @@ export function gesture(
   );
 }
 
-export function inView(layout: GraphLayout, cam: Camera, size: Size, visible: Set<string> | null) {
+export function inView(layout: GraphLayout, cam: Camera, size: Size) {
   const half = size.height / (2 * cam.scale) + 48;
   const start = Math.max(0, Math.floor((cam.y - half - GRAPH_TOP) / layout.rowStep));
   const end = Math.ceil((cam.y + half - GRAPH_TOP) / layout.rowStep) + 1;
   return layout.rows
     .slice(start, end)
-    .filter(
-      (p) =>
-        (!visible || visible.has(p.node.id)) &&
-        Math.abs(p.x - cam.x) < size.width / (2 * cam.scale) + 86,
-    );
+    .filter((p) => Math.abs(p.x - cam.x) < size.width / (2 * cam.scale) + 86);
 }

@@ -1,7 +1,7 @@
 const MCP_PANEL_HTML: &str = include_str!("../../web/dist/panel.html");
 const GITHUB_PAGES_TEMPLATE: &str = include_str!("../../web/dist/pages.html");
 
-/// Self-contained shadcn/ui MCP App panel (`ui://colib/panel.html`).
+/// Self-contained shadcn/ui MCP App panel, served at a versioned resource URI.
 pub fn render_mcp_panel_html() -> &'static str {
     MCP_PANEL_HTML
 }

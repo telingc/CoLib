@@ -29,6 +29,7 @@ function category(book: BookSummary): Format {
 }
 
 export interface LibraryProps {
+  uploadAction?: React.ReactNode;
   books: BookSummary[];
   memberMap: Record<string, DashboardMember>;
   viewerId?: string;

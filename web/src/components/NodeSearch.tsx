@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { findNodes, type GraphLayout, type PositionedNode } from "@/lib/graphLayout";
+import { findNodes, verticalShift, type GraphLayout, type PositionedNode } from "@/lib/graphLayout";
 import { cn } from "@/lib/utils";
 
 const HIT_HEIGHT = 36;
@@ -13,20 +13,39 @@ export function useRowWindow(
   count: number,
   step: number,
   revealY?: number,
+  layout?: GraphLayout,
+  selected?: string,
 ) {
   const [block, setBlock] = useState(0);
+  const last = useRef({ layout, selected });
   const large = count > 64;
   useLayoutEffect(() => {
     const wrap = viewport.current;
+    const previous = last.current;
+    last.current = { layout, selected };
     if (!wrap?.clientHeight) return;
     if (
+      layout &&
+      previous.layout &&
+      previous.layout !== layout &&
+      layout.rowStep === previous.layout.rowStep &&
+      selected === previous.selected
+    ) {
+      if (wrap.scrollTop > 0) {
+        wrap.scrollTop += verticalShift(
+          previous.layout,
+          layout,
+          wrap.scrollTop + wrap.clientHeight / 2,
+        );
+      }
+    } else if (
       revealY !== undefined &&
       (revealY < wrap.scrollTop + 18 || revealY > wrap.scrollTop + wrap.clientHeight - 18)
     ) {
       wrap.scrollTop = Math.max(0, revealY - wrap.clientHeight / 2);
     }
     setBlock(blockAt(wrap.scrollTop, step));
-  }, [revealY, step, viewport, count]);
+  }, [revealY, step, viewport, count, layout, selected]);
   const start = large ? Math.max(0, (block - 1) * BLOCK_ROWS) : 0;
   const end = large ? Math.min(count, (block + 3) * BLOCK_ROWS) : count;
   const onScroll = (event: React.UIEvent<HTMLDivElement>) => {

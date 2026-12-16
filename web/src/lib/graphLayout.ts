@@ -65,8 +65,8 @@ function edgeWeight(kind: string): number {
   return 1;
 }
 
-// One logical coordinate system for the SVG and Canvas. Filters, hover and
-// replay only change visibility. Routing always uses the complete Wiki graph.
+// The graph and map share coordinates. Highlighting a member or hovering
+// a node preserves all landmarks and routes.
 export function layoutGraph(graph?: DashboardGraph, compact = false) {
   const wikiNodes = (graph?.nodes ?? []).filter((n) => n.kind === "concept" || n.kind === "gap");
   const ids = new Set(wikiNodes.map((n) => n.id));
@@ -197,6 +197,24 @@ export function layoutGraph(graph?: DashboardGraph, compact = false) {
 }
 
 export type GraphLayout = ReturnType<typeof layoutGraph>;
+
+// New pages can sort above the current viewport. Preserve the nearest
+// surviving landmark, with a small search radius for removals and filled gaps.
+export function verticalShift(before: GraphLayout, after: GraphLayout, y: number) {
+  if (before === after || !before.rows.length) return 0;
+  const row = Math.min(
+    before.rows.length - 1,
+    Math.max(0, Math.round((y - GRAPH_TOP) / before.rowStep)),
+  );
+  for (const offset of [0, -1, 1, -2, 2]) {
+    const point = before.rows[row + offset];
+    if (!point) continue;
+    const next =
+      after.positioned[point.node.id] ?? after.byPath.get(point.node.path?.toLowerCase() ?? "");
+    if (next) return next.y - point.y;
+  }
+  return 0;
+}
 export type GraphRoute = GraphLayout["routes"][number];
 
 export function visibleRoutes(

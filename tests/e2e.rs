@@ -473,7 +473,10 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(xavier_tools.len(), 11);
+    assert_eq!(xavier_tools.len(), 15);
+    for name in ["notifications", "app_sync", "app_seen", "app_upload"] {
+        assert!(xavier_tools.contains(&name));
+    }
     assert!(xavier_tools.contains(&"locate"));
     assert!(xavier_tools.contains(&"read"));
     assert!(xavier_tools.contains(&"commit"));
@@ -497,7 +500,7 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .json()
         .await
         .unwrap();
-    assert_eq!(admin_tools["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(admin_tools["result"]["tools"].as_array().unwrap().len(), 17);
     assert!(!xavier_tools.contains(&"app_invite"));
 
     // 3. Commit raw + flat 5-field YAML wiki page + bounty as @xavier
@@ -1097,7 +1100,7 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
             "jsonrpc": "2.0",
             "id": 8,
             "method": "resources/read",
-            "params": { "uri": "ui://colib/panel.html" }
+            "params": { "uri": concat!("ui://colib/v",env!("CARGO_PKG_VERSION"),"/panel.html") }
         }))
         .send()
         .await
@@ -1115,7 +1118,7 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .bearer_auth(&xavier_tok)
         .json(
             &json!({"jsonrpc":"2.0","id":tricky_id,"method":"resources/read",
-              "params":{"uri":"ui://colib/panel.html"}}),
+              "params":{"uri":concat!("ui://colib/v",env!("CARGO_PKG_VERSION"),"/panel.html")}}),
         )
         .send()
         .await
@@ -1408,7 +1411,19 @@ fn test_prompt_store_embedded_and_hot_override() {
     let default_inst = embedded.mcp_instructions();
     assert!(default_inst.contains("locate"));
     assert!(default_inst.contains("commit"));
-    assert!(default_inst.contains("双层引证"));
+    assert!(default_inst.contains("不要求双层引证"));
+    assert!(default_inst.contains("show_colib"));
+    assert!(default_inst.contains("citations=[]"));
+    assert!(embedded
+        .skill_bounty_review()
+        .contains("\"action\": \"review\""));
+    assert!(!embedded
+        .skill_bounty_review()
+        .contains("\"action\": \"solve\""));
+    assert!(embedded
+        .skill_query_and_cite()
+        .contains("pin_to_panel=false"));
+    assert!(embedded.skill_upload_transform().contains("request_id"));
     assert!(default_inst.contains("中文"));
     assert!(embedded.skill_constitution().contains("中文"));
     assert!(embedded.agent_guide().contains("原稿"));
@@ -1456,6 +1471,22 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
     let loc = service.locate_wiki(None, 8).unwrap();
     assert_eq!(loc.mode, "directory");
 
+    let schema = service.config.vault_dir.join("SCHEMA.md");
+    let initial = fs::read_to_string(&schema).unwrap();
+    assert!(initial.contains("action:\"review\"") && initial.contains("确认归档"));
+    assert!(!initial.contains("双层引证"));
+    let old = "# 旧版团队规范\n\n双层引证。自定义补充。\n";
+    fs::write(&schema, old).unwrap();
+    init_vault(&service.config.vault_dir).unwrap();
+    let reply=process_stdio_line(&service, &member, r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read","arguments":{"path":"SCHEMA.md"}}}"#).await.unwrap();
+    let result = &reply["result"]["structuredContent"];
+    assert!(result["compatibility_note"]
+        .as_str()
+        .unwrap()
+        .contains("不为补引证查 PDF"));
+    assert_eq!(result["items"][0]["markdown"], old.trim());
+    assert_eq!(fs::read_to_string(&schema).unwrap(), old);
+
     let notif = process_stdio_line(
         &service,
         &member,
@@ -1498,7 +1529,7 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
     .await
     .unwrap();
     let tools = list_reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 17);
 
     let dash_reply = process_stdio_line(
         &service,
@@ -1770,6 +1801,7 @@ fn test_git_commit_and_push_with_bare_remote_rebase() {
         .unwrap()
         .unwrap();
     assert!(!h0.is_empty());
+    assert!(git::commit_all(&clone_a, "no changes").unwrap().is_none());
 
     let clone_out = std::process::Command::new("git")
         .args(["clone", "-b", "main"])
@@ -1908,7 +1940,7 @@ async fn test_bounty_shared_claims_rewards_and_agent_review() {
     }
     let review = |slug: &str, resolution: &str| {
         serde_json::from_value(json!({
-        "bounty":{"action":"solve", "bounty_id":"Q-002", "resolution":resolution, "solution_slug":slug}
+        "bounty":{"action":"review", "verdict":"pass","bounty_id":"Q-002", "resolution":resolution, "solution_slug":slug,"solution_sha":colib::core::vault::content_sha256("# 电势\n\n$V=0$\n")}
     })).unwrap()
     };
     assert!(service
@@ -1935,8 +1967,26 @@ async fn test_bounty_shared_claims_rewards_and_agent_review() {
         assert!(action(&service, actor, "claim", None).await["isError"].is_null());
     }
     let verdict = "若该区域内 V 恒为零，则 |E| = 0，见 [[potential]]";
-    let req = json!({"jsonrpc":"2.0","id":"agent","method":"tools/call",
+    let mut req = json!({"jsonrpc":"2.0","id":"agent","method":"tools/call",
         "params":{"name":"commit","arguments":{"bounty":{"action":"solve","bounty_id":"Q-002","solution_slug":"potential","resolution":verdict}}}});
+    let rejected = process_stdio_line(&service, &other, &req.to_string())
+        .await
+        .unwrap();
+    assert_eq!(rejected["result"]["isError"], true);
+    assert_eq!(
+        rejected["result"]["structuredContent"]["error_code"],
+        "manual_archive_required"
+    );
+    let mut change = review("potential", verdict);
+    change.bounty.as_mut().unwrap().verdict = Some("revise".into());
+    service.commit_knowledge(&other, change).await.unwrap();
+    let revise = service.bounty_status("Q-002").await.unwrap();
+    assert_eq!(revise.status, "claimed");
+    assert!(service
+        .archive_bounty(&other, "Q-002", &revise.assessment.unwrap().id)
+        .await
+        .is_err());
+    req["params"]["arguments"] = serde_json::to_value(review("potential", verdict)).unwrap();
     let receipt = process_stdio_line(&service, &other, &req.to_string())
         .await
         .unwrap();
@@ -1944,6 +1994,72 @@ async fn test_bounty_shared_claims_rewards_and_agent_review() {
         receipt["result"]["structuredContent"]["bounty_id"], "Q-002",
         "{receipt:?}"
     );
+    let reviewed = service.bounty_status("Q-002").await.unwrap();
+    assert_eq!(reviewed.status, "reviewed");
+    assert!(reviewed.solved_at.is_none());
+    let review_id = reviewed.assessment.unwrap().id;
+    assert!(service
+        .archive_bounty(&third, "Q-002", &review_id)
+        .await
+        .is_err());
+    assert!(service
+        .archive_bounty(&first, "Q-002", "superseded")
+        .await
+        .is_err());
+    fs::write(vault.join("wiki/potential.md"), "# 电势\n\n$V=1$\n").unwrap();
+    assert!(service
+        .archive_bounty(&other, "Q-002", &review_id)
+        .await
+        .is_err());
+    assert!(
+        service
+            .bounty_status("Q-002")
+            .await
+            .unwrap()
+            .assessment
+            .unwrap()
+            .stale
+    );
+    fs::write(vault.join("wiki/potential.md"), "# 电势\n\n$V=0$\n").unwrap();
+    service
+        .commit_knowledge(&other, review("potential", verdict))
+        .await
+        .unwrap();
+    assert!(service
+        .archive_bounty(&other, "Q-002", &review_id)
+        .await
+        .is_err());
+    let review_id = service
+        .bounty_status("Q-002")
+        .await
+        .unwrap()
+        .assessment
+        .unwrap()
+        .id;
+    let archive = json!({"jsonrpc":"2.0","id":42,"method":"tools/call",
+        "params":{"name":"app_bounty","arguments":{"action":"archive","bounty_id":"Q-002","review_id":review_id}}});
+    let answer = process_stdio_line(&service, &other, &archive.to_string())
+        .await
+        .unwrap();
+    assert_eq!(
+        answer["result"]["structuredContent"]["bounty"]["status"], "solved",
+        "{answer:?}"
+    );
+    assert!(service
+        .archive_bounty(&other, "Q-002", &review_id)
+        .await
+        .is_err());
+    let alerts = service.db.inbox(&first.id, None, true).unwrap();
+    let items = alerts.items.unwrap();
+    assert_eq!(items.iter().filter(|i| i.kind == "archive").count(), 1);
+    assert_eq!(service.db.inbox(&third.id, None, false).unwrap().unread, 0);
+    service.db.mark_seen(&third.id, items[0].id, true).unwrap();
+    assert_eq!(
+        service.db.inbox(&first.id, None, false).unwrap().unread,
+        alerts.unread
+    );
+    service.db.mark_seen(&first.id, items[0].id, true).unwrap();
+    assert_eq!(service.db.inbox(&first.id, None, false).unwrap().unread, 0);
     let solved = service.bounty_status("Q-002").await.unwrap();
     assert_eq!(solved.status, "solved");
     assert_eq!(solved.solved_by.as_deref(), Some("conway"));
@@ -1978,7 +2094,9 @@ async fn test_bounty_shared_claims_rewards_and_agent_review() {
     assert_eq!(text.matches("**Q-002**").count(), 1);
     assert_eq!(fs::read(vault.join("graph.json")).unwrap(), graph_before);
     let snapshot = fs::read_to_string(vault.join("dashboard-data.json")).unwrap();
-    assert!(!snapshot.contains("viewer_id") && !snapshot.contains("can_manage_bounties"));
+    assert!(
+        !snapshot.contains(r#""viewer_id":"#) && !snapshot.contains(r#""can_manage_bounties":"#)
+    );
 }
 
 #[test]
@@ -2397,4 +2515,357 @@ async fn test_catalogue_paging_qualified_search_and_detail_targets_are_read_only
     assert_eq!(reviewer.member_id, "xavier");
     assert_eq!(reviewer.last_active, today);
     assert_eq!(reviewer.recent_items, ["已验收 Q-099"]);
+}
+
+#[test]
+fn test_exact_cited_exercises_names_and_incremental_search() {
+    use colib::core::lookup::Filter;
+    let db = Db::open_in_memory().unwrap();
+    let tmp = TempDir::new().unwrap();
+    let vault = tmp.path();
+    init_vault(vault).unwrap();
+    for (slug, title, tag, exercise) in [
+        ("gauss", "高斯定律", "Gauss's law", "2.11"),
+        ("long", "无限长线电荷", "line integral", "2.111"),
+        ("plane", "方向与平面", "surface integral", "3.3"),
+        ("other", "算术", "integral", "3.33"),
+    ] {
+        let text=format!("---\ntags: [\"{tag}\"]\nsources: [raw/{slug}/one.md]\ncitations: [\"《Introduction to Electrodynamics - David J. Griffiths》第 4 版 习题 {exercise}（页码略）\"]\n---\n# {title}\n\n正文");
+        fs::write(vault.join(format!("wiki/{slug}.md")), text).unwrap();
+    }
+    rebuild_derived_files(vault, &db).unwrap();
+    let find = |term: &str| db.search_wiki_terms(&[term.into()], 8).unwrap();
+    for q in ["Gauss law", "Gauss’s law", "Gauss's law"] {
+        assert_eq!(find(q)[0].slug, "gauss");
+    }
+    for q in [
+        "习题 2.11",
+        "Griffiths 2.11",
+        "Griffiths 第 2.11 题",
+        "Griffiths 第4版 习题2.11",
+    ] {
+        let rows = find(q);
+        assert_eq!(rows.len(), 1, "{q}");
+        assert_eq!(rows[0].slug, "gauss");
+        assert_eq!(rows[0].matched_citations.len(), 1);
+    }
+    for q in [
+        "习题 2.1111",
+        "Griffiths 99.999",
+        "Griffiths 第5版 习题 2.11",
+        "Feynman 2.11",
+    ] {
+        assert!(find(q).is_empty(), "{q}");
+    }
+    assert_eq!(find("line integral").len(), 1);
+    assert_eq!(find("surface integral").len(), 1);
+    assert_eq!(
+        db.search_filtered(
+            &["integral".into()],
+            10,
+            Filter {
+                source: Some("raw/plane/"),
+                exclude_tags: &[]
+            }
+        )
+        .unwrap()[0]
+            .slug,
+        "plane"
+    );
+    assert!(db
+        .search_filtered(
+            &["高斯定律".into()],
+            10,
+            Filter {
+                source: None,
+                exclude_tags: &["gauss law".into()]
+            }
+        )
+        .unwrap()
+        .is_empty());
+    fs::remove_file(vault.join("wiki/gauss.md")).unwrap();
+    fs::write(vault.join("wiki/plane.md"), "# 新标题\n\n参见 [[new-gap]]").unwrap();
+    rebuild_derived_files(vault, &db).unwrap();
+    assert!(find("Gauss law").is_empty());
+    assert!(find("习题 2.11").is_empty());
+    assert!(find("surface integral").is_empty());
+    assert_eq!(find("新标题")[0].slug, "plane");
+    assert_eq!(find("line integral")[0].slug, "long");
+    assert_eq!(db.find_wiki_gaps().unwrap()[0].slug, "new-gap");
+}
+
+#[tokio::test]
+async fn test_retry_receipts_survive_restart_and_patches_skip_graph() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = Arc::new(AppConfig::for_test(tmp.path().join("data")));
+    init_vault(&cfg.vault_dir).unwrap();
+    let open = || {
+        CoreService::new(
+            cfg.clone(),
+            Db::open(&cfg.db_path).unwrap(),
+            Arc::new(PromptStore::embedded()),
+        )
+    };
+    let s = open();
+    let (owner, _) = create_member(&s.db, "test1", "Test", true, None).unwrap();
+    let (peer, _) = create_member(&s.db, "test2", "Peer", false, None).unwrap();
+    let input = json!({"raw":{"title":"draft","content":"original text"},
+        "wiki_updates":[{"slug":"magnetic","tags":["电磁","场","magnetic","field"],"markdown_body":"# 磁场\n\n{{colib:raw-citation}}"}]});
+    let before = s.db.revisions().unwrap();
+    let first = s
+        .commit_identified(
+            &owner,
+            serde_json::from_value(input.clone()).unwrap(),
+            Some("batch-1".into()),
+        )
+        .await
+        .unwrap();
+    let revision = s.db.revisions().unwrap();
+    assert_ne!(before.graph, revision.graph);
+    assert!(s.get_member_focus(&owner.id).unwrap().is_none());
+    drop(s);
+    let s = open();
+    let second = s
+        .commit_identified(
+            &owner,
+            serde_json::from_value(input.clone()).unwrap(),
+            Some("batch-1".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.commit_hash, second.commit_hash);
+    assert_eq!(first.raw_path, second.raw_path);
+    assert!(s.db.receipt(&peer.id, "batch-1", None).unwrap().is_none());
+    let dup = json!({"raw":input["raw"]});
+    let attempt = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"commit",
+        "arguments":{"raw":input["raw"],"request_id":"batch-1"}}});
+    let rejected = process_stdio_line(&s, &owner, &attempt.to_string())
+        .await
+        .unwrap();
+    assert_eq!(
+        rejected["result"]["structuredContent"]["error_code"],
+        "request_id_conflict"
+    );
+    assert!(s
+        .commit_identified(
+            &owner,
+            serde_json::from_value(dup.clone()).unwrap(),
+            Some("batch-1".into())
+        )
+        .await
+        .is_err());
+    let reused = s
+        .commit_knowledge(&owner, serde_json::from_value(dup.clone()).unwrap())
+        .await
+        .unwrap();
+    assert!(reused.raw_reused);
+    assert_eq!(reused.raw_path, first.raw_path);
+    assert_eq!(s.db.revisions().unwrap(), revision);
+    let other = s
+        .commit_knowledge(&peer, serde_json::from_value(dup).unwrap())
+        .await
+        .unwrap();
+    assert_ne!(other.raw_path, first.raw_path);
+    let updated = s
+        .archive_raw_markdown(&owner, "draft".into(), "more".into(), "note".into())
+        .await
+        .unwrap();
+    assert_ne!(Some(updated.raw_path), first.raw_path);
+    let sync = |revision: &colib::core::live::Revisions| {
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"app_sync","arguments":{"since":revision}}})
+        .to_string()
+    };
+    let response = process_stdio_line(&s, &owner, &sync(&revision))
+        .await
+        .unwrap();
+    let sc = &response["result"]["structuredContent"];
+    assert!(sc["patch"]["activities"].is_array());
+    assert!(sc["patch"].get("graph").is_none());
+    let response = process_stdio_line(&s, &owner, &sync(&s.db.revisions().unwrap()))
+        .await
+        .unwrap();
+    assert!(response["result"]["structuredContent"]
+        .get("patch")
+        .is_none());
+    let response = process_stdio_line(&s, &owner, &sync(&before))
+        .await
+        .unwrap();
+    assert_eq!(
+        response["result"]["structuredContent"]["patch"]["graph"]["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let old = s.db.revisions().unwrap();
+    Db::open(&cfg.db_path)
+        .unwrap()
+        .invalidate_dashboard()
+        .unwrap();
+    let response = process_stdio_line(&s, &owner, &sync(&old)).await.unwrap();
+    let patch = &response["result"]["structuredContent"]["patch"];
+    assert!(patch["graph"]["nodes"].is_array() && patch["books"].is_array());
+
+    let refresh = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"app_sync","arguments":{"since":s.db.revisions().unwrap(),"inbox_cursor":"0-0","force":true}}});
+    let response = process_stdio_line(&s, &owner, &refresh.to_string())
+        .await
+        .unwrap();
+    assert!(response["result"]["structuredContent"]["inbox"]["items"].is_array());
+}
+
+#[test]
+fn test_filtered_gaps_show_only_matching_wiki_referrers() {
+    use colib::core::lookup::Filter;
+    let tmp = TempDir::new().unwrap();
+    let cfg = Arc::new(AppConfig::for_test(tmp.path().join("data")));
+    init_vault(&cfg.vault_dir).unwrap();
+    let s = CoreService::new(
+        cfg.clone(),
+        Db::open_in_memory().unwrap(),
+        Arc::new(PromptStore::embedded()),
+    );
+    for slug in ["gauss", "maxwell"] {
+        let source=format!("---\ntags: [{slug}]\nlinks: [missing]\nsources: [raw/{slug}/one.md]\n---\n# {slug}\n\n[[missing]]");
+        fs::write(cfg.vault_dir.join(format!("wiki/{slug}.md")), source).unwrap();
+    }
+    rebuild_derived_files(&cfg.vault_dir, &s.db).unwrap();
+    let directory = s
+        .locate_filtered(
+            None,
+            5,
+            Filter {
+                source: Some("raw/gauss/"),
+                exclude_tags: &[],
+            },
+        )
+        .unwrap();
+    assert_eq!(directory.entries.len(), 1);
+    assert_eq!(directory.gaps[0].referenced_by, ["gauss"]);
+    let found = s
+        .locate_filtered(
+            Some(&["missing".into()]),
+            5,
+            Filter {
+                source: None,
+                exclude_tags: &["gauss".into()],
+            },
+        )
+        .unwrap();
+    assert_eq!(found.gaps[0].referenced_by, ["maxwell"]);
+    let empty = s
+        .locate_filtered(
+            None,
+            5,
+            Filter {
+                source: Some("raw/other/"),
+                exclude_tags: &[],
+            },
+        )
+        .unwrap();
+    assert!(empty.entries.is_empty() && empty.gaps.is_empty());
+}
+
+#[tokio::test]
+async fn test_manual_pdf_grants_are_single_use_scoped_and_cannot_replace() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = Arc::new(AppConfig::for_test(tmp.path().join("data")));
+    init_vault(&cfg.vault_dir).unwrap();
+    let s = CoreService::new(
+        cfg.clone(),
+        Db::open_in_memory().unwrap(),
+        Arc::new(PromptStore::embedded()),
+    );
+    let (user, _) = create_member(&s.db, "test", "Test", false, None).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = build_router(s.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let page = client.get(format!("{base}/upload")).send().await.unwrap();
+    assert_eq!(page.status(), 200);
+    assert!(page.headers()["cache-control"]
+        .to_str()
+        .unwrap()
+        .contains("no-store"));
+    let tool = json!({"jsonrpc":"2.0","id":"grant","method":"tools/call",
+        "params":{"name":"app_upload","arguments":{"page":true}}});
+    let data = process_stdio_line(&s, &user, &tool.to_string())
+        .await
+        .unwrap();
+    let start = data["result"]["_meta"]["upload_grant"].as_str().unwrap();
+    assert!(!data["result"]["structuredContent"]
+        .to_string()
+        .contains(start));
+    assert!(s.db.redeem_pdf_grant(start, false).unwrap().is_none());
+    let exchange = || {
+        client
+            .post(format!("{base}/api/upload/grant"))
+            .header("x-colib-grant", start)
+            .send()
+    };
+    let tokens: Value = exchange().await.unwrap().json().await.unwrap();
+    assert_eq!(exchange().await.unwrap().status(), 401);
+    let grants = tokens["grants"].as_array().unwrap();
+    let client_upload = |idx: usize, name: &str, raw: &[u8]| {
+        let token = grants[idx].as_str().unwrap();
+        let mut body=format!("--files\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nExample\r\n--files\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/pdf\r\n\r\n").into_bytes();
+        body.extend(raw);
+        body.extend(b"\r\n--files--\r\n");
+        client
+            .post(format!("{base}/api/upload/pdf"))
+            .header("x-colib-grant", token)
+            .header("Content-Type", "multipart/form-data; boundary=files")
+            .body(body)
+            .send()
+    };
+    let raw = tmp.path().join("test.pdf");
+    create_sample_pdf(&raw, 2, "Example");
+    let bytes = fs::read(&raw).unwrap();
+    assert_eq!(
+        client_upload(0, "x.md", b"# should fail")
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        client_upload(0, "x.pdf", &bytes).await.unwrap().status(),
+        401
+    );
+    assert_eq!(
+        client_upload(1, "x.pdf", b"not a pdf")
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    let initial = s.db.revisions().unwrap();
+    assert_eq!(
+        client_upload(2, "x.pdf", &bytes).await.unwrap().status(),
+        201
+    );
+    assert!(s.db.revisions().unwrap().books > initial.books);
+    assert_eq!(s.db.revisions().unwrap().graph, initial.graph);
+    create_sample_pdf(&raw, 3, "Example");
+    assert_eq!(
+        client_upload(3, "x.pdf", &fs::read(raw).unwrap())
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    assert_eq!(fs::read(cfg.pdf_dir.join("example.pdf")).unwrap(), bytes);
+    s.db.rotate_token("test", "rotated").unwrap();
+    assert_eq!(
+        client_upload(4, "x.pdf", &bytes).await.unwrap().status(),
+        401
+    );
+    let current = s.db.get_member("test").unwrap().unwrap();
+    let batch = s.db.pdf_grants(&current, false, 120).unwrap();
+    assert!(s.db.pdf_grants(&current, true, 1).is_err());
+    s.db.revoke_member("test").unwrap();
+    assert!(s.db.redeem_pdf_grant(&batch[0], false).unwrap().is_none());
+    server.abort();
 }

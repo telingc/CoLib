@@ -37,6 +37,9 @@ pub fn build_router(service: CoreService) -> Router {
                 .delete(mcp_delete_handler),
         )
         .route("/api/upload", post(upload_handler))
+        .route("/upload", get(upload_page))
+        .route("/api/upload/grant", post(upload_grant))
+        .route("/api/upload/pdf", post(manual_pdf))
         .route("/api/dashboard", get(dashboard_handler))
         .route("/api/books/{book_id}/pdf", get(download_book_pdf_handler))
         .layer(DefaultBodyLimit::max(max_upload))
@@ -121,7 +124,7 @@ async fn mcp_handler(
     Authenticated(member): Authenticated,
     Json(body): Json<Value>,
 ) -> Response {
-    if let Some((prefix, suffix)) = panel_reply_parts(&body) {
+    if let Some((prefix, suffix)) = panel_reply_parts(&body, &service.config.public_url) {
         let length = prefix.len() + suffix.len();
         let parts = [Bytes::from(prefix), Bytes::from_static(suffix)];
         let stream = stream::iter(parts.into_iter().map(Ok::<_, std::convert::Infallible>));
@@ -228,7 +231,61 @@ fn upload_error(status: StatusCode, problem: impl ToString) -> Response {
 async fn upload_handler(
     State(service): State<CoreService>,
     Authenticated(member): Authenticated,
+    multipart: Multipart,
+) -> Response {
+    ingest(service, member, multipart, false).await
+}
+
+async fn upload_page() -> Response {
+    ([(header::CACHE_CONTROL, "private, no-store"),
+      (header::REFERRER_POLICY,"no-referrer"),
+      (header::CONTENT_SECURITY_POLICY,"default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")],
+     axum::response::Html(crate::adapters::ui::render_mcp_panel_html())).into_response()
+}
+
+fn pdf_member(s: &CoreService, h: &HeaderMap, page: bool) -> Result<MemberRecord, StatusCode> {
+    let grant = h
+        .get("x-colib-grant")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    s.db.redeem_pdf_grant(grant, page)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::UNAUTHORIZED)
+}
+async fn upload_grant(State(s): State<CoreService>, h: HeaderMap) -> Result<Response, StatusCode> {
+    let m = pdf_member(&s, &h, true)?;
+    let grants = s.db.pdf_grants(&m, false, 12).map_err(|error| {
+        if error
+            .downcast_ref::<crate::core::Rejection>()
+            .is_some_and(|e| e.code == "rate_limited")
+        {
+            StatusCode::TOO_MANY_REQUESTS
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    })?;
+    Ok((
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(json!({
+            "grants":grants,"member":m.id,"max_bytes":s.config.max_pdf_bytes
+        })),
+    )
+        .into_response())
+}
+async fn manual_pdf(
+    State(s): State<CoreService>,
+    h: HeaderMap,
+    body: Multipart,
+) -> Result<Response, StatusCode> {
+    let member = pdf_member(&s, &h, false)?;
+    Ok(ingest(s, member, body, true).await)
+}
+
+async fn ingest(
+    service: CoreService,
+    member: MemberRecord,
     mut multipart: Multipart,
+    manual: bool,
 ) -> Response {
     let mut title_opt = None;
     let mut kind_opt = None;
@@ -257,7 +314,7 @@ async fn upload_handler(
                 .unwrap_or("")
                 .to_ascii_lowercase();
             let is_pdf = match ext.as_str() {
-                "md" | "markdown" => false,
+                "md" | "markdown" if !manual => false,
                 "pdf" => true,
                 _ => {
                     return upload_error(
@@ -360,6 +417,7 @@ async fn upload_handler(
                     "status": "archived",
                     "kind": "markdown",
                     "raw_path": res.raw_path,
+                    "raw_reused":res.raw_reused,
                     "raw_url": res.raw_url,
                     "commit_hash": res.commit_hash,
                     "member_id": res.member_id,
@@ -370,8 +428,16 @@ async fn upload_handler(
             Err(e) => submission_error(e, StatusCode::BAD_REQUEST),
         }
     } else {
+        if manual
+            && (title.chars().count() > 120
+                || kind_opt
+                    .as_deref()
+                    .is_some_and(|k| !matches!(k, "book" | "lecture" | "paper" | "other")))
+        {
+            return upload_error(StatusCode::BAD_REQUEST, "请核对标题和类别");
+        }
         match service
-            .ingest_uploaded_pdf(&member, tmp_file, title, title_explicit, kind_opt)
+            .ingest_pdf(&member, tmp_file, title, title_explicit, kind_opt, !manual)
             .await
         {
             Ok(res) => (
@@ -391,7 +457,9 @@ async fn upload_handler(
                 .into_response(),
             Err(e) => {
                 let msg = e.to_string();
-                let status = if msg.contains("invalid PDF") {
+                let status = if msg.starts_with("duplicate_book:") {
+                    StatusCode::CONFLICT
+                } else if msg.contains("invalid PDF") {
                     StatusCode::BAD_REQUEST
                 } else {
                     StatusCode::INTERNAL_SERVER_ERROR

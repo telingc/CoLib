@@ -174,6 +174,7 @@ async fn main() -> Result<()> {
             let db = Db::open(&config.db_path)?;
             let report = migrate_flat_wiki(&config.vault_dir)?;
             let (_, indexed) = rebuild_vault(&config.vault_dir, &db)?;
+            db.invalidate_dashboard()?;
             println!(
                 "Migrated {} pages (removed {} legacy files, {} source wrappers). Indexed {} wiki nodes.",
                 report.migrated_pages.len(),
@@ -287,6 +288,11 @@ async fn main() -> Result<()> {
             token,
             http_port,
         } => {
+            if let Some(port) = http_port {
+                if std::env::var("COLIB_PUBLIC_URL").map_or(true, |v| v.trim().is_empty()) {
+                    config.public_url = format!("http://127.0.0.1:{port}");
+                }
+            }
             init_vault(&config.vault_dir)?;
             fs::create_dir_all(&config.pdf_dir)?;
 
@@ -337,6 +343,7 @@ async fn main() -> Result<()> {
         Commands::Reindex { full: _ } => {
             let db = Db::open(&config.db_path)?;
             let (_, count) = rebuild_vault(&config.vault_dir, &db)?;
+            db.invalidate_dashboard()?;
             println!("Reindexed {count} wiki documents.");
         }
         Commands::Lint => {

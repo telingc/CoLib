@@ -146,7 +146,10 @@ export function LibraryCard(props: LibraryProps & ListActions & { onBrowse: () =
   const items = useShelf(props, true);
   return (
     <section aria-label="馆藏书籍" className="min-w-0 space-y-2">
-      <h2 className="text-sm font-semibold">图书馆</h2>
+      <header className="flex items-center justify-between">
+        <h2 className="text-sm font-semibold">图书馆</h2>
+        {props.uploadAction}
+      </header>
       {items.length === 0 ? (
         <div className="rounded-xl bg-card/45 px-4 py-5 text-center text-xs text-muted-foreground">
           暂无馆藏书籍

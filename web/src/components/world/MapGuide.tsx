@@ -117,7 +117,8 @@ export function MapGuide({ art, dark, onClose }: { art: Art; dark: boolean; onCl
           ))}
         </div>
         <p className="leading-5 text-muted-foreground">
-          拖动画面平移，用滚轮或双指缩放。按 Esc 逐层返回。
+          点底部成员名突出其参与的笔记，再点一次恢复全图。拖动画面平移，用滚轮或双指缩放。按 Esc
+          逐层返回。
         </p>
       </div>
     </dialog>

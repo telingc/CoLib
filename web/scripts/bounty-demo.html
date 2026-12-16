@@ -110,7 +110,8 @@
     <b>离线演示</b>
     <span id="status" role="status">所有操作均使用模拟数据</span>
     <button data-play="claim">接榜</button>
-    <button data-play="solve">完成</button>
+    <button data-play="review">评阅</button>
+    <button data-play="solve">归档</button>
     <button data-play="both">连续播放</button>
     <button id="theme">深色</button>
   </header>
@@ -141,6 +142,14 @@
     }));
     const dashboard = () => ({
       schema_version: 3,
+      revision: {
+        epoch: "demo",
+        board: stage,
+        graph: 1,
+        books: 1,
+        bounties: stage,
+        day: "2026-12-16",
+      },
       mode: "bounties",
       focus_bounty_id: entry.id,
       viewer_id: "conway",
@@ -148,7 +157,19 @@
       members,
       today: "2026-12-16",
       heatmap: [],
-      graph: { nodes: [], edges: [] },
+      graph: {
+        nodes: [
+          {
+            id: "concept:wiki/images.md",
+            label: "镜像法",
+            path: "wiki/images.md",
+            kind: "concept",
+            slug: "images",
+            contributors: ["conway", "xavier"],
+          },
+        ],
+        edges: [],
+      },
       activities: [],
       books: [],
       bounties: [
@@ -180,19 +201,28 @@
       clearTimeout(timer);
       timer = setTimeout(fn, ms);
     }
-    function solve() {
-      if (entry.status === "solved") return;
+    const tap = (demoAction) => frame.contentWindow.postMessage({ demoAction }, "*");
+    function review() {
+      if (!entry.claimants.includes("conway") || entry.status === "solved") return;
+      stage = 3;
       entry = {
         ...entry,
-        status: "solved",
-        solved_by: "conway",
-        solved_at: "2026-12-16T10:32:00+08:00",
-        resolution:
-          "镜像电荷使接地面上的电势处处为零。结合远处边界条件，由唯一性定理可知上半空间的解唯一。见《电动力学讲义》§3。",
+        status: "reviewed",
+        assessment: {
+          id: "demo-only",
+          verdict: "pass",
+          reviewer_id: "conway",
+          reviewed_at: "2026-12-16T10:31:00+08:00",
+          solution_slug: "images",
+          solution_sha: "demo",
+          stale: false,
+          feedback:
+            "镜像电荷使接地平面上的电势处处为零。结合远处边界条件，由唯一性定理可知上半空间的解唯一。",
+        },
       };
-      stage = 3;
-      statusLine.textContent = "02　模拟验收通过，悬赏完成";
+      statusLine.textContent = "02　模拟评阅通过，等待成员确认归档";
       overview();
+      if (active === "solve" || active === "both") schedule(() => tap("确认归档"), 2550);
     }
     function play(kind) {
       clearTimeout(timer);
@@ -204,17 +234,19 @@
         author_id: "yukawa",
         created_at: "2026-12-15",
         status: "claimed",
-        claimants: kind === "solve" ? ["xavier", "conway"] : ["xavier"],
+        claimants: ["solve", "review"].includes(kind) ? ["xavier", "conway"] : ["xavier"],
         reward: "coffee",
         citation: "《电动力学讲义》§3，镜像法与唯一性定理",
       };
-      statusLine.textContent = kind === "solve" ? "02　等待模拟验收回执" : "01　加入同伴，一起解答";
+      statusLine.textContent = ["solve", "review"].includes(kind)
+        ? "02　等待模拟验收回执"
+        : "01　加入同伴，一起解答";
       buttons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.play === kind)));
       // Control only this local frame. Keep the production action and receipt path.
       frame.srcdoc = panel.replace(
         "</body>",
         () =>
-          '<script>addEventListener("message",e=>{if(e.source===parent && e.data?.demoClaim) [...document.querySelectorAll("dialog button")].find(b=>b.textContent.trim()==="一起接榜")?.click()});<\/script></body>',
+          '<script>addEventListener("message",e=>{if(e.source===parent && ["一起接榜","确认归档"].includes(e.data?.demoAction)) [...document.querySelectorAll("dialog button")].find(b=>b.textContent.trim()===e.data.demoAction)?.click()});<\/script></body>',
       );
     }
     addEventListener("message", ({ source, data }) => {
@@ -231,36 +263,71 @@
         });
       if (method === "ui/notifications/initialized") return overview();
       if (method === "ui/message") {
-        if (params?.content?.[0]?.text?.includes("请验收")) schedule(solve, 650);
+        if (params?.content?.[0]?.text?.includes("请验收")) schedule(review, 650);
         return ok({});
       }
       if (method !== "tools/call") return;
       const { name, arguments: args } = params;
+      if (name === "dashboard" && args.view === "note")
+        return reply({
+          mode: "note",
+          members,
+          related: [],
+          raw_sources: [],
+          polished: {
+            path: "wiki/images.md",
+            title: "镜像法",
+            contributors: ["conway", "xavier"],
+            updated: "2026-12-16",
+            tags: ["静电学", "边界条件", "镜像法", "method of images"],
+            markdown:
+              "# 镜像法\n\n## 接地边界\n\n把镜像电荷放在平面另一侧的对称位置，取相反的电荷量。平面上任一点到两电荷的距离相等，两项电势相消。\n\n## 唯一性\n\n镜像电荷在求解域外。构造出的解在上半空间具有相同的电荷分布，在接地面和无穷远都满足给定边界条件，因而是唯一解。",
+          },
+        });
       if (name === "dashboard") return reply(dashboard());
       if (name === "app_focus") return reply({ rev: 0, changed: false });
-      if (name !== "app_bounty" || args.bounty_id !== entry.id)
-        return ok({ isError: true, content: [{ type: "text", text: "本演示仅模拟 Q-002。" }] });
-      if (args.action === "status") {
-        reply({ bounty: entry });
+      if (name === "app_sync") {
         if (!stage) {
           stage = 1;
-          schedule(
-            active === "solve"
-              ? solve
-              : () => frame.contentWindow.postMessage({ demoClaim: true }, "*"),
-            740,
-          );
+          schedule(["solve", "review"].includes(active) ? review : () => tap("一起接榜"), 800);
         }
+        return reply({
+          revision: dashboard().revision,
+          viewer_id: "conway",
+          inbox: { items: [], unread: 0, cursor: "0" },
+        });
+      }
+      if (name !== "app_bounty" || args.bounty_id !== entry.id)
+        return ok({ isError: true, content: [{ type: "text", text: "本演示仅模拟 Q-002。" }] });
+      if (
+        args.action === "archive" &&
+        args.review_id === "demo-only" &&
+        entry.status === "reviewed"
+      ) {
+        clearTimeout(timer);
+        entry = {
+          ...entry,
+          status: "solved",
+          solved_by: "conway",
+          solved_at: "2026-12-16T10:32:00+08:00",
+          resolution: entry.assessment.feedback,
+          solution_slug: "images",
+        };
+        stage = 4;
+        statusLine.textContent = "03　已确认归档，发榜人收到通知（模拟）";
+        reply({ bounty: entry });
       } else if (args.action === "claim") {
         clearTimeout(timer);
         entry.claimants = ["xavier", "conway"];
         stage = 2;
         reply({ bounty: entry });
         statusLine.textContent = "01　接榜成功，已加入解答";
-        if (active === "both") schedule(solve, 1850);
+        if (active === "both") schedule(review, 1850);
       } else if (args.action === "release") {
         clearTimeout(timer);
         entry.claimants = ["xavier"];
+        entry.status = "claimed";
+        entry.assessment = undefined;
         statusLine.textContent = "已退出模拟接榜，可以重新加入";
         reply({ bounty: entry });
       }
@@ -275,6 +342,10 @@
         params: { theme: dark ? "dark" : "light" },
       });
     };
-    play(["claim", "solve"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "both");
+    play(
+      ["claim", "review", "solve"].includes(location.hash.slice(1))
+        ? location.hash.slice(1)
+        : "both",
+    );
   </script>
 </html>

@@ -2,6 +2,7 @@ pub use crate::core::bounty::{next_bounty_id, parse_open_questions, BountyEntry}
 use crate::core::db::{Db, MemberRecord, WikiNodeInput};
 use anyhow::{bail, Context, Result};
 use chrono::{Duration, NaiveDate, Utc};
+use rayon::prelude::*;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -246,17 +247,18 @@ pub const DEFAULT_SCHEMA_MD: &str = r#"# CoLib 知识库结构规范（SCHEMA.md
 - `tags`: 至少 4 个不同的检索词，建议 4–8 个中英文关键词与别名（用于精确检索）
 - `links`: 关联概念页 slug 列表（用于图谱连边与缺口识别）
 - `sources`: 溯源路径列表（指向 `raw/<member>/...` 或 `library/...`）
-- `citations`: 教材/论文权威出处列表（例如 `"《Griffiths 4e》§2.3, pp.78-84"`）
+- `citations` 存放已有的教材或论文出处。新稿没有相关引文时填写 `[]`，更新时保留原有有效记录。
 - `updated`: 最近更新日期 `YYYY-MM-DD`
 
-## 3. 双层引证格式
-- **馆藏权威出处**：`[《书名》§章节, p.页码]`（例如 `[《Griffiths 4e》§2.3.1, p.81]`）
-- **小组共学理解**：`[@成员id, YYYY-MM-DD · raw/<成员>/...]`
+## 3. 以原稿为依据
+- 默认只核对笔记，标明 `[@成员id, YYYY-MM-DD · raw/<成员>/...]`。本次原稿与 Wiki 同交可使用 `{{colib:raw-citation}}`。
+- 原稿已有的教材引文注明「原稿所引」。不要为补引证查书架、下载或解析 PDF。仅在成员明确要求核对教材原页时访问对应内容，按所见填写 `[《书名》§章节, p.页码]`。
 
 ## 4. 悬赏墙（OPEN_QUESTIONS.md）
 - 成员投递的问题可通过 `commit(bounty={action:"open", ...})` 编号为 `Q-NNN` 上墙。
 - 查看详情不会接榜。使用 `claim` 接榜，`release` 放弃。多人可以同时接榜，每次退出只影响自己。发榜可附咖啡、奶茶、甜点或请吃饭，奖励由成员线下约定。
-- 由发榜人或接榜人的本地 Agent 对照题面、推导和出处验收，确认结论后提交 `bounty={action:"solve", bounty_id:"Q-NNN", resolution:"结论与依据", solution_slug:"可选的解答页"}`。
+- 发榜人或接榜人的本地 Agent 核对题面与已保存的解答。获准后单独提交 `bounty={action:"review", bounty_id:"Q-NNN", verdict:"pass", resolution:"结论与依据", solution_slug:"解答页", solution_sha:"本次读取的 base_sha"}`。需补证或修正时使用 `revise`。
+- 评阅通过后，由发榜人或接榜人在详情点击「确认归档」。解答版本变化后需重新评阅。
 "#;
 
 pub fn normalize_rel_path(p: &Path) -> String {
@@ -734,29 +736,31 @@ pub fn scan_wiki_pages(vault_dir: &Path) -> Vec<ScannedWikiPage> {
         return Vec::new();
     }
 
-    let mut by_slug: BTreeMap<String, (bool, ScannedWikiPage)> = BTreeMap::new();
-    for entry in WalkDir::new(&wiki_dir).into_iter().filter_map(|e| e.ok()) {
-        let p = entry.path();
-        if !p.is_file() || p.extension().and_then(|s| s.to_str()) != Some("md") {
-            continue;
-        }
+    // Files are read afresh, so external edits, title aliases and deletes
+    // are never inferred solely from a timestamp. Bound large scans to a
+    // handful of parallel chunks using the pool already used for PDFs.
+    let paths: Vec<_> = WalkDir::new(&wiki_dir)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file() && e.path().extension().is_some_and(|s| s == "md"))
+        .map(|e| e.into_path())
+        .collect();
+    let read = |p: PathBuf| -> Option<(bool, ScannedWikiPage)> {
+        let p = p.as_path();
         let rel = normalize_rel_path(p.strip_prefix(vault_dir).unwrap_or(p));
         if rel == "wiki/OPEN_QUESTIONS.md"
             || rel.starts_with("wiki/maintenance/")
             || rel.starts_with("wiki/sources/")
         {
-            continue;
+            return None;
         }
         let is_flat = !rel.starts_with("wiki/concepts/") && !rel.starts_with("wiki/topics/");
         let slug = normalize_wiki_slug(&rel);
         if slug.is_empty() {
-            continue;
+            return None;
         }
 
-        let raw_text = match fs::read_to_string(p) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
+        let raw_text = fs::read_to_string(p).ok()?;
         let hash = content_sha256(&raw_text);
         let (fm, body_raw) = parse_frontmatter(&raw_text);
         let title = extract_title(&fm, body_raw, &rel);
@@ -775,7 +779,7 @@ pub fn scan_wiki_pages(vault_dir: &Path) -> Vec<ScannedWikiPage> {
         let updated = fm.updated.trim().to_string();
 
         let page = ScannedWikiPage {
-            slug: slug.clone(),
+            slug,
             path: rel,
             title,
             tags,
@@ -788,10 +792,24 @@ pub fn scan_wiki_pages(vault_dir: &Path) -> Vec<ScannedWikiPage> {
             content_hash: hash,
         };
 
-        match by_slug.get(&slug) {
+        Some((is_flat, page))
+    };
+    let chunk_size = paths.len().div_ceil(8).max(48);
+    let parsed: Vec<_> = if paths.len() < 96 {
+        paths.into_iter().filter_map(read).collect()
+    } else {
+        paths
+            .into_par_iter()
+            .with_min_len(chunk_size)
+            .filter_map(read)
+            .collect()
+    };
+    let mut by_slug: BTreeMap<String, (bool, ScannedWikiPage)> = BTreeMap::new();
+    for (is_flat, page) in parsed {
+        match by_slug.get(&page.slug) {
             Some((existing_flat, _)) if *existing_flat && !is_flat => {}
             _ => {
-                by_slug.insert(slug, (is_flat, page));
+                by_slug.insert(page.slug.clone(), (is_flat, page));
             }
         }
     }
@@ -1320,7 +1338,7 @@ pub(super) fn rebuild_scanned(
     if raw_dir.exists() {
         for entry in WalkDir::new(&raw_dir).into_iter().filter_map(|e| e.ok()) {
             let p = entry.path();
-            if !p.is_file() {
+            if !entry.file_type().is_file() {
                 continue;
             }
             let rel = normalize_rel_path(p.strip_prefix(vault_dir).unwrap_or(p));

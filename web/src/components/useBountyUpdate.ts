@@ -19,7 +19,11 @@ export function useBountyUpdate(
         rev === revision.current && app === appRef.current && visit === navigation.current;
       const res = await app.callServerTool({
         name: "app_bounty",
-        arguments: { action, bounty_id: entry.id },
+        arguments: {
+          action,
+          bounty_id: entry.id,
+          ...(action === "archive" && { review_id: entry.assessment?.id }),
+        },
       });
       if (res.isError) {
         const first = res.content?.[0];
@@ -35,12 +39,16 @@ export function useBountyUpdate(
       const dashboard = result?.dashboard;
       const fresh = dashboard?.bounties.find((b) => b.id === entry.id) || result?.bounty;
       if (!fresh || fresh.id !== entry.id) throw new Error("未收到悬赏回执，请刷新确认");
+      if (action !== "status")
+        requestAnimationFrame(() => window.dispatchEvent(new Event("colib-written")));
       if (!current()) return entry;
       if (dashboard) {
-        setDashboard(dashboard);
+        setDashboard((old) => ({ ...dashboard, revision: dashboard.revision ?? old?.revision }));
       } else if (
         fresh.status !== entry.status ||
         fresh.claimants?.join(",") !== entry.claimants?.join(",") ||
+        fresh.assessment?.id !== entry.assessment?.id ||
+        fresh.assessment?.stale !== entry.assessment?.stale ||
         fresh.solved_at !== entry.solved_at
       ) {
         setDashboard(
@@ -53,7 +61,7 @@ export function useBountyUpdate(
         );
         // A companion may have submitted a new Wiki at the same time as the answer.
         // Fetch the graph once on completion, never on an unchanged status tick.
-        if (fresh.status === "solved") {
+        if (fresh.status === "solved" && action !== "archive") {
           void app
             .callServerTool({
               name: "dashboard",

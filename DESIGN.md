@@ -28,10 +28,12 @@ Codex 和 Antigravity 加载同一个 MCP App，通过标准 UI 元数据、宿�
 
 ## 从看板到地图
 
-- `dashboard(view="overview")` 打开侧栏。窄屏先显示图谱与共学动态，悬赏和书架顺序下排。
+- `dashboard(view="overview")` 打开紧凑看板。窄屏先显示图谱与共学动态，悬赏和书架顺序下排。Antigravity 可使用侧栏。
+- Codex 支持 [OpenAI MCP 扩展](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#thread-entrypoint) 时，`dashboard` 声明对话入口，`explore` 声明全局入口，资源优先请求全屏标签页。宿主决定入口的可见性、位置与最终展示方式。查库和提交时不调用这些展示工具。
+- 已打开的 MCP App 在宿主提供 WebMCP 时注册 `show_colib`，只负责展示。可指定图谱、笔记、原稿、地图、悬赏、书目或 PDF 页。编辑和确认窗口会拦截跳转。关闭页面即撤销注册。未提供 WebMCP 时仍可按用户指示调用原有展示工具。
 - `explore()` 打开全屏展台。宽屏左侧显示图谱和动态，右侧放悬赏、馆藏或内联阅读器。点击概念直接阅读，点击缺口查看已有悬赏或草稿。只有点击「发布悬赏」才提交草稿。
 - `explore(view="pixel", focus_slug="electric-potential")` 打开像素地图并选中指定概念。省略 `focus_slug` 可浏览全图。选择缺口不会写入知识库。
-- `colib build-pages` 导出静态展示。地图、搜索和回放在本地运行，页面只读。MCP 面板才会向宿主请求正文、原稿和教材单页。
+- `colib build-pages` 导出静态展示。地图、搜索和成员筛选在本地运行，页面只读。MCP 面板才会向宿主请求正文、原稿和教材单页。
 
 | 操作 | 结果 |
 | --- | --- |
@@ -46,7 +48,7 @@ Codex 和 Antigravity 加载同一个 MCP App，通过标准 UI 元数据、宿�
 | 长图右侧导航 | 拖动定位，悬停预览。聚焦后可逐行或按屏移动 |
 | `Esc` | 先退出查找或展开阅读，再关闭抽屉，最后切回看板 |
 
-回放按图谱记录的有效日期推进，使用来源、更新时间等现有信息。它无法复原某一天的完整 Git 快照。手动操作镜头会暂停播放。查找尚未出现的地标会回到最新状态并优先定位查找结果。
+探索地图始终显示当前图谱。底部并排显示四位成员的姓名与标记色，点选其中一位会突出该成员参与的概念和道路，再点一次恢复全图。筛选与看板共用，地标和镜头保持原位。成员数增加时可横向滚动，窄屏下缩放控件移到成员栏上方。
 
 ## 阅读笔记与教材
 
@@ -66,15 +68,17 @@ Codex 和 Antigravity 加载同一个 MCP App，通过标准 UI 元数据、宿�
 ## 悬赏与图书馆
 
 - 磁贴打开详情，接榜需要另点一次。支持多人同时接榜，只能退出自己的席位。发榜可选咖啡、奶茶、甜点、请吃饭或无奖励，线下兑现。
-- `dashboard(view="bounties", bounty_id="Q-012")` 只定位题目。详情内通过 `app_bounty` 查询状态、接榜或退出。仅当前可见的未结题详情定时检查状态。成功接榜后显示印章，实时结题从底部放出礼花，历史详情和减少动态效果模式不重复播放。
-- 发榜人或接榜成员请本地 Agent 按[验收流程](src/prompts/skill/bounty-review.md)核查问题、推导、反例和出处。成员确认后才通过 `commit` 提交 `bounty.action="solve"`、题号、验收结论 `resolution` 和可选的 `solution_slug`。服务端检查身份、状态与引用页，保留共同参与者。`solved_by` 记录验收提交人。
+- `dashboard(view="bounties", bounty_id="Q-012")` 只定位题目。成员在详情用 `app_bounty` 接榜或退出。成功接榜显示印章。发榜人或接榜者请本地 Agent 按[验收流程](src/prompts/skill/bounty-review.md)核查推导和反例。获得授权后单独提交 `bounty.action="review"`、题号、评语、`verdict`、`solution_slug` 与 `solution_sha`。评阅只绑定本次读到的解答版本，解答改变后需重评。
+- `pass` 进入待归档，`revise` 保留补证意见。发榜人或接榜者在详情点「确认归档」，界面携带评阅 ID 调用 `app_bounty`。服务复核身份、评阅与解答版本。`assessment.reviewer_id` 记录评阅身份，`solved_by` 记录归档人。归档成功后只在操作端播放礼花，遵守减少动态效果偏好。历史结题仍可阅读。
+- 他人归档时发榜人收到站内通知。`notifications` 供已连接的 Agent 和 Dot 按需读取，不触发外发或已读。打开具体消息或手动全部已读时，界面才调用 `app_seen`。
+- 书架和馆藏页均可手动上传。`app_upload` 签发短时凭证，文件经 `POST /api/upload/pdf` 上传，不通过模型。宿主受限时打开 `/upload`，页面先清除 URL 片段，再兑换一次性凭证。上传窗口保留文件、书名与重试状态，切换布局不会清空。重名书目不会被手动上传覆盖。
 - 看板保留三条馆藏，优先最近阅读，再按入库时间补位。条目只展示类型图标、书名、续读标记和可用的下载入口。列表底部「更多书籍」或 `dashboard(view="library", query="电磁学 讲义")` 打开馆藏页。按类型、上传者、书名与 ID 过滤，每页 10 条。旧 PDF 缺少类型时按标题提供展示分类。分类不会改写旧书目。
 - `/` 聚焦列表搜索，多个词同时匹配，唯一结果回车打开。当前阅读页渲染成功后按成员保存最近 128 本的进度。预取、失败或被跳过的页面不会写入续读记录。宿主禁用存储时只在面板内保留。更新版本或总页数变化会让旧进度失效。
 - Agent 检索大量书目或悬赏用 `locate(view="books", queries=["电磁学"], limit=10)` 和 `locate(view="bounties", queries=["Q-012"])`。单条查询里的空格表示同时满足，多条查询取并集。例如 `["电磁学 讲义 @xavier"]`、`["@xavier 奶茶"]`。后续请求原样带上查询条件及返回的 `next_offset` 作为 `offset`。未指定查询和分页时兼容原有全量列表。
 
 ## 共享几何
 
-1. [graphLayout.ts](web/src/lib/graphLayout.ts) 统一计算三个列中心、时间顺序、邻接关系与路径。普通坐标宽 600，行距 44。紧凑坐标宽 300，行距 40。切换视图、预览成员与回放均保留节点坐标。
+1. [graphLayout.ts](web/src/lib/graphLayout.ts) 统一计算三个列中心、时间顺序、邻接关系与路径。普通坐标宽 600，行距 44。紧凑坐标宽 300，行距 40。切换视图、预览与筛选成员均保留节点坐标。
 2. 同列相邻节点用直线连接。跨过同列卡片时，路径在外侧绕行。跨列用三次贝塞尔曲线。图谱的 SVG 路径和地图的 `Path2D` 读取同一个 `d`。图谱中的实线代表双链，点线代表共同章节，琥珀色虚线通往缺口。对应的[地图道路](web/src/lib/world/roads.ts)在陆地上分别铺土路、石板与断续踏石。跨水段按切线铺设桥面和桥墩，岸边增加过渡和照明，路径中心不变。共同章节按书名与完整节号匹配，缺少书名时不推断跨页关联。
 3. [transition.ts](web/src/lib/world/transition.ts) 从图谱的实际屏幕范围及滚动位置计算变换。地形、地标和文本分别移动。文字保持原生分辨率。放大后按画面与图谱的实际交集裁剪，切换途中返回会沿原路收起。系统要求减少动态效果时直接切换。
 4. 打开地图时，原看板留在文档中并设为 `inert`。滚动位置、已打开的文章和成员筛选得到保留。草稿按缺口 slug 存在当前面板内存，发布成功后清除。刷新或关闭面板会丢弃未发布内容。
@@ -96,7 +100,9 @@ React、Tailwind CSS 和 shadcn/ui 复用 [index.css](web/src/index.css) 的语�
 - [PDF 阅读器](web/src/components/PdfViewer.tsx) 用已测页高修正滚动位置，只绘制视口附近的页面。每个阅读器最多并发请求 2 个单页切片，复用最近 6 个切片，快速跳页时取消尚未发出的过期请求。缩放复用已解析页面并在新画布就绪后替换。单张画布的像素存储上限约 32 MiB。
 - 按书籍 ID 访问时读取单本目录，馆藏列表可从看板快照按字段读取。上传与按页切片共用单书锁。整本下载按 64 KiB 流式读取，上传中断后清理暂存文件。
 
-- 服务复用看板快照和按需生成的相邻节点索引。成员、回执与阅读焦点不跨会话缓存。仅归档原稿、更新悬赏或编目书籍时局部刷新派生数据。Wiki 写入和巡检共用一次 Markdown 扫描，服务器在阻塞线程中串行完成文件和 Git 写入。正常同步直接推送，远端出现新提交时才变基重试。
+- 可见的 MCP 看板约每 2.2 秒通过 `app_sync` 核对版本。回到标签页和手动刷新立即检查，隐藏时暂停，故障时保留现有内容并退避重试。看板、图谱、悬赏、馆藏、焦点和个人通知按变化返回。阅读中的笔记先提示新版本，成员选择后再换正文。静态 Pages 不轮询。
+- 服务复用看板快照和相邻节点索引。SQLite 记录版本及成员各自的回执。相同 `request_id` 与同一请求内容重试返回原回执，复用编号却更改参数会失败。超时可用 `locate(view="receipt",request_id="…")` 查询本人的提交结果。原稿仅复用内容一致的现有文件。Git 推送、SQLite 和文件系统间没有分布式事务，异常退出后仍应核对实际写入状态。
+- Wiki 只增量维护变化的全文索引、题号和链接。`source_prefix`、`exclude_tags` 在分页前过滤。阅读与写入默认不改变看板焦点。服务器在阻塞线程中串行完成文件和 Git 写入。正常同步直接推送，远端出现新提交时才变基重试。
 
 ## 构建与传输
 
@@ -104,7 +110,7 @@ MCP 面板按 ES2022 构建，使用当前锁定版本的 PDF.js 压缩模块。
 
 ## 验证
 
-在 `web/` 运行 `npm run typecheck`、`npm run build`、`npm run test:ui`。界面测试使用本机 Chrome，其他 Chromium 路径可通过 `CHROME_PATH` 指定。测试在模拟 MCP 宿主的严格 CSP 下检查往返动画、路径、长图、触屏缩放、回放、阅读、草稿和只读 Pages。
+在 `web/` 运行 `npm run typecheck`、`npm run build`、`npm run test:ui`。界面测试使用本机 Chrome，其他 Chromium 路径可通过 `CHROME_PATH` 指定。测试在模拟 MCP 宿主的严格 CSP 下检查往返动画、路径、长图、触屏缩放、成员筛选、阅读、草稿和只读 Pages。
 
 已有知识库可在更新程序后运行 `colib reindex --full`，让已缓存的看板、反向链接及缺口索引同步采用新规则。索引过程只改派生文件和数据库，保留原稿与 Wiki 正文。
 
@@ -112,6 +118,20 @@ Rust 通过 `include_str!` 嵌入两份 HTML。先完成前端构建，再回仓
 
 构建本机二进制后运行 `python tests/client_setup.py -v` 和 `python tests/invitations.py -v`，在临时主目录验证通用包、邀请竞争、激活重试、升级、配置合并和笔记识别。可用 `COLIB_TEST_BINARY` 指定待测程序。安装了 Codex CLI 时可设置 `COLIB_TEST_PLUGIN=1` 增加真实插件检查。
 
-### 书目查询的本地复测
+### 看板联调和检索基准
+
+看板资源地址包含服务版本，避免新会话复用旧缓存，同时兼容原来的 `ui://colib/panel.html`。升级后首次使用请重开看板，并从团队站点更新客户端提示词。已打开的旧页面不会自行替换脚本。已有库的 `SCHEMA.md` 保持原样。读到旧版说明时，服务在正文外附加 `compatibility_note`。
+
+看板联调先运行 `cargo build --locked`，然后执行 `npm --prefix web run test:transport`。测试仅在回环地址启动临时服务，用两个临时账号和无头 Chrome 验证页面上传、跨成员刷新、进程重启、回执重放、评阅归档与通知。
+
+检索与刷新基准先执行 `cargo build --release --locked`，再运行 [`python tests/benchmark_wiki.py --verify-all`](tests/benchmark_wiki.py)。可追加 `--compare <旧程序路径>`。脚本在临时目录生成 100、500、1038 页合成知识库，逐页检查标签、全文与读取结果，同时测量看板响应字节数与无变化轮询。计时包含同机 stdio 和 JSON 解析，不代表公网时延。
+
+追加 `--profile` 可在每个合成库执行 10 次本地提交，前三次预热。每次提交新增一份不同的原稿并更新同一篇 Wiki。新版本仅在启用 `colib::timings=debug` 时记录分阶段耗时，不记录正文、题名或身份。`index_us` 包含生成派生文件，`git_us` 包含本地 Git 命令。测试关闭远程推送。详细计时与常规查询基准分开运行。
+
+在 `web/` 设置环境变量 `COLIB_MEASURE_UI=1` 后执行 `node --test --test-name-pattern="Map timing" tests/panel.test.mjs`，对比 40、1040 个节点的首屏、进入探索和拖动动画帧间隔。三轮取中位数。结果随浏览器、机器、缩放和刷新率变化。
+
+有旧版程序时，运行 `python tests/benchmark_wiki.py --upgrade-from <v0.4程序路径>`。脚本使用旧版创建临时库，保留历史悬赏和自定义规范，再两次启动新版，逐文件比对内容摘要、复核检索结果和原稿去重。全程不接入已有知识库。
+
+### 书目查询
 
 先执行 `cargo build --release --locked --offline`，然后运行 [`python tests/benchmark_library.py`](tests/benchmark_library.py)。也可用 `COLIB_TEST_BINARY` 指定另一份当前协议兼容的二进制。脚本在临时目录创建 500 份模拟 `CATALOG.md` 和一个临时成员，关闭 Git 推送。它分别校验按编号打开书目、获取完整列表、按编号查询列表的返回内容，并报告每次响应的字节数与耗时中位数。每项 14 次，前三次预热。计时包括 MCP stdio 往返及 JSON 解析，未测量远程网络、实际 PDF 切片或画面绘制。

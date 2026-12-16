@@ -4,7 +4,13 @@ import { Button } from "@/components/ui/button";
 import { NoteCompareView, type NotePlace, type RawResult } from "@/components/NoteCompareView";
 import { PdfViewer } from "@/components/PdfViewer";
 import type { GraphLayout } from "@/lib/graphLayout";
-import type { BookSummary, InspectPayload, PdfViewPayload, RawNoteView } from "@/lib/types";
+import type {
+  BookSummary,
+  InspectPayload,
+  PdfViewPayload,
+  RawNoteView,
+  Revisions,
+} from "@/lib/types";
 
 export type ReaderTarget =
   | { view: "note"; path: string }
@@ -12,6 +18,7 @@ export type ReaderTarget =
 
 interface InlineReaderProps {
   initial: ReaderTarget;
+  revision?: Revisions;
   layout?: GraphLayout;
   books: BookSummary[];
   onAttachContext?: (label: string, text: string) => void;
@@ -77,6 +84,7 @@ function useRawNotes(fetchRaw: InlineReaderProps["fetchRaw"]) {
 // Related pages stay in this reader, with a local back stack.
 export function InlineReader({
   initial,
+  revision,
   layout,
   books,
   onAttachContext,
@@ -94,21 +102,43 @@ export function InlineReader({
   onDownloadBook,
   onOpenExternal,
 }: InlineReaderProps) {
-  const [history, setHistory] = useState(() => [visit(initial)]);
+  const [history, setHistory] = useState(() => {
+    const first = visit(initial);
+    if (preloaded && preloaded.mode !== "pdf" && preloaded.preferred_raw) {
+      first.place.side = "raw";
+      first.place.source = preloaded.preferred_raw;
+    }
+    return [first];
+  });
   const { target, place } = history[history.length - 1];
   const { notes, request } = useRawNotes(fetchRaw);
-  const [loaded, setPayload] = useState<InspectPayload | PdfViewPayload>();
-  // A host-initiated read already carries its first page. Reuse it on Back.
-  const payload = history.length === 1 && preloaded ? preloaded : loaded;
+  const rev = revision ?? preloaded?.revision;
+  const stamp = rev ? rev.epoch + "/" + rev.graph : "";
+  const firstStamp = useRef(
+    preloaded?.revision ? preloaded.revision.epoch + "/" + preloaded.revision.graph : stamp,
+  );
+  const [payload, setPayload] = useState(preloaded);
+  const [newer, setNewer] = useState<InspectPayload>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const checked = useRef(firstStamp.current);
 
   useEffect(() => {
-    if (history.length === 1 && preloaded) return;
+    if (payload && (target.view === "pdf" || checked.current === stamp)) return;
     let current = true;
     load(target).then(
       (data) => {
-        if (current) setPayload(data);
+        if (!current) return;
+        setError("");
+        checked.current = stamp;
+        if (payload && payload.mode !== "pdf" && data.mode !== "pdf") {
+          const changed =
+            JSON.stringify([data.polished, data.raw_sources, data.related]) !==
+            JSON.stringify([payload.polished, payload.raw_sources, payload.related]);
+          setNewer(changed ? data : undefined);
+        } else {
+          setPayload(data);
+        }
       },
       (reason) => {
         if (current) setError(reason instanceof Error ? reason.message : String(reason));
@@ -117,7 +147,7 @@ export function InlineReader({
     return () => {
       current = false;
     };
-  }, [target, load, attempt, preloaded, history.length]);
+  }, [target, load, attempt, stamp, payload]);
 
   // Map camera movement changes the callback without changing the article.
   // Keep the Markdown link handlers stable while panning.
@@ -125,13 +155,18 @@ export function InlineReader({
   useLayoutEffect(() => {
     follow.current = onFollow;
   }, [onFollow]);
-  const navigate = useCallback((next: typeof history) => {
-    const current = next[next.length - 1].target;
-    if (current.view === "note" && follow.current?.(current.path)) return;
-    setError("");
-    setPayload(undefined);
-    setHistory(next);
-  }, []);
+  const navigate = useCallback(
+    (next: typeof history) => {
+      const current = next[next.length - 1].target;
+      if (current.view === "note" && follow.current?.(current.path)) return;
+      setError("");
+      setNewer(undefined);
+      checked.current = firstStamp.current;
+      setPayload(next.length === 1 ? preloaded : undefined);
+      setHistory(next);
+    },
+    [preloaded],
+  );
   const openRelated = useCallback(
     (path: string, section?: string) => {
       navigate([...history, visit({ view: "note", path }, section)]);
@@ -208,24 +243,57 @@ export function InlineReader({
       onDownloadBook={onDownloadBook}
     />
   ) : (
-    <NoteCompareView
-      payload={payload}
-      isDark={isDark}
-      canGoBack={canGoBack}
-      onBack={onBack}
-      allowCompare={allowCompare}
-      layout={layout}
-      books={books}
-      onAttachContext={onAttachContext}
-      allowGaps={allowGaps}
-      onSelectRelated={openRelated}
-      place={place}
-      onOpenPdf={(book_slug, page) =>
-        navigate([...history, visit({ view: "pdf", book_slug, page })])
-      }
-      rawNotes={notes}
-      requestRaw={request}
-      onOpenExternal={onOpenExternal}
-    />
+    <>
+      {(newer || error) && (
+        <div
+          className="mb-2 flex items-center justify-between rounded-lg bg-muted px-3 py-1.5 text-xs"
+          role="status"
+        >
+          {error ? "无法检查笔记更新" : "这篇笔记有新版本"}
+          {error ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => {
+                setError("");
+                setAttempt((n) => n + 1);
+              }}
+            >
+              重试
+            </Button>
+          ) : (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                setPayload(newer);
+                setNewer(undefined);
+              }}
+            >
+              查看新版
+            </Button>
+          )}
+        </div>
+      )}
+      <NoteCompareView
+        payload={payload}
+        isDark={isDark}
+        canGoBack={canGoBack}
+        onBack={onBack}
+        allowCompare={allowCompare}
+        layout={layout}
+        books={books}
+        onAttachContext={onAttachContext}
+        allowGaps={allowGaps}
+        onSelectRelated={openRelated}
+        place={place}
+        onOpenPdf={(book_slug, page) =>
+          navigate([...history, visit({ view: "pdf", book_slug, page })])
+        }
+        rawNotes={notes}
+        requestRaw={request}
+        onOpenExternal={onOpenExternal}
+      />
+    </>
   );
 }

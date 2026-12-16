@@ -12,7 +12,6 @@ import { createTerrain, ocean } from "./terrain";
 interface Frame {
   camera: Camera;
   size: Size;
-  visible: Set<string> | null;
   focus: string | null;
   neighbors: Set<string> | null;
   member: string | null;
@@ -56,13 +55,7 @@ function createPainter(layout: GraphLayout, dark: boolean, art: Art) {
     const place = (x: number, y: number, factor: number) => {
       canvas.style.transform = `translate3d(${x}px,${y}px,0) scale(${factor})`;
     };
-    if (
-      last &&
-      last.size === size &&
-      last.visible === frame.visible &&
-      last.focus === frame.focus &&
-      last.member === frame.member
-    ) {
+    if (last && last.size === size && last.focus === frame.focus && last.member === frame.member) {
       const tx = size.width / 2 + (last.left - camera.x) * scale;
       const ty = size.height / 2 + (last.top - camera.y) * scale;
       if (
@@ -92,8 +85,8 @@ function createPainter(layout: GraphLayout, dark: boolean, art: Art) {
       size.height / 2 + (top - camera.y) * scale,
       1,
     );
-    const { visible, focus, member } = frame;
-    const points = inView(layout, camera, { width, height }, visible);
+    const { focus, member } = frame;
+    const points = inView(layout, camera, { width, height });
     const ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true })!;
     ctx.setTransform(1, 0, 0, 1, -left, -top);
     const bottom = top + h;
@@ -105,7 +98,6 @@ function createPainter(layout: GraphLayout, dark: boolean, art: Art) {
     const active: GraphRoute[] = [];
     for (const road of visibleRoutes(layout, focus, top - 6, bottom + 6)) {
       const { from, to } = road;
-      if (visible && (!visible.has(from.node.id) || !visible.has(to.node.id))) continue;
       if (focus && (focus === from.node.id || focus === to.node.id)) {
         active.push(road);
       } else {

@@ -30,7 +30,7 @@ export function BountiesFullView({
   onSelectBounty,
   onOpenBounty,
 }: BountiesFullViewProps) {
-  const [statusFilter, setStatusFilter] = useState<"all" | "open" | "claimed" | "solved">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | BountyEntry["status"]>("all");
   const [memberFilter, setMemberFilter] = useState<string | null>(null);
   const [query, setQuery] = useState(initialQuery);
   const [showComposer, setShowComposer] = useState(false);
@@ -168,6 +168,7 @@ export function BountiesFullView({
               ["all", "全部"],
               ["open", "待解"],
               ["claimed", "解答中"],
+              ["reviewed", "待归档"],
               ["solved", "已解决"],
             ] as const
           ).map(([key, label]) => (

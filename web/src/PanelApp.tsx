@@ -2,6 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { version } from "../package.json";
 import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
 import { Moon, RotateCcw, Sun, X } from "lucide-react";
+import { BoardActions } from "@/components/BoardActions";
+import { useBoardSync } from "@/components/useBoardSync";
+import {
+  hasOpenEditor,
+  useAgentNavigation,
+  type Destination,
+} from "@/components/useAgentNavigation";
 import { AgentHandoff } from "@/components/AgentHandoff";
 import { DisplayModeButton, type HostDisplay } from "@/components/DisplayModeButton";
 import { BountyDetail } from "@/components/BountyDetail";
@@ -12,6 +19,7 @@ import { BountiesFullView } from "@/components/BountiesFullView";
 import { HeatmapCard } from "@/components/HeatmapCard";
 import { KnowledgeGraphCard } from "@/components/KnowledgeGraphCard";
 import { LibraryFullView } from "@/components/LibraryFullView";
+import { PdfUpload, UploadDialog } from "@/components/PdfUpload";
 import { useDashboardReturn } from "@/components/useDashboardReturn";
 import { MemberInvite } from "@/components/MemberInvite";
 import { LibraryCard } from "@/components/LibraryCard";
@@ -148,6 +156,7 @@ export function PanelApp() {
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [activeBountyId, setActiveBountyId] = useState<string | null>(null);
+  const [uploadFor, setUploadFor] = useState<string | null>(null);
 
   // Gap -> bounty inline composer
   const [gapModalSlug, setGapModalSlug] = useState<string | null>(null);
@@ -305,6 +314,7 @@ export function PanelApp() {
 
     app.ontoolresult = (result) => {
       if (disposed) return;
+      if (document.querySelector("[data-upload-window]")) return;
       if (result.structuredContent) {
         applyStructuredContent(result.structuredContent);
       }
@@ -373,8 +383,6 @@ export function PanelApp() {
               });
           }
         }, 250);
-
-        void syncFocusRevNow();
       } catch (e) {
         if (!disposed) {
           setStatusError(e instanceof Error ? e.message : String(e));
@@ -388,7 +396,7 @@ export function PanelApp() {
       appRef.current = null;
       void app.close().catch(() => {});
     };
-  }, [applyStructuredContent, syncFocusRevNow]);
+  }, [applyStructuredContent]);
 
   const activeData = dashData ?? FALLBACK_DASHBOARD;
 
@@ -443,10 +451,100 @@ export function PanelApp() {
     [applyStructuredContent],
   );
 
+  const live = !standalone && !!(dashData?.revision || reader?.preloaded?.revision);
+  useLayoutEffect(() => {
+    lastSyncedRevRef.current = null;
+    setUploadFor(null);
+  }, [dashData?.viewer_id, dashData?.revision?.epoch]);
+  const sync = useBoardSync(appRef, dashData, setDashData, live, (focus) => {
+    if (!focus) {
+      lastSyncedRevRef.current = 0;
+      return;
+    }
+    const earlier = lastSyncedRevRef.current;
+    if (earlier !== null && earlier >= focus.rev) return;
+    lastSyncedRevRef.current = focus.rev;
+    if (
+      earlier !== null &&
+      focus.kind === "note" &&
+      focus.target &&
+      activeMode === "overview" &&
+      !reader &&
+      !opening &&
+      !gapModalSlug &&
+      !activeBountyId &&
+      !hasOpenEditor()
+    )
+      void callDashboard({ view: "note", target: focus.target, update_focus: false });
+  });
+
+  useEffect(() => {
+    const labels = {
+      global: "看板",
+      overview: "看板",
+      explore: "探索",
+      bounties: "悬赏",
+      library: "图书馆",
+      reader: "阅读",
+    };
+    document.title =
+      "CoLib · " +
+      (activeBountyId ??
+        (reader ? (reader.target.view === "note" ? "笔记" : "PDF") : labels[activeMode]));
+  }, [activeMode, activeBountyId, reader]);
+
+  // Explicit display operations stay in this tab. Whitelist the parameters
+  // instead of forwarding arbitrary model input as a tool invocation.
+  useAgentNavigation(!standalone && !!(dashData || reader), async (dest: Destination) => {
+    const app = appRef.current;
+    if (!app || opening || posting.current || gapModalSlug) return false;
+    const { view, target, query, book_slug, page, bounty_id, focus_slug } = dest;
+    const map = view === "global" || view === "pixel";
+    const note = view === "note" || view === "raw";
+    if ((note && !target) || (view === "pdf" && !book_slug && !query)) return false;
+    const args = map
+      ? { view, focus_slug }
+      : note
+        ? { view: "note", target, update_focus: false }
+        : view === "pdf"
+          ? { view, book_slug, query, page }
+          : { view, query, bounty_id };
+    const attempt = ++navigation.current;
+    setOpening(true);
+    try {
+      const res = await app.callServerTool({
+        name: map ? "explore" : "dashboard",
+        arguments: args,
+      });
+      const data = res.structuredContent;
+      if (
+        app !== appRef.current ||
+        attempt !== navigation.current ||
+        res.isError ||
+        !data ||
+        hasOpenEditor()
+      )
+        return false;
+      if (view === "raw") {
+        if (!isNotePayload(data)) return false;
+        const source =
+          data.preferred_raw ?? data.raw_sources?.[0]?.path ?? data.raw_notes?.[0]?.path;
+        if (!source || (target?.startsWith("raw/") && source !== target)) return false;
+        applyStructuredContent({ ...data, preferred_raw: source });
+      } else {
+        applyStructuredContent(data);
+      }
+      return true;
+    } finally {
+      if (attempt === navigation.current) setOpening(false);
+    }
+  });
+
   // Ignore stale polls once the user leaves the overview or starts navigating.
   useEffect(() => {
     if (
       standalone ||
+      dashData?.revision ||
       activeMode !== "overview" ||
       reader ||
       opening ||
@@ -457,6 +555,7 @@ export function PanelApp() {
       return;
     let disposed = false;
     let pending = false;
+    if (lastSyncedRevRef.current === null) void syncFocusRevNow();
     const timer = window.setInterval(async () => {
       const app = appRef.current;
       const since = lastSyncedRevRef.current;
@@ -658,7 +757,11 @@ export function PanelApp() {
         | { bounty_id?: string; dashboard?: DashboardData }
         | undefined;
       if (sc?.dashboard) {
-        setDashData(sc.dashboard);
+        setDashData((old) => ({
+          ...sc.dashboard!,
+          revision: sc.dashboard!.revision ?? old?.revision,
+        }));
+        requestAnimationFrame(() => window.dispatchEvent(new Event("colib-written")));
       }
       if (gapSlug) setGapModalSlug((current) => (current === gapSlug ? null : current));
       flashNotice(`已发布悬赏 ${sc?.bounty_id ?? ""}`.trim());
@@ -695,7 +798,13 @@ export function PanelApp() {
   ).current;
   useLayoutEffect(() => {
     noteCache.clear();
-  }, [noteCache, activeData]);
+  }, [
+    noteCache,
+    activeData.viewer_id,
+    activeData.revision?.epoch,
+    activeData.revision?.graph,
+    activeData.revision ? null : activeData,
+  ]);
   const loadReader = useCallback(
     (target: ReaderTarget) => {
       if (target.view !== "note") return requestReader(target);
@@ -737,7 +846,11 @@ export function PanelApp() {
           | undefined;
         if (sc?.dashboard) {
           setReader(null);
-          setDashData(sc.dashboard);
+          setDashData((old) => ({
+            ...sc.dashboard!,
+            revision: sc.dashboard!.revision ?? old?.revision,
+          }));
+          requestAnimationFrame(() => window.dispatchEvent(new Event("colib-written")));
         }
         flashNotice(`已回滚 ${commitHash.slice(0, 8)}`);
       } catch (e) {
@@ -822,6 +935,7 @@ export function PanelApp() {
       allowGaps={allowGaps && !!dashData}
       viewerId={activeData.viewer_id}
       key={board?.visit ?? JSON.stringify(initial)}
+      revision={dashData?.revision}
       preloaded={board?.preloaded}
       escapeToBack={!!board && !exploring && !gapModalSlug}
       initial={initial}
@@ -841,7 +955,7 @@ export function PanelApp() {
     navigation.current++;
     setOpening(false);
     setStatusError(null);
-    if (homeModeRef.current === "overview") void syncFocusRevNow();
+    if (homeModeRef.current === "overview" && !dashData?.revision) void syncFocusRevNow();
     setInitialQuery(undefined);
     const targetHome = homeModeRef.current;
     setActiveMode(targetHome);
@@ -860,7 +974,21 @@ export function PanelApp() {
 
   const feedback = (
     <>
+      {uploadFor && uploadFor === activeData.viewer_id && live && appRef.current && (
+        <UploadDialog app={appRef.current} close={() => setUploadFor(null)} />
+      )}
       {handoff && <AgentHandoff text={handoff} onDismiss={() => setHandoff(undefined)} />}
+      {live && sync.offline && (
+        <div
+          role="status"
+          className="fixed bottom-3 left-3 z-40 flex items-center gap-2 rounded-lg border bg-background px-3 py-1 text-xs shadow-md"
+        >
+          连接中断，当前内容可能已过期
+          <Button size="xs" variant="ghost" disabled={sync.busy} onClick={sync.refresh}>
+            重试
+          </Button>
+        </div>
+      )}
       {statusError && (
         <div
           role="alert"
@@ -902,7 +1030,7 @@ export function PanelApp() {
         activeData.can_manage_bounties
           ? (entry) =>
               void sendUserAction(
-                `请验收 CoLib 悬赏 ${entry.id}。用 locate(view="bounties", queries=["${entry.id}"]) 核对原题、参与人和当前状态，查阅相关 Wiki 与出处，逐项检查答案、推导和适用条件。证据不足就指出缺口并保持原状态。通过后先给我结论与证据，经我确认才调用 commit，把 bounty.action 设为 solve，填入 bounty_id、resolution（结论和出处）及可核验的 solution_slug（如有）。不要代领或兑现奖励。`,
+                `请验收 CoLib 悬赏 ${entry.id}。用 locate(view="bounties", queries=["${entry.id}"]) 核对题目、参与人和状态。用 read(pin_to_panel=false) 读取已提交的解答 Wiki，逐项检查推导、条件和可追溯的原稿。除非我明确要求，不查 PDF。若没有明确的解答页，先问我。将评阅单独提交到 commit 的 bounty 字段，action="review"，bounty_id="${entry.id}"，verdict 为 pass 或 revise，resolution 写明依据或缺口，solution_slug 和 solution_sha 取自本次 read 的 slug 与 base_sha。通过后由成员在页面点击归档，不要代领或兑现奖励。`,
               )
           : undefined
       }
@@ -921,11 +1049,16 @@ export function PanelApp() {
       feedback={feedback}
     />
   );
+  const uploadAction =
+    live && appRef.current && activeData.viewer_id ? (
+      <PdfUpload show={() => setUploadFor(activeData.viewer_id!)} />
+    ) : undefined;
   if (activeMode === "library") {
     return (
       <>
         {feedback}
         <LibraryFullView
+          uploadAction={uploadAction}
           key={viewSession}
           initialQuery={initialQuery}
           viewerId={activeData.viewer_id}
@@ -1088,7 +1221,23 @@ export function PanelApp() {
         standalone ? (
           previewControls
         ) : (
-          <DisplayModeButton host={hostDisplay} wide={isGlobal} onSwitch={switchDisplay} />
+          <>
+            {live && (
+              <BoardActions
+                sync={sync}
+                open={(notice) => {
+                  if (notice.kind === "wiki") {
+                    handleInspectPath("wiki/" + notice.target + ".md");
+                  } else if (activeData.bounties.some((item) => item.id === notice.target)) {
+                    setActiveBountyId(notice.target);
+                  } else {
+                    void callDashboard({ view: "bounties", bounty_id: notice.target });
+                  }
+                }}
+              />
+            )}
+            <DisplayModeButton host={hostDisplay} wide={isGlobal} onSwitch={switchDisplay} />
+          </>
         )
       }
     />
@@ -1136,6 +1285,7 @@ export function PanelApp() {
       />
 
       <LibraryCard
+        uploadAction={uploadAction}
         viewerId={activeData.viewer_id}
         books={activeData.books || []}
         memberMap={memberMap}

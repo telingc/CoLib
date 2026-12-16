@@ -21,7 +21,17 @@ export type Reward = "coffee" | "milk_tea" | "dessert" | "meal";
 
 export interface BountyEntry {
   id: string;
-  status: "open" | "claimed" | "solved";
+  status: "open" | "claimed" | "reviewed" | "solved";
+  assessment?: {
+    id: string;
+    reviewer_id: string;
+    verdict: "pass" | "revise";
+    feedback: string;
+    reviewed_at: string;
+    solution_slug?: string | null;
+    solution_sha?: string | null;
+    stale: boolean;
+  };
   author_id: string;
   solved_by?: string | null;
   claimants?: string[];
@@ -92,7 +102,17 @@ export interface ActivityItem {
   target_path?: string | null;
 }
 
+export interface Revisions {
+  epoch: string;
+  board: number;
+  graph: number;
+  books: number;
+  bounties: number;
+  day: string;
+}
+
 export interface DashboardData {
+  revision?: Revisions;
   schema_version?: number;
   mode?: "overview" | "global" | "explore" | string;
   focus_slug?: string;
@@ -144,6 +164,8 @@ export interface RawNoteView {
 }
 
 export interface InspectPayload {
+  revision?: Revisions;
+  preferred_raw?: string;
   mode: "note" | "inspect";
   polished?: PolishedNoteView | null;
   raw_sources?: RawSourceMeta[];
@@ -167,6 +189,7 @@ export interface FocusSyncResponse {
 }
 
 export interface PdfViewPayload {
+  revision?: Revisions;
   viewer_id?: string;
   mode: "pdf";
   book_slug: string;
@@ -209,7 +232,7 @@ export function buildCellBackground(
 }
 
 export function sortBounties(bounties: BountyEntry[]): BountyEntry[] {
-  const order = { open: 0, claimed: 1, solved: 2 };
+  const order = { reviewed: 0, open: 1, claimed: 2, solved: 3 };
   return [...bounties].sort(
     (a, b) =>
       order[a.status] - order[b.status] || (b.created_at || "").localeCompare(a.created_at || ""),

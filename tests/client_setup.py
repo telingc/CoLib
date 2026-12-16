@@ -35,6 +35,18 @@ class Workspace(unittest.TestCase):
         raw = subprocess.check_output([sys.executable, "-I", "-B", source, self.root, "--state-dir", self.state])
         return json.loads(raw)
 
+    def test_preflight_counts_without_reading_or_exposing_targets(self):
+        set_file(self.root / "one.md", "# 草图\n![[hidden-link.pdf]]\n![](file:///C:/unshared/diagram.png)\nTODO: finish")
+        set_file(self.root / "two.tex", r"\includegraphics{~/hidden-path/plot.svg}")
+        set_file(self.root / "three.md", "# 题 2.3\n待补证")
+        set_file(self.root / "private.md", "TODO\n![[secret.png]]")
+        set_file(self.root / "generated/page.md", "TODO")
+        result = self.inspect()
+        self.assertEqual(result["preflight"], {"attachment": 2, "local-path": 2, "unfinished": 2})
+        self.assertEqual(result["counts"]["source_candidate"], 3)
+        for fragment in ("hidden-link", "unshared", "hidden-path", "secret.png"):
+            self.assertNotIn(fragment, str(result))
+
     def test_program_sources_privacy_and_generated_pages(self):
         set_file(self.root / "build.py", "raise SystemExit('the user build must never run')")
         set_file(self.root / "_quarto.yml", "project:\n  type: book")

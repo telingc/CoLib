@@ -77,10 +77,12 @@ export function BountyCover({
             </span>
           )}
         </span>
-      ) : !detail && (solved || !!joined) ? (
+      ) : !detail && (solved || !!joined || entry.status === "reviewed") ? (
         <span className="ticket-id ticket-status">
           {solved ? <Check className="size-3" /> : <Hourglass className="size-3" />}
-          <span className="truncate">{solved ? "已解决" : "解答中"}</span>
+          <span className="truncate">
+            {solved ? "已解决" : entry.status === "reviewed" ? "待归档" : "解答中"}
+          </span>
         </span>
       ) : null}
     </span>

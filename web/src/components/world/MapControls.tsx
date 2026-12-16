@@ -1,50 +1,20 @@
 import { memberInk } from "@/lib/memberColors";
 import { useHoverIntent } from "@/components/useHoverIntent";
 import { NodeResults, useNodeSearch } from "@/components/NodeSearch";
-import {
-  ArrowLeft,
-  CircleHelp,
-  Crosshair,
-  History,
-  Minus,
-  Pause,
-  Play,
-  Plus,
-  Search,
-  Tags,
-  Users,
-  X,
-} from "lucide-react";
+import { ArrowLeft, CircleHelp, Crosshair, Minus, Plus, Search, Tags, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { GraphLayout, PositionedNode } from "@/lib/graphLayout";
 import type { DashboardMember } from "@/lib/types";
 
 interface ToolbarProps {
   layout: GraphLayout;
-  members: DashboardMember[];
-  filter: string | null;
-  dark: boolean;
   input: React.RefObject<HTMLInputElement | null>;
   onLocate: (point: PositionedNode) => void;
   onReturn: () => void;
   onGuide: () => void;
-  onFilter: (id: string | null) => void;
-  onHover: (id: string | null) => void;
 }
 
-export function MapToolbar({
-  layout,
-  members,
-  filter,
-  dark,
-  onFilter,
-  onHover,
-  input,
-  onLocate,
-  onReturn,
-  onGuide,
-}: ToolbarProps) {
-  const memberIntent = useHoverIntent(onHover, !filter);
+export function MapToolbar({ layout, input, onLocate, onReturn, onGuide }: ToolbarProps) {
   const search = useNodeSearch(layout, "world", onLocate);
   return (
     <header
@@ -115,44 +85,6 @@ export function MapToolbar({
           />
         )}
       </div>
-      <div
-        className="world-glass world-members pointer-events-auto items-center gap-0.5 p-1.5"
-        aria-label="筛选成员"
-        role="group"
-      >
-        <button type="button" aria-pressed={!filter} onClick={() => onFilter(null)}>
-          全部
-        </button>
-        {members.map((m) => (
-          <button
-            type="button"
-            key={m.id}
-            aria-pressed={filter === m.id}
-            onClick={() => onFilter(filter === m.id ? null : m.id)}
-            {...memberIntent.bind(m.id)}
-          >
-            <span className="size-2 rounded-full" style={{ background: memberInk(m, dark) }} />
-            {m.display_name}
-          </button>
-        ))}
-      </div>
-      <label className="world-glass world-member-select pointer-events-auto relative h-11 shrink-0 items-center gap-1.5 px-3 text-xs">
-        <Users className="size-4" />
-        {members.find((m) => m.id === filter)?.display_name ?? "全部"}
-        <select
-          aria-label="筛选成员"
-          className="absolute inset-0 w-full opacity-0"
-          value={filter ?? ""}
-          onChange={(event) => onFilter(event.target.value || null)}
-        >
-          <option value="">全部成员</option>
-          {members.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.display_name}
-            </option>
-          ))}
-        </select>
-      </label>
     </header>
   );
 }
@@ -170,7 +102,7 @@ export function ZoomControls({ zoom, names, onZoom, onNames, onHome, children }:
   return (
     <div
       data-world-control=""
-      className="world-glass world-zoom absolute z-10 flex items-center gap-0.5 p-1.5"
+      className="world-glass world-zoom flex shrink-0 items-center gap-0.5 p-1.5"
     >
       {children}
       <Button
@@ -223,85 +155,46 @@ export function ZoomControls({ zoom, names, onZoom, onNames, onHome, children }:
   );
 }
 
-interface ReplayProps {
-  dates: string[];
-  index: number;
-  playing: boolean;
-  concepts: number;
-  gaps: number;
-  onPlay: () => void;
-  onChange: (index: number) => void;
+interface MemberProps {
+  members: DashboardMember[];
+  filter: string | null;
+  dark: boolean;
+  onFilter: (id: string | null) => void;
+  onHover: (id: string | null) => void;
 }
 
-export function ReplayControls({
-  dates,
-  index,
-  playing,
-  concepts,
-  gaps,
-  onPlay,
-  onChange,
-}: ReplayProps) {
-  const latest = dates.length - 1;
-  const totals = `已建 ${concepts} 座 · 迷雾 ${gaps} 处`;
+export function MapMembers({ members, filter, dark, onFilter, onHover }: MemberProps) {
+  const intent = useHoverIntent(onHover, !filter);
+  if (!members.length) return null;
   return (
     <div
+      role="group"
+      aria-label="筛选成员"
       data-world-control=""
-      className="world-glass world-replay absolute z-10 flex items-center gap-3 px-3 py-2.5"
+      className="world-glass world-members"
+      style={{ "--slots": Math.min(4, members.length) } as React.CSSProperties}
     >
-      <Button
-        size="icon"
-        className="rounded-full"
-        aria-label={playing ? "暂停回放" : "播放文明建造史"}
-        title={playing ? "暂停" : "回放建造历程"}
-        disabled={!latest}
-        onClick={onPlay}
-      >
-        {playing ? (
-          <Pause className="size-4 fill-current" />
-        ) : (
-          <Play className="ml-0.5 size-4 fill-current" />
-        )}
-      </Button>
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div className="world-stats flex items-center justify-between gap-2 text-[11px] tabular-nums">
-          <span className="world-replay-name items-center gap-1.5 text-xs font-semibold">
-            <History className="size-3.5" />
-            文明建造史
-          </span>
-          {(playing || index < latest) && (
-            <span className="world-totals text-muted-foreground">{totals}</span>
-          )}
-          <time className="font-mono" dateTime={dates[index]}>
-            {dates[index]}
-          </time>
-        </div>
-        <input
-          className="world-scrub h-4 w-full cursor-pointer accent-primary"
-          type="range"
-          disabled={!latest}
-          aria-label="回放日期"
-          aria-valuetext={`${dates[index]}，${totals}`}
-          min={0}
-          max={latest}
-          value={index}
-          style={
-            { "--progress": (latest ? (index / latest) * 100 : 100) + "%" } as React.CSSProperties
-          }
-          onChange={(event) => onChange(Number(event.target.value))}
-        />
-      </div>
-      {index < latest && (
-        <Button
-          size="xs"
-          variant="secondary"
-          className="world-latest"
-          aria-label="回到最新"
-          onClick={() => onChange(latest)}
-        >
-          最新
-        </Button>
-      )}
+      {members.map((m) => {
+        const active = filter === m.id;
+        const name = m.display_name || m.id;
+        return (
+          <button
+            type="button"
+            key={m.id}
+            title={active ? "取消筛选，显示所有成员" : "突出显示 " + name + " 参与的笔记"}
+            aria-pressed={active}
+            style={{ "--ink": memberInk(m, dark) } as React.CSSProperties}
+            {...intent.bind(m.id)}
+            onClick={() => {
+              intent.cancel();
+              onFilter(active ? null : m.id);
+            }}
+          >
+            <span aria-hidden="true" className="world-member-dot" />
+            <span className="truncate">{name}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }

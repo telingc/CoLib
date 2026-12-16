@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; frame-src 'self' about:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'"
+  />
+  <title>CoLib · 看板刷新演示</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      font:
+        14px system-ui,
+        sans-serif;
+      color: #18332f;
+      background: #f5f7f6;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      height: 100dvh;
+    }
+    header {
+      padding: 12px 20px;
+      box-shadow: 0 1px 7px #16312814;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      z-index: 1;
+    }
+    header b {
+      font-weight: 650;
+      white-space: nowrap;
+    }
+    header small {
+      opacity: 0.8;
+      line-height: 1.45;
+      font-size: 13px;
+      flex: 1;
+    }
+    button {
+      padding: 7px 12px;
+      color: inherit;
+      background: #fff2;
+      border: 1px solid #89989066;
+      border-radius: 10px;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.52;
+      cursor: auto;
+    }
+    button:hover:not(:disabled) {
+      background: #74858925;
+    }
+    button.primary {
+      background: #234640;
+      color: white;
+    }
+    button.primary:hover:not(:disabled) {
+      background: #32524c;
+    }
+    #net[aria-pressed="true"] {
+      background: #9f3020;
+      color: white;
+    }
+    body.dark {
+      color: #edf4f3;
+      background: #1b2422;
+    }
+    iframe {
+      border: none;
+      flex: 1;
+      width: 100%;
+      min-height: 0;
+    }
+    @media (max-width: 1030px) {
+      header {
+        padding: 10px 14px;
+        gap: 6px;
+      }
+      header small {
+        order: 5;
+        min-width: 100%;
+        font-size: 12px;
+      }
+      header b {
+        margin-right: auto;
+      }
+      button {
+        font-size: 12px;
+        padding: 6px 9px;
+      }
+    }
+    @media (max-width: 550px) {
+      header {
+        padding: 8px 10px;
+        gap: 5px;
+      }
+      header b {
+        font-size: 12px;
+      }
+      button {
+        padding: 5px 7px;
+      }
+    }
+  </style>
+  <header>
+    <b>离线看板</b>
+    <small id="hint" role="status"
+      >先打开电势，再模拟同伴改稿。所有数据仅在本页生效，文件不会上传。</small
+    >
+    <button id="view" class="primary">打开电势</button><button id="edit">同伴改稿</button
+    ><button id="archive">同伴归档</button> <button id="net" aria-pressed="false">断开连接</button
+    ><button id="theme">深色</button><button id="restart">重置</button>
+  </header>
+  <iframe sandbox="allow-scripts" title="CoLib 模拟看板"></iframe>
+  <script>
+    const panel = "__PANEL__";
+    const frame = document.querySelector("iframe");
+    const $ = (id) => document.getElementById(id);
+    const hint = (t) => ($("hint").textContent = t);
+    const send = (message) => frame.contentWindow.postMessage({ jsonrpc: "2.0", ...message }, "*");
+    let offline = false,
+      dark = false,
+      edits = 0;
+    const day = "2026-12-16";
+    const members = ["conway", "xavier", "yukawa", "zermelo"].map((id, i) => ({
+      id,
+      display_name: id[0].toUpperCase() + id.slice(1),
+      role: "member",
+      light_color: ["#168959", "#346aba", "#b15922", "#8156b2"][i],
+      dark_color: ["#62c598", "#8cbbf7", "#eab180", "#c0a1e9"][i],
+    }));
+    const texts = [
+      [
+        "potential",
+        "电势",
+        "在静电场中，电势差由两点之间的场强积分给出。选定参考点后，才有每个位置的电势值。",
+      ],
+      ["field", "电场强度", "电场强度描述单位正试探电荷所受的静电力。"],
+      ["gauss", "高斯定律", "穿过任意封闭曲面的电通量由内部净电荷决定。"],
+      ["images", "镜像法", "在求解区域以外引入辅助电荷，使解满足给定的边界条件。"],
+      ["plane", "接地平面", "接地平面的电势处处为零。"],
+      ["green", "格林函数", "格林函数描述线性算子对点源的响应，并满足相应的边界条件。"],
+      ["laplace", "拉普拉斯方程", "静电势在无源区域内满足拉普拉斯方程。"],
+      ["line", "线电荷", "无限长线电荷产生的电场强度与径向距离成反比。"],
+      ["uniqueness", "唯一性定理", "给定电荷分布与合适的边界条件，区域内的电势唯一确定。"],
+      ["harmonic", "调和函数", ""],
+      ["boundary", "边界条件", ""],
+    ];
+    const nodes = texts.map(([slug, label, body], i) => ({
+      slug,
+      label,
+      id: (body ? "concept:" : "gap:") + slug,
+      kind: body ? "concept" : "gap",
+      path: body ? "wiki/" + slug + ".md" : undefined,
+      contributors: body ? [members[i % 4].id] : [],
+      created_at: "2026-12-" + String(16 - i).padStart(2, "0"),
+    }));
+    const edges = [
+      [0, 1],
+      [0, 3],
+      [1, 2],
+      [2, 7],
+      [3, 4],
+      [3, 8],
+      [5, 6],
+      [6, 9],
+      [8, 10],
+      [5, 7],
+      [0, 6],
+    ].map(([a, b]) => ({
+      source: nodes[a].id,
+      target: nodes[b].id,
+      kind: nodes[b].kind === "gap" ? "gap" : "wikilink",
+    }));
+    const question = {
+      id: "Q-012",
+      title: "无限长线电荷能否取无穷远为电势零点？",
+      author_id: "conway",
+      claimants: ["xavier"],
+      status: "claimed",
+      reward: "coffee",
+      created_at: "2026-12-15",
+      citation: "",
+    };
+    const bounties = [
+      question,
+      ...["如何证明镜像法构造的解唯一？", "偶极矩在什么条件下与原点无关？"].map((title, i) => ({
+        title,
+        id: ["Q-011", "Q-010"][i],
+        author_id: members[i + 2].id,
+        status: "open",
+        claimants: [],
+        reward: i ? "dessert" : "milk_tea",
+        created_at: "2026-12-13",
+        citation: "",
+      })),
+    ];
+    const keys = { epoch: "simulated", board: 1, graph: 1, bounties: 1, books: 1, day };
+    const heatmap = Array.from({ length: 252 }, (_, i) => ({
+      date: new Date(Date.UTC(2026, 11, 16 - 251 + i)).toISOString().slice(0, 10),
+      entries: (i * 71) % 17 < 9 ? [] : [{ member_id: members[i % 4].id, summary: "学习记录" }],
+    }));
+    const activity = nodes
+      .slice(0, 6)
+      .map((n) => ({
+        date: n.created_at,
+        member_id: n.contributors[0],
+        target_path: n.path,
+        summary: n.label,
+      }));
+    const board = () => ({
+      mode: "global",
+      schema_version: 3,
+      viewer_id: "conway",
+      members,
+      today: day,
+      heatmap,
+      activities: activity,
+      can_manage_bounties: true,
+      graph: { nodes, edges },
+      books: [],
+      bounties,
+      revision: keys,
+    });
+    const notices = [];
+    function notice(kind, target, title) {
+      notices.unshift({
+        id: notices.length + 1,
+        actor_id: "xavier",
+        kind,
+        target,
+        title,
+        seen: false,
+        created_at: day + "T10:15:00Z",
+      });
+    }
+    function inbox(prev) {
+      const unread = notices.filter((x) => !x.seen).length;
+      const cursor = notices.length + "-" + unread;
+      return { cursor, unread, items: cursor === prev ? undefined : notices };
+    }
+    function note(target) {
+      const i = nodes.findIndex(
+        (n) => n.kind === "concept" && (n.path === target || n.slug === target),
+      );
+      if (i < 0) return;
+      const n = nodes[i];
+      let markdown = "# " + n.label + "\n\n" + texts[i][2];
+      if (!i) {
+        markdown +=
+          "\n\n## 参考点与电势差\n\n从点 $A$ 到点 $B$，有\n\n$$V(B)-V(A)=-\\int_A^B \\mathbf E\\cdot d\\mathbf l.$$\n\n参考点改变会为所有电势加上同一常数，电势差保持不变。";
+        if (edits)
+          markdown +=
+            "\n\n## 同伴补充 · 第 " +
+            edits +
+            " 版\n\n对无限长线电荷，取有限参考半径 $r_0$，则\n\n$$V(r)-V(r_0)=-\\frac{\\lambda}{2\\pi\\varepsilon_0}\\ln\\frac{r}{r_0}.$$\n\n令 $r_0$ 趋向无穷远时积分发散，因此这个例子需要选取有限的参考点。";
+      }
+      const author = n.contributors[0];
+      return {
+        mode: "note",
+        viewer_id: "conway",
+        members,
+        revision: keys,
+        polished: {
+          ...n,
+          title: n.label,
+          markdown,
+          tags: ["静电场", "物理", "电磁学", n.label],
+          links: [],
+          citations: [],
+          updated: day,
+        },
+        raw_sources: [
+          {
+            path: "raw/" + author + "/2026/2026-12-15-" + n.slug + ".md",
+            title: n.label,
+            member_id: author,
+            updated: "2026-12-15",
+          },
+        ],
+        related: edges
+          .filter((e) => e.source === n.id)
+          .map((e) => nodes.find((a) => a.id === e.target)),
+      };
+    }
+    const show = (data) =>
+      send({
+        method: "ui/notifications/tool-result",
+        params: { structuredContent: data, content: [] },
+      });
+    $("view").onclick = () => {
+      if (!offline) {
+        show(note("potential"));
+        hint("现在点「同伴改稿」。保留当前阅读位置，等候「查看新版」出现。");
+      }
+    };
+    $("edit").onclick = () => {
+      edits++;
+      keys.board++;
+      keys.graph++;
+      nodes[0].contributors = ["conway", "xavier"];
+      activity.unshift({
+        date: day,
+        member_id: "xavier",
+        target_path: nodes[0].path,
+        summary: "补充电势的参考点 · 第 " + edits + " 版",
+      });
+      notice("wiki", "potential", "电势");
+      hint(
+        offline
+          ? "改稿已在模拟服务端保存。恢复连接后点「重试」。"
+          : "模拟服务端已更新。等候约两秒，在笔记中点「查看新版」，或点看板右上角的铃铛。",
+      );
+    };
+    $("archive").onclick = () => {
+      keys.board++;
+      keys.bounties++;
+      const feedback = "无限长线电荷的电势差含对数项。以无穷远为参考会发散，应选有限参考半径。";
+      Object.assign(question, {
+        status: "solved",
+        solved_by: "xavier",
+        solved_at: day,
+        resolution: feedback,
+        solution_slug: "potential",
+        assessment: {
+          id: "demo-1",
+          reviewer_id: "xavier",
+          solution_slug: "potential",
+          solution_sha: "demo",
+          reviewed_at: day,
+          verdict: "pass",
+          feedback,
+          stale: false,
+        },
+      });
+      notice("archive", question.id, question.title);
+      $("archive").disabled = true;
+      hint("你是发榜人。返回看板，点右上角铃铛，再点归档消息查看结论。");
+    };
+    $("net").onclick = () => {
+      offline = !offline;
+      $("net").textContent = offline ? "恢复连接" : "断开连接";
+      $("net").setAttribute("aria-pressed", String(offline));
+      $("view").disabled = offline;
+      hint(
+        offline
+          ? "已模拟断线。可点刷新看板，或等系统提示后点「同伴改稿」。"
+          : "已恢复。点看板上的「重试」立即同步，或等自动重连。",
+      );
+    };
+    $("theme").onclick = () => {
+      dark = !dark;
+      document.body.classList.toggle("dark", dark);
+      $("theme").textContent = dark ? "浅色" : "深色";
+      send({
+        method: "ui/notifications/host-context-changed",
+        params: { theme: dark ? "dark" : "light" },
+      });
+    };
+    $("restart").onclick = () => location.reload();
+    window.addEventListener("message", (e) => {
+      if (e.source !== frame.contentWindow || !e.data || e.data.jsonrpc !== "2.0") return;
+      const { id, method, params } = e.data;
+      const ok = (result) => send({ id, result });
+      const reply = (structuredContent) => ok({ structuredContent, content: [] });
+      const error = (text) => ok({ isError: true, content: [{ type: "text", text }] });
+      if (method === "ui/initialize")
+        return ok({
+          protocolVersion: params.protocolVersion,
+          hostInfo: { name: "CoLib 离线看板", version: "1" },
+          hostCapabilities: { serverTools: {} },
+          hostContext: { displayMode: "fullscreen", theme: dark ? "dark" : "light" },
+        });
+      if (method === "ui/notifications/initialized") return show(board());
+      if (method !== "tools/call") {
+        if (id != null) ok({});
+        return;
+      }
+      if (offline) return error("模拟离线");
+      const { name, arguments: a } = params;
+      if (name === "app_sync") {
+        const since = a.since;
+        const patch = a.force || since?.board !== keys.board ? board() : undefined;
+        return reply({
+          viewer_id: "conway",
+          patch,
+          revision: keys,
+          inbox: inbox(a.force ? undefined : a.inbox_cursor),
+        });
+      }
+      if (name === "app_seen") {
+        notices.forEach((n) => {
+          if (n.id === a.id || (a.through && n.id < a.id)) n.seen = true;
+        });
+        return reply(inbox());
+      }
+      if (name === "dashboard" || name === "explore") {
+        if (a.view === "note") {
+          const article = note(a.target || a.path);
+          return article ? reply(article) : error("未提供这篇示例");
+        }
+        return reply({
+          ...board(),
+          mode: a.view === "pixel" ? "explore" : a.view || "global",
+          focus_bounty_id: a.bounty_id,
+        });
+      }
+      if (name === "app_raw_note") {
+        const entry = nodes.find((n) => a.path.endsWith("-" + n.slug + ".md"));
+        return reply({
+          path: a.path,
+          title: entry.label,
+          member_id: entry.contributors[0],
+          updated: day,
+          markdown: "# " + entry.label + " · 原稿\n\n" + texts[nodes.indexOf(entry)][2],
+        });
+      }
+      if (name === "app_bounty" && a.action === "status")
+        return reply({ bounty: bounties.find((q) => q.id === a.bounty_id) });
+      if (name === "app_focus") return reply({ rev: 0, changed: false });
+      error("看板仅演示同步与阅读。离线状态不连接服务器，不能上传或发布。");
+    });
+    frame.srcdoc = panel;
+  </script>
+</html>

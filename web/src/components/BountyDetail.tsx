@@ -2,6 +2,7 @@ import { memberInk } from "@/lib/memberColors";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowUpRight,
+  Archive,
   BookOpen,
   CircleCheck,
   ClipboardCheck,
@@ -70,6 +71,8 @@ export function BountyDetail({
   const people = entry.claimants ?? [];
   const mine = !!data.viewer_id && people.includes(data.viewer_id);
   const canReview = !solved && onReview && (mine || entry.author_id === data.viewer_id);
+  const review = entry.assessment;
+  const ready = entry.status === "reviewed" && review?.verdict === "pass" && !review.stale;
   const author = memberMap[entry.author_id];
   const owner = entry.solved_by;
   const actor = owner && (memberMap[owner]?.display_name ?? owner);
@@ -115,18 +118,18 @@ export function BountyDetail({
     return () => window.clearTimeout(id);
   }, [moment]);
 
-  // Watch only the question currently being read. A solve by the member's
-  // Agent can arrive while this detail is open. Historical views never replay it.
+  // Pre-0.5 hosts only have a separate question poll. A new host never
+  // celebrates a remote transition, only this tab's own successful archive.
   const liveTicket = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (solved && liveTicket.current === entry.id) {
+    if (!data.revision && solved && liveTicket.current === entry.id) {
       liveTicket.current = null;
       setMoment("solved");
     }
-  }, [entry.id, solved]);
+  }, [entry.id, solved, data.revision]);
 
   useEffect(() => {
-    if (!onUpdate || solved || busy) return;
+    if (data.revision || !onUpdate || solved || busy) return;
     let current = true;
     let checking = false;
     const check = async () => {
@@ -151,13 +154,13 @@ export function BountyDetail({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", check);
     };
-  }, [entry, onUpdate, data.viewer_id, busy, solved]);
+  }, [entry, onUpdate, data.viewer_id, data.revision, busy, solved]);
 
   useEffect(() => {
     if (!mine || solved) setConfirm(false);
   }, [solved, mine]);
 
-  async function act(action: "claim" | "release") {
+  async function act(action: "claim" | "release" | "archive") {
     if (busy || !onUpdate) return;
     setBusy(true);
     setError("");
@@ -170,7 +173,9 @@ export function BountyDetail({
         fresh.status === "claimed" &&
         data.viewer_id &&
         fresh.claimants?.includes(data.viewer_id);
-      setMoment(joined ? "claimed" : null);
+      setMoment(
+        action === "archive" && fresh.status === "solved" ? "solved" : joined ? "claimed" : null,
+      );
       setConfirm(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -193,7 +198,7 @@ export function BountyDetail({
   const message =
     "请调取 CoLib 悬赏 " +
     entry.id +
-    " 的相关笔记和教材，和我一起分析解法。先讨论，暂不提交或修改悬赏状态。";
+    " 的相关 Wiki 与原稿，和我一起分析解法。先讨论，不查 PDF，不提交或修改悬赏状态。";
   return (
     <dialog
       ref={dialog}
@@ -247,7 +252,13 @@ export function BountyDetail({
               </span>
               <span>发布于 {entry.created_at}</span>
               <span className={cn("ml-auto", !open && "font-medium text-foreground")}>
-                {solved ? "已解决" : open ? "待解" : people.length + " 人解答中"}
+                {solved
+                  ? "已解决"
+                  : ready
+                    ? "待归档"
+                    : open
+                      ? "待认领"
+                      : people.length + " 人解答中"}
               </span>
             </div>
             <h2 className="mt-3 text-lg font-semibold leading-relaxed tracking-tight whitespace-pre-line [overflow-wrap:anywhere] sm:text-xl">
@@ -275,6 +286,49 @@ export function BountyDetail({
                 ))}
               </div>
             )}
+            {review && !solved && (
+              <section
+                role="status"
+                className={cn(
+                  "mt-4 space-y-2 rounded-xl border p-3.5 text-sm",
+                  ready
+                    ? "border-emerald-600/20 bg-emerald-500/6"
+                    : "border-amber-600/20 bg-amber-500/6",
+                )}
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {ready ? (
+                    <CircleCheck className="size-4 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <ClipboardCheck className="size-4 text-amber-600" />
+                  )}
+                  <strong className="font-medium">
+                    {ready
+                      ? "评阅通过"
+                      : review.stale
+                        ? "解答或参与人已变更，请重新评阅"
+                        : "需要补充"}
+                  </strong>
+                  <span className="ml-auto text-[11px] text-muted-foreground">
+                    {memberMap[review.reviewer_id]?.display_name ?? review.reviewer_id} 的 Agent
+                  </span>
+                </div>
+                <p className="whitespace-pre-wrap text-[13px] leading-relaxed [overflow-wrap:anywhere]">
+                  {review.feedback}
+                </p>
+                {review.solution_slug && renderReader && (
+                  <Button
+                    variant="link"
+                    size="xs"
+                    className="p-0"
+                    onClick={() => read("wiki/" + review.solution_slug + ".md")}
+                  >
+                    <BookOpen />
+                    查看解答
+                  </Button>
+                )}
+              </section>
+            )}
             {solved && (
               <div
                 role="status"
@@ -283,7 +337,9 @@ export function BountyDetail({
                 <div className="flex flex-wrap items-center gap-2">
                   <CircleCheck className="size-4" />
                   <span className="font-medium">
-                    {actor ? actor + (entry.resolution ? " 已验收" : " 已解答") : "已解决"}
+                    {actor
+                      ? actor + (review ? " 已归档" : entry.resolution ? " 已验收" : " 已解答")
+                      : "已解决"}
                   </span>
                   <span className="text-[11px] opacity-80">{formatDate(entry.solved_at)}</span>
                 </div>
@@ -403,15 +459,22 @@ export function BountyDetail({
                     )}
                     {canReview && (
                       <Button
-                        variant={mine ? "default" : "secondary"}
+                        variant={ready ? "ghost" : mine ? "default" : "secondary"}
                         size="sm"
                         disabled={busy}
                         onClick={() => onReview(entry)}
                       >
-                        <ClipboardCheck />请 Agent 验收
+                        <ClipboardCheck />
+                        {review ? "重新评阅" : "请 Agent 验收"}
                       </Button>
                     )}
-                    {onUpdate && !solved && !mine && (
+                    {ready && onUpdate && (mine || entry.author_id === data.viewer_id) && (
+                      <Button size="sm" disabled={busy} onClick={() => void act("archive")}>
+                        <Archive />
+                        {busy ? "处理中…" : "确认归档"}
+                      </Button>
+                    )}
+                    {onUpdate && !solved && !mine && !ready && (
                       <Button size="sm" disabled={busy} onClick={() => void act("claim")}>
                         {busy ? "接榜中…" : open ? "接榜" : "一起接榜"}
                       </Button>

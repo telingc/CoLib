@@ -142,11 +142,20 @@ pub fn commit_all(repo_dir: &Path, message: &str) -> Result<Option<String>> {
 
 fn commit_all_unlocked(repo_dir: &Path, message: &str) -> Result<Option<String>> {
     run_git(repo_dir, &["add", "-A"])?;
-    let status = run_git(repo_dir, &["status", "--porcelain"])?;
-    if status.is_empty() {
-        return Ok(None);
+    // The index is already staged. Avoid a second status scan of every
+    // tracked and untracked file. Only exit code 1 means a difference.
+    let staged = git_output(repo_dir, &["diff", "--cached", "--quiet", "--no-ext-diff"])?;
+    match staged.status.code() {
+        Some(0) => return Ok(None),
+        Some(1) => {}
+        _ => {
+            checked_stdout("diff", staged)?;
+        }
     }
-    run_git(repo_dir, &["commit", "-m", message])?;
+    run_git(
+        repo_dir,
+        &["commit", "--quiet", "--no-status", "-m", message],
+    )?;
     let hash = run_git(repo_dir, &["rev-parse", "--short", "HEAD"])?;
     Ok(Some(hash))
 }

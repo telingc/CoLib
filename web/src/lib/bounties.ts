@@ -1,6 +1,6 @@
 import type { BountyEntry, DashboardGraphNode } from "@/lib/types";
 
-export type BountyAction = "claim" | "release" | "status";
+export type BountyAction = "claim" | "release" | "status" | "archive";
 export type UpdateBounty = (entry: BountyEntry, action: BountyAction) => Promise<BountyEntry>;
 
 function reference(citation: string) {
@@ -18,7 +18,8 @@ export function suggestedNotes(entry: BountyEntry, nodes: DashboardGraphNode[]) 
     if (
       node.kind !== "concept" ||
       !node.path ||
-      (entry.solution_slug === node.slug && !!entry.solution_slug)
+      (entry.solution_slug === node.slug && !!entry.solution_slug) ||
+      (entry.assessment?.solution_slug === node.slug && !!entry.assessment?.solution_slug)
     )
       continue;
     if (

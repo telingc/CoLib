@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import type { GraphLayout } from "@/lib/graphLayout";
+import { verticalShift, type GraphLayout } from "@/lib/graphLayout";
 import {
   centered,
   gesture,
@@ -89,6 +89,15 @@ export function useMapCamera(
       return;
     const point = selected && layout.positioned[selected];
     const old = current.current;
+    if (prev.size.width === size.width && prev.size.height === size.height) {
+      // A background sync isn't a resize or a request to center the selected
+      // building. Keep a manually zoomed and panned camera in place.
+      const shift = verticalShift(prev.layout, layout, old.y);
+      stop();
+      current.current = limitCamera({ ...old, y: old.y + shift }, size, layout);
+      setCamera(current.current);
+      return;
+    }
     const oldHome = homeCamera(prev.layout, prev.size, old.y);
     const home = homeCamera(layout, size, (old.y * layout.rowStep) / prev.layout.rowStep);
     const next = point
@@ -175,7 +184,7 @@ export function useMapCamera(
     zoom,
     stop,
     bindings,
-    home: (y?: number) => move(homeCamera(layout, size, y)),
+    home: () => move(homeCamera(layout, size)),
     center: (point: Point) => move(centered(point, current.current, size)),
   };
 }

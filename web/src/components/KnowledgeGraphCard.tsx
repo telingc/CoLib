@@ -58,6 +58,8 @@ export function KnowledgeGraphCard({
     rows.length,
     layout.rowStep,
     searching ? undefined : positioned[effectiveSelectedId]?.y,
+    layout,
+    effectiveSelectedId,
   );
   const windowRows = rows.slice(start, end);
   const routes = useMemo(

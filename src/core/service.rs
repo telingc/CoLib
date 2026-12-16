@@ -4,14 +4,16 @@ use crate::core::bounty::{find_bounty, BountyChange};
 use crate::core::config::AppConfig;
 use crate::core::db::{Db, MemberFocus, MemberRecord, WikiDirEntry, WikiGap, WikiSearchHit};
 use crate::core::git;
+use crate::core::live::Change;
 use crate::core::pdf;
+use crate::core::receipts::RawArchive;
 use crate::core::search::{find_study_peers, sync_wiki_index, StudyPeerTopic};
 use crate::core::vault::{
     append_log_entry, build_pdf_view, content_sha256, derive_contributors, derive_wiki_links,
     extract_title, extract_wikilinks, inspect_note_on_demand, list_book_catalogs,
     member_from_raw_path, normalize_rel_path, normalize_wiki_slug, parse_frontmatter,
     parse_open_questions, read_raw_note_on_demand, read_raw_source_meta, rebuild_derived_files,
-    refresh_activity_snapshot, refresh_book_snapshot, render_raw_markdown, render_wiki_markdown,
+    refresh_activity_snapshot, refresh_book_snapshot, render_wiki_markdown,
     resolve_github_blob_url, resolve_wiki_file_path, safe_vault_path, slugify, validate_book_slug,
     validate_wiki_slug, write_book_catalog, BookSummary, BountyEntry, DashboardData,
     DocFrontmatter, InspectPayload, PdfViewPayload, RawNoteView,
@@ -64,7 +66,7 @@ pub struct ReadTargetItem {
     pub sources: Vec<ReadSourceRef>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CommitRawInput {
     pub title: String,
     pub content: String,
@@ -72,7 +74,7 @@ pub struct CommitRawInput {
     pub kind: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CommitWikiUpdateInput {
     pub slug: String,
     #[serde(default)]
@@ -90,7 +92,7 @@ pub struct CommitWikiUpdateInput {
     pub allow_shrink: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CommitKnowledgeRequest {
     #[serde(default)]
     pub raw: Option<CommitRawInput>,
@@ -102,7 +104,7 @@ pub struct CommitKnowledgeRequest {
     pub log_summary: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommittedWikiPage {
     pub slug: String,
     pub path: String,
@@ -111,8 +113,10 @@ pub struct CommittedWikiPage {
     pub base_sha: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommitKnowledgeResult {
+    #[serde(default)]
+    pub raw_reused: bool,
     pub commit_hash: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_path: Option<String>,
@@ -128,6 +132,7 @@ pub struct CommitKnowledgeResult {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ArchiveRawResult {
+    pub raw_reused: bool,
     pub raw_path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_url: Option<String>,
@@ -227,8 +232,10 @@ impl CoreService {
                     {
                         tracing::warn!(error = %e, "background git ensure_repo warning");
                     }
-                    crate::core::vault::rebuild_vault(&cfg.vault_dir, &service.db)
-                        .map(|(_, count)| count)
+                    let (_, count) =
+                        crate::core::vault::rebuild_vault(&cfg.vault_dir, &service.db)?;
+                    service.db.changed(Change::All)?;
+                    Ok(count)
                 })
                 .await;
             match result {
@@ -250,8 +257,24 @@ impl CoreService {
         queries: Option<&[String]>,
         limit: usize,
     ) -> Result<LocateWikiResult> {
+        self.locate_filtered(queries, limit, Default::default())
+    }
+
+    pub fn locate_filtered(
+        &self,
+        queries: Option<&[String]>,
+        limit: usize,
+        filter: super::lookup::Filter<'_>,
+    ) -> Result<LocateWikiResult> {
         self.ensure_wiki_indexed()?;
-        let all_gaps = self.db.find_wiki_gaps()?;
+        let mut all_gaps = self.db.find_wiki_gaps()?;
+        let allowed = filter.allowed(&self.db.conn.lock().unwrap())?;
+        if let Some(allowed) = &allowed {
+            all_gaps.retain_mut(|gap| {
+                gap.referenced_by.retain(|slug| allowed.contains(slug));
+                !gap.referenced_by.is_empty()
+            });
+        }
 
         let cleaned: Vec<String> = queries
             .unwrap_or(&[])
@@ -261,7 +284,10 @@ impl CoreService {
             .collect();
 
         if cleaned.is_empty() {
-            let entries = self.db.list_wiki_directory()?;
+            let mut entries = self.db.list_wiki_directory()?;
+            if let Some(allowed) = &allowed {
+                entries.retain(|d| allowed.contains(&d.slug));
+            }
             return Ok(LocateWikiResult {
                 mode: "directory".to_string(),
                 entries,
@@ -270,7 +296,9 @@ impl CoreService {
             });
         }
 
-        let hits = self.db.search_wiki_terms(&cleaned, limit.clamp(1, 20))?;
+        let hits = self
+            .db
+            .search_allowed(&cleaned, limit.clamp(1, 20), allowed.as_ref())?;
         let mut hit_link_targets: BTreeSet<String> = BTreeSet::new();
         for h in &hits {
             for l in &h.links {
@@ -488,12 +516,88 @@ impl CoreService {
         member: &MemberRecord,
         req: CommitKnowledgeRequest,
     ) -> Result<CommitKnowledgeResult> {
+        self.commit_identified(member, req, None).await
+    }
+
+    pub async fn commit_identified(
+        &self,
+        member: &MemberRecord,
+        req: CommitKnowledgeRequest,
+        request_id: Option<String>,
+    ) -> Result<CommitKnowledgeResult> {
+        if let Some(b) = &req.bounty {
+            match b.action.trim() {
+                "solve" | "archive" => bail!(super::reject(
+                    "manual_archive_required",
+                    "请先提交 review 评阅，然后由成员在悬赏详情中确认归档"
+                )),
+                "review" if req.raw.is_some() || !req.wiki_updates.is_empty() => {
+                    bail!(super::reject(
+                        "review_separate",
+                        "请先提交解答，重读已保存的版本后单独评阅"
+                    ))
+                }
+                _ => {}
+            }
+        }
         if req.raw.is_none() && req.wiki_updates.is_empty() && req.bounty.is_none() {
             bail!("commit requires at least one of: raw, wiki_updates, or bounty");
         }
-
-        self.reserve_submission(&member.id)?;
+        if let Some(key) = &request_id {
+            anyhow::ensure!(
+                (1..=128).contains(&key.len())
+                    && key
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-:".contains(&c)),
+                super::reject("invalid_request_id", "invalid request_id")
+            );
+        }
         let actor = member.clone();
+        self.write_task(move |service| {
+            let fingerprint = if let Some(key) = &request_id {
+                let hash = content_sha256(&serde_json::to_string(&req)?);
+                if let Some(saved) = service.db.receipt(&actor.id, key, Some(&hash))? {
+                    return Ok(serde_json::from_str(&saved)?);
+                }
+                Some(hash)
+            } else {
+                None
+            };
+            let result = service.commit_locked(&actor, req)?;
+            if let (Some(key), Some(fingerprint)) = (request_id, fingerprint) {
+                service.db.save_receipt(
+                    &actor.id,
+                    &key,
+                    &fingerprint,
+                    &serde_json::to_string(&result)?,
+                    result.commit_hash.as_deref(),
+                )?;
+            }
+            Ok(result)
+        })
+        .await
+    }
+
+    /// Only the interactive app can request this transition. No model-facing
+    /// commit action can archive a question, even by passing hidden fields.
+    pub async fn archive_bounty(
+        &self,
+        member: &MemberRecord,
+        bid: &str,
+        review_id: &str,
+    ) -> Result<CommitKnowledgeResult> {
+        let actor = member.clone();
+        let req = CommitKnowledgeRequest {
+            raw: None,
+            wiki_updates: Vec::new(),
+            bounty: Some(CommitBountyInput {
+                action: "archive".into(),
+                bounty_id: Some(bid.into()),
+                review_id: Some(review_id.into()),
+                ..Default::default()
+            }),
+            log_summary: Some(format!("归档悬赏 {bid}")),
+        };
         self.write_task(move |service| service.commit_locked(&actor, req))
             .await
     }
@@ -521,72 +625,71 @@ impl CoreService {
         member: &MemberRecord,
         req: CommitKnowledgeRequest,
     ) -> Result<CommitKnowledgeResult> {
+        let start = std::time::Instant::now();
         let now = Utc::now();
-        let year = now.format("%Y").to_string();
         let today = now.format("%Y-%m-%d").to_string();
-
-        // 1. Pre-validate optional raw archive (strictly locked to raw/<member.id>/)
-        let prepared_raw: Option<(String, PathBuf, String)> = if let Some(ref raw_in) = req.raw {
-            let title = raw_in.title.trim();
-            if title.is_empty() || title.contains(['\r', '\n']) {
-                bail!("raw.title must be a non-empty single line");
+        // Only an exact request-id replay bypasses the submission quota.
+        self.reserve_submission(&member.id)?;
+        let prepared_raw: Option<RawArchive> = req
+            .raw
+            .as_ref()
+            .map(|raw| self.plan_raw(&member.id, raw, &today))
+            .transpose()?;
+        let staged_raw_rel = prepared_raw.as_ref().map(|raw| raw.path.clone());
+        let raw_reused = prepared_raw.as_ref().is_some_and(|raw| raw.reused);
+        if req.wiki_updates.is_empty() && req.bounty.is_none() {
+            if let Some(raw) = prepared_raw.as_ref().filter(|raw| raw.reused) {
+                return Ok(CommitKnowledgeResult {
+                    raw_reused: true,
+                    commit_hash: raw.previous.clone(),
+                    raw_path: staged_raw_rel,
+                    raw_url: resolve_github_blob_url(
+                        self.config.git_remote.as_deref(),
+                        &self.config.git_branch,
+                        &raw.path,
+                    ),
+                    wiki_pages: vec![],
+                    bounty_id: None,
+                    changed_bounty: None,
+                    member_id: member.id.clone(),
+                });
             }
-            if raw_in.content.trim().is_empty() {
-                bail!("raw.content must not be empty");
-            }
-            if raw_in.content.len() > self.config.max_md_bytes {
-                bail!(
-                    "raw.content exceeds {} bytes limit",
-                    self.config.max_md_bytes
-                );
-            }
-            let kind = if raw_in.kind.trim().is_empty() {
-                "note"
-            } else {
-                raw_in.kind.trim()
-            };
-            let base_slug = slugify(title);
-            let mut candidate_rel = format!("raw/{}/{year}/{today}-{base_slug}.md", member.id);
-            let mut candidate_full = safe_vault_path(&self.config.vault_dir, &candidate_rel)?;
-            let mut suffix = 2usize;
-            while candidate_full.exists() {
-                candidate_rel = format!("raw/{}/{year}/{today}-{base_slug}-{suffix}.md", member.id);
-                candidate_full = safe_vault_path(&self.config.vault_dir, &candidate_rel)?;
-                suffix += 1;
-            }
-            let rendered = render_raw_markdown(title, &member.id, kind, &today, &raw_in.content);
-            Some((candidate_rel, candidate_full, rendered))
-        } else {
-            None
-        };
-
-        let staged_raw_rel = prepared_raw.as_ref().map(|(rel, _, _)| rel.clone());
-
+        }
         // 2. Pre-validate ALL wiki updates BEFORE touching disk (optimistic lock + schema + shrink guardrail)
         let mut target_slugs = BTreeSet::new();
         let mut prepared_wikis: Vec<PreparedWikiWrite> = Vec::with_capacity(req.wiki_updates.len());
         for upd in &req.wiki_updates {
             let slug = validate_wiki_slug(&upd.slug)?;
             if !target_slugs.insert(slug.to_lowercase()) {
-                bail!("duplicate wiki target '{slug}' in one commit");
+                bail!(super::reject(
+                    "duplicate_target",
+                    format!("duplicate wiki target '{slug}' in one commit")
+                ));
             }
             // The final raw filename is known only after collision resolution.
             // Expand the reserved citation in Wiki text only, never in the raw archive.
             const RAW_CITATION: &str = "{{colib:raw-citation}}";
             let expanded;
             let trimmed_body = if upd.markdown_body.contains(RAW_CITATION) {
-                let raw = staged_raw_rel
-                    .as_deref()
-                    .context("raw citation requires raw in the same commit")?;
+                let raw = staged_raw_rel.as_deref().ok_or_else(|| {
+                    super::reject(
+                        "missing_raw",
+                        "raw citation requires raw in the same commit",
+                    )
+                })?;
+                let date = &prepared_raw.as_ref().context("missing raw")?.day;
                 expanded = upd
                     .markdown_body
-                    .replace(RAW_CITATION, &format!("[@{}, {today} · {raw}]", member.id));
+                    .replace(RAW_CITATION, &format!("[@{}, {date} · {raw}]", member.id));
                 expanded.trim()
             } else {
                 upd.markdown_body.trim()
             };
             if trimmed_body.len() > self.config.max_md_bytes {
-                bail!("wiki_updates['{slug}'] exceeds the Markdown size limit");
+                bail!(super::reject(
+                    "content_too_large",
+                    format!("wiki_updates['{slug}'] exceeds the Markdown size limit")
+                ));
             }
             let flat_rel = format!("wiki/{slug}.md");
             let flat_full = safe_vault_path(&self.config.vault_dir, &flat_rel)?;
@@ -612,18 +715,14 @@ impl CoreService {
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
                 if provided_sha != Some(current_sha.as_str()) {
-                    bail!(
-                        "conflict: '{existing_rel}' was modified or base_sha is missing (current base_sha: {current_sha}); call read() and merge before retrying"
-                    );
+                    bail!(super::reject("conflict",format!("conflict: '{existing_rel}' was modified or base_sha is missing (current base_sha: {current_sha}); call read() and merge before retrying")));
                 }
 
                 let (_, old_body) = parse_frontmatter(&existing_raw);
                 let old_chars = old_body.trim().chars().count();
                 let new_chars = trimmed_body.chars().count();
                 if old_chars > 300 && !upd.allow_shrink && (new_chars * 100) < (old_chars * 65) {
-                    bail!(
-                        "shrink guardrail rejected '{flat_rel}': new body ({new_chars} chars) shrank >35% below existing ({old_chars} chars); pass full merged content or allow_shrink=true if intentional"
-                    );
+                    bail!(super::reject("shrink_guard",format!("shrink guardrail rejected '{flat_rel}': new body ({new_chars} chars) shrank >35% below existing ({old_chars} chars); pass full merged content or allow_shrink=true if intentional")));
                 }
             }
 
@@ -633,7 +732,12 @@ impl CoreService {
                     .as_deref()
                     .is_some_and(|sha| !sha.trim().is_empty())
             {
-                bail!("conflict: '{flat_rel}' is missing; verify the target before recreating it");
+                bail!(super::reject(
+                    "conflict",
+                    format!(
+                        "conflict: '{flat_rel}' is missing; verify the target before recreating it"
+                    )
+                ));
             }
             if !trimmed_body
                 .lines()
@@ -641,7 +745,7 @@ impl CoreService {
                 .and_then(|line| line.strip_prefix("# "))
                 .is_some_and(|s| !s.trim().is_empty())
             {
-                bail!("wiki_updates['{slug}'].markdown_body must start with a non-empty '# Title' H1 heading");
+                bail!(super::reject("missing_heading",format!("wiki_updates['{slug}'].markdown_body must start with a non-empty '# Title' H1 heading")));
             }
 
             let mut seen_tags = BTreeSet::new();
@@ -653,7 +757,12 @@ impl CoreService {
                 .map(str::to_owned)
                 .collect();
             if tags.len() < 4 {
-                bail!("wiki_updates['{slug}'].tags must contain at least 4 distinct keywords");
+                bail!(super::reject(
+                    "insufficient_tags",
+                    format!(
+                        "wiki_updates['{slug}'].tags must contain at least 4 distinct keywords"
+                    )
+                ));
             }
             let mut sources = Vec::new();
             for path in &upd.sources {
@@ -664,7 +773,10 @@ impl CoreService {
                 if path.starts_with('/')
                     || path.split('/').any(|part| matches!(part, "." | ".." | ""))
                 {
-                    bail!("wiki_updates['{slug}'].sources must use vault-relative paths");
+                    bail!(super::reject(
+                        "invalid_source",
+                        format!("wiki_updates['{slug}'].sources must use vault-relative paths")
+                    ));
                 }
                 if !sources.contains(&path) {
                     sources.push(path)
@@ -676,18 +788,16 @@ impl CoreService {
                 }
             }
             if sources.is_empty() {
-                bail!("wiki_updates['{slug}'].sources requires a raw or library file, or raw in the same commit");
+                bail!(super::reject("missing_source",format!("wiki_updates['{slug}'].sources requires a raw or library file, or raw in the same commit")));
             }
             for src in &sources {
                 if !src.starts_with("raw/") && !src.starts_with("library/") {
-                    bail!("wiki_updates['{slug}'].sources entry '{src}' must start with raw/ or library/");
+                    bail!(super::reject("invalid_source",format!("wiki_updates['{slug}'].sources entry '{src}' must start with raw/ or library/")));
                 }
                 if staged_raw_rel.as_deref() != Some(src.as_str()) {
                     let src_full = safe_vault_path(&self.config.vault_dir, src)?;
                     if !src_full.is_file() {
-                        bail!(
-                            "wiki_updates['{slug}'].sources entry '{src}' does not exist in vault"
-                        );
+                        bail!(super::reject("invalid_source",format!("wiki_updates['{slug}'].sources entry '{src}' does not exist in vault")));
                     }
                 }
             }
@@ -710,9 +820,7 @@ impl CoreService {
             };
             let rendered_text = render_wiki_markdown(&fm, trimmed_body)?;
             if rendered_text.len() > self.config.max_md_bytes {
-                bail!(
-                    "wiki_updates['{slug}'] including its metadata exceeds the Markdown size limit"
-                );
+                bail!(super::reject("content_too_large",format!("wiki_updates['{slug}'] including its metadata exceeds the Markdown size limit")));
             }
             let new_sha = content_sha256(&rendered_text);
 
@@ -730,17 +838,14 @@ impl CoreService {
         let bounty = req
             .bounty
             .as_ref()
-            .map(|input| {
-                let slugs: Vec<_> = prepared_wikis
-                    .iter()
-                    .map(|page| page.slug.as_str())
-                    .collect();
-                BountyChange::prepare(&self.config.vault_dir, input, &member.id, &slugs, now)
-            })
+            .map(|input| BountyChange::prepare(&self.config.vault_dir, input, &member.id, now))
             .transpose()?;
 
         // 4. Write the validated files before rebuilding the index and committing.
-        if let Some((_, ref raw_full, ref raw_rendered)) = prepared_raw {
+        let checked = std::time::Instant::now();
+        if let Some(raw) = prepared_raw.as_ref().filter(|raw| !raw.reused) {
+            let raw_full = &raw.full;
+            let raw_rendered = &raw.text;
             if let Some(parent) = raw_full.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -783,7 +888,11 @@ impl CoreService {
         };
         let bounty_id = changed_bounty.as_ref().map(|b| b.id.clone());
 
-        let receipt_id = format!("commit-{}", now.format("%Y%m%d%H%M%S%3f"));
+        let receipt_id = format!(
+            "commit-{}-{:08x}",
+            now.format("%Y%m%d%H%M%S%3f"),
+            rand::random::<u32>()
+        );
         let summary = req
             .log_summary
             .as_deref()
@@ -818,17 +927,19 @@ impl CoreService {
             &summary,
         )?;
 
+        let written = std::time::Instant::now();
         if wiki_pages.is_empty() {
             refresh_activity_snapshot(
                 &self.config.vault_dir,
                 &self.db,
-                staged_raw_rel.as_deref(),
+                staged_raw_rel.as_deref().filter(|_| !raw_reused),
                 changed_bounty.as_ref(),
             )?;
         } else {
             rebuild_derived_files(&self.config.vault_dir, &self.db)?;
         }
 
+        let indexed = std::time::Instant::now();
         let commit_hash = git::commit_and_push(
             &self.config.vault_dir,
             &self.config.git_branch,
@@ -836,8 +947,9 @@ impl CoreService {
             self.config.git_auto_push,
             &format!("colib(@{}): {summary}", member.id),
         )?;
+        let committed = std::time::Instant::now();
 
-        let _ = self.db.record_commit_receipt(
+        self.db.record_commit_receipt(
             &receipt_id,
             if !wiki_pages.is_empty() {
                 "commit"
@@ -849,14 +961,46 @@ impl CoreService {
             &member.id,
             &summary,
             commit_hash.as_deref(),
-        );
-
-        if let Some(first_wiki) = wiki_pages.first() {
-            let _ = self
-                .db
-                .set_member_focus(&member.id, "note", &first_wiki.path);
+        )?;
+        if let Some(raw) = prepared_raw.as_ref().filter(|raw| !raw.reused) {
+            self.db.remember_raw(
+                &member.id,
+                &raw.fingerprint,
+                &raw.path,
+                &raw.day,
+                commit_hash.as_deref(),
+            )?;
+        }
+        let event = commit_hash.as_deref().unwrap_or(&receipt_id);
+        if let (Some(b), Some(command)) = (&changed_bounty, &req.bounty) {
+            let action = command.action.trim();
+            if matches!(action, "claim" | "archive") {
+                self.db
+                    .notify(&b.author_id, &member.id, action, &b.id, &b.title, event)?;
+            }
+        }
+        for page in &wiki_pages {
+            if let Some(node) = self.db.get_wiki_node(&page.slug)? {
+                for recipient in &node.contributors {
+                    self.db.notify(
+                        recipient,
+                        &member.id,
+                        "wiki",
+                        &node.slug,
+                        &node.title,
+                        event,
+                    )?;
+                }
+            }
         }
 
+        self.db.changed(if !wiki_pages.is_empty() {
+            Change::Wiki
+        } else if changed_bounty.is_some() {
+            Change::Bounties
+        } else {
+            Change::Board
+        })?;
         let raw_url = staged_raw_rel.as_deref().and_then(|r| {
             resolve_github_blob_url(
                 self.config.git_remote.as_deref(),
@@ -865,7 +1009,16 @@ impl CoreService {
             )
         });
 
+        // Counts and phase times only. No titles, paths or member identifiers.
+        tracing::debug!(target:"colib::timings", pages=wiki_pages.len(),
+            validate_us=(checked-start).as_micros() as u64,
+            write_us=(written-checked).as_micros() as u64,
+            index_us=(indexed-written).as_micros() as u64,
+            git_us=(committed-indexed).as_micros() as u64,
+            receipt_us=committed.elapsed().as_micros() as u64,
+            "commit_done");
         Ok(CommitKnowledgeResult {
+            raw_reused,
             commit_hash,
             raw_path: staged_raw_rel,
             raw_url,
@@ -901,6 +1054,7 @@ impl CoreService {
             )
             .await?;
         Ok(ArchiveRawResult {
+            raw_reused: res.raw_reused,
             raw_path: res.raw_path.unwrap_or_default(),
             raw_url: res.raw_url,
             commit_hash: res.commit_hash,
@@ -954,6 +1108,19 @@ impl CoreService {
         title_explicit: bool,
         kind_opt: Option<String>,
     ) -> Result<CatalogPdfResult> {
+        self.ingest_pdf(member, tmp_file, title, title_explicit, kind_opt, true)
+            .await
+    }
+
+    pub(crate) async fn ingest_pdf(
+        &self,
+        member: &MemberRecord,
+        tmp_file: &Path,
+        title: String,
+        title_explicit: bool,
+        kind_opt: Option<String>,
+        replace: bool,
+    ) -> Result<CatalogPdfResult> {
         self.reserve_submission(&member.id)?;
         // Validate the staged upload before replacing a good copy, invalidating
         // its page cache, or blocking other writers on a large PDF.
@@ -978,6 +1145,17 @@ impl CoreService {
 
             let pdf_file_name = format!("{book_slug}.pdf");
             let final_pdf = service.config.pdf_dir.join(&pdf_file_name);
+            if !replace
+                && (final_pdf.exists()
+                    || service
+                        .config
+                        .vault_dir
+                        .join("library/books")
+                        .join(&book_slug)
+                        .exists())
+            {
+                bail!("duplicate_book: 已有同名馆藏，请补充版次或讲次后重新提交");
+            }
             if fs::rename(tmp_file, &final_pdf).is_err() {
                 // Cross-volume fallback must not truncate a working PDF on copy failure.
                 let stage = service
@@ -1045,7 +1223,11 @@ impl CoreService {
                 }
             };
 
-            let receipt_id = format!("pdf-{}", now.format("%Y%m%d%H%M%S%3f"));
+            let receipt_id = format!(
+                "pdf-{}-{:08x}",
+                now.format("%Y%m%d%H%M%S%3f"),
+                rand::random::<u32>()
+            );
             let _ = service.db.record_commit_receipt(
                 &receipt_id,
                 "catalog_pdf",
@@ -1054,6 +1236,7 @@ impl CoreService {
                 commit_hash.as_deref(),
             );
 
+            service.db.changed(Change::Books)?;
             Ok(CatalogPdfResult {
                 book_slug,
                 title: display_title,
@@ -1067,12 +1250,28 @@ impl CoreService {
     }
 
     pub fn dashboard_overview(&self) -> Result<DashboardData> {
+        self.dashboard_update(true)
+    }
+
+    pub fn dashboard_update(&self, graph: bool) -> Result<DashboardData> {
         self.ensure_wiki_indexed()?;
-        let mut dash = self
-            .snapshots
-            .read(&self.config.vault_dir, &self.db)?
-            .data
-            .clone();
+        let cached = self.snapshots.read(&self.config.vault_dir, &self.db)?;
+        let d = &cached.data;
+        let mut dash = if graph {
+            d.clone()
+        } else {
+            DashboardData {
+                graph: Default::default(),
+                schema_version: d.schema_version,
+                today: d.today.clone(),
+                members: vec![],
+                activities: d.activities.clone(),
+                heatmap: d.heatmap.clone(),
+                bounties: d.bounties.clone(),
+                books: d.books.clone(),
+                latest_receipt: None,
+            }
+        };
         crate::core::vault::refresh_dashboard_activity(&mut dash, &self.db)?;
         for bk in &mut dash.books {
             if bk.download_url.is_none() {
@@ -1268,7 +1467,7 @@ impl CoreService {
 
     pub async fn admin_revert(&self, member: &MemberRecord, target: &str) -> Result<RevertResult> {
         if member.role != "admin" {
-            bail!("admin role required");
+            bail!(super::reject("permission_denied", "admin role required"));
         }
         let member_id = member.id.clone();
         let target = target.to_owned();
@@ -1291,12 +1490,19 @@ impl CoreService {
                 .with_context(|| format!("job '{}' has no commit_hash to revert", target))?;
             (hash, Some(job.id))
         } else {
-            let maybe_job = self.db.find_job_by_commit(target)?;
-            (target.to_string(), maybe_job.map(|j| j.id))
+            (target.to_string(), None)
         };
 
         let revert_hash = git::revert_commit(vault_dir, &resolved_hash)?;
-        if let Some(jid) = matched_job_id {
+        // Receipts use Git's abbreviated object id. A successful full-hash
+        // revert must retire the same receipt and its notifications too.
+        let matched = self.db.find_job_by_commit(&resolved_hash)?;
+        let event_hash = matched
+            .as_ref()
+            .and_then(|j| j.commit_hash.as_deref())
+            .unwrap_or(&resolved_hash)
+            .to_owned();
+        if let Some(jid) = matched_job_id.or_else(|| matched.map(|j| j.id)) {
             self.db.mark_job_reverted(&jid)?;
         }
 
@@ -1310,6 +1516,8 @@ impl CoreService {
         );
 
         rebuild_derived_files(vault_dir, &self.db)?;
+        self.db.forget_event(&event_hash)?;
+        self.db.changed(Change::All)?;
         let _ = git::commit_and_push(
             vault_dir,
             &self.config.git_branch,
@@ -1326,7 +1534,7 @@ impl CoreService {
 
     pub async fn admin_lint(&self, member: &MemberRecord) -> Result<LintResult> {
         if member.role != "admin" {
-            bail!("admin role required");
+            bail!(super::reject("permission_denied", "admin role required"));
         }
         self.write_task(|s| s.lint_locked()).await
     }
@@ -1336,6 +1544,7 @@ impl CoreService {
         let vault_dir = &self.config.vault_dir;
         let nodes = scan_wiki_pages(vault_dir);
         rebuild_scanned(vault_dir, &self.db, &nodes)?;
+        self.db.changed(Change::All)?;
         let gaps = self.db.find_wiki_gaps()?;
         let linked: BTreeSet<_> = nodes.iter().flat_map(|n| n.links.iter()).collect();
         let mut orphan_pages = Vec::new();
