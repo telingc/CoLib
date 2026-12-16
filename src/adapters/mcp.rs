@@ -1,8 +1,10 @@
 use crate::adapters::ui::render_mcp_panel_html;
+use crate::core::bounty::{reward_label, REWARDS};
 use crate::core::db::MemberRecord;
+use crate::core::search::{ListPage, ListQuery};
 use crate::core::service::{CommitBountyInput, CommitKnowledgeRequest, CoreService};
-use crate::core::vault::count_distinct_members;
-use anyhow::{anyhow, Result};
+use crate::core::vault::DashboardData;
+use anyhow::{anyhow, Context, Result};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -33,6 +35,19 @@ pub struct JsonRpcResponse {
     pub error: Option<JsonRpcError>,
 }
 
+impl JsonRpcResponse {
+    fn into_value(mut self) -> Value {
+        // A result can contain the whole HTML panel or a PDF slice. Serialize
+        // just the envelope, then move the already-encoded tree into it.
+        let result = self.result.take();
+        let mut envelope = json!(self);
+        if let Some(result) = result {
+            envelope["result"] = result;
+        }
+        envelope
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct JsonRpcError {
     pub code: i64,
@@ -51,7 +66,7 @@ pub async fn handle_rpc_value(
     member: &MemberRecord,
     body: Value,
 ) -> RpcDispatchOutcome {
-    if let Some(arr) = body.as_array() {
+    if let Value::Array(arr) = body {
         if arr.is_empty() {
             return RpcDispatchOutcome::BadRequest(json!({
                 "jsonrpc": "2.0",
@@ -61,7 +76,8 @@ pub async fn handle_rpc_value(
         }
         let mut replies = Vec::new();
         for item in arr {
-            match serde_json::from_value::<JsonRpcRequest>(item.clone()) {
+            let id = item.get("id").cloned();
+            match serde_json::from_value::<JsonRpcRequest>(item) {
                 Ok(req) => {
                     if let Some(resp) = handle_rpc(service, member, req).await {
                         replies.push(resp);
@@ -70,7 +86,7 @@ pub async fn handle_rpc_value(
                 Err(e) => {
                     replies.push(JsonRpcResponse {
                         jsonrpc: "2.0",
-                        id: item.get("id").cloned(),
+                        id,
                         result: None,
                         error: Some(JsonRpcError {
                             code: -32600,
@@ -83,9 +99,12 @@ pub async fn handle_rpc_value(
         return if replies.is_empty() {
             RpcDispatchOutcome::NotificationAccepted
         } else {
-            RpcDispatchOutcome::Response(
-                serde_json::to_value(replies).unwrap_or_else(|_| json!([])),
-            )
+            RpcDispatchOutcome::Response(Value::Array(
+                replies
+                    .into_iter()
+                    .map(JsonRpcResponse::into_value)
+                    .collect(),
+            ))
         };
     }
 
@@ -101,9 +120,7 @@ pub async fn handle_rpc_value(
     };
 
     match handle_rpc(service, member, req).await {
-        Some(r) => RpcDispatchOutcome::Response(
-            serde_json::to_value(r).unwrap_or_else(|_| json!({})),
-        ),
+        Some(r) => RpcDispatchOutcome::Response(r.into_value()),
         None => RpcDispatchOutcome::NotificationAccepted,
     }
 }
@@ -113,7 +130,7 @@ pub async fn handle_rpc(
     member: &MemberRecord,
     req: JsonRpcRequest,
 ) -> Option<JsonRpcResponse> {
-    let id = req.id.clone();
+    let id = req.id;
 
     if id.is_none() && req.method.starts_with("notifications/") {
         return None;
@@ -176,11 +193,14 @@ async fn dispatch_method(
         "notifications/initialized" | "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": list_tools(member.role == "admin") })),
         "tools/call" => {
-            let p = params.ok_or((-32602, "missing params".to_string()))?;
+            let mut p = params.ok_or((-32602, "missing params".to_string()))?;
+            let args = p
+                .get_mut("arguments")
+                .map(Value::take)
+                .unwrap_or_else(|| json!({}));
             let name = p["name"]
                 .as_str()
                 .ok_or((-32602, "missing tool name".to_string()))?;
-            let args = p.get("arguments").cloned().unwrap_or_else(|| json!({}));
             match call_tool(service, member, name, args).await {
                 Ok(result) => Ok(result),
                 Err(e) => Ok(tool_error(&e.to_string())),
@@ -202,45 +222,74 @@ async fn dispatch_method(
             if uri != PANEL_URI {
                 return Err((-32602, format!("unknown resource uri '{uri}'")));
             }
-            Ok(json!({
-                "contents": [{
-                    "uri": PANEL_URI,
-                    "mimeType": "text/html;profile=mcp-app",
-                    "text": render_mcp_panel_html(),
-                    "_meta": {
-                        "ui": {
-                            "prefersBorder": false
-                        }
-                    }
-                }]
-            }))
+            Ok(panel_resource())
         }
         "prompts/list" => Ok(json!({ "prompts": [] })),
         other => Err((-32601, format!("method '{other}' not found"))),
     }
 }
 
+fn panel_resource() -> Value {
+    json!({
+        "contents": [{
+            "uri": PANEL_URI,
+            "mimeType": "text/html;profile=mcp-app",
+            "text": render_mcp_panel_html(),
+            "_meta": {
+                "ui": {
+                    "prefersBorder": false
+                }
+            }
+        }]
+    })
+}
+
+/// A single panel read always returns the same immutable HTML. Encode it once
+/// and stream it after the caller-specific JSON-RPC id. Batches, invalid
+/// requests and other resources follow the standard dispatcher.
+pub(super) fn panel_reply_parts(body: &Value) -> Option<(String, &'static [u8])> {
+    if body.get("method")? != "resources/read"
+        || body.get("jsonrpc")? != "2.0"
+        || body.get("params")?.get("uri")? != PANEL_URI
+    {
+        return None;
+    }
+    let id = body.get("id")?;
+    if !(id.is_string() || id.is_number()) {
+        return None;
+    }
+    static SUFFIX: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let suffix = SUFFIX.get_or_init(|| {
+        let mut bytes = serde_json::to_vec(&panel_resource()).expect("JSON panel resource");
+        bytes.push(b'}');
+        bytes
+    });
+    // Value::Display encodes and escapes the id, including quotes and Unicode.
+    Some((format!(r#"{{"jsonrpc":"2.0","id":{id},"result":"#), suffix))
+}
+
 fn list_tools(is_admin: bool) -> Vec<Value> {
     let mut tools = vec![
         json!({
             "name": "locate",
-            "description": "Pure-logic graph lookup over wiki/ only (YAML tags + #H1 + FTS5 EN/CJK + 1-hop links/backlinks + gaps). Omit queries to list the compact global wiki directory & knowledge gaps; pass view='books'|'bounties'|'peers' for library catalog, bounties, or study peers.",
+            "description": "Pure-logic graph lookup over wiki/ only (YAML tags + #H1 + FTS5 EN/CJK + 1-hop links/backlinks + gaps). Omit queries to list the compact global wiki directory & knowledge gaps; pass view='books'|'bounties'|'peers' for library catalog, bounties, or study peers. Use view='guide' for CoLib onboarding, usage and privacy guidance.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "queries": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Search terms (e.g. bilingual synonyms). When omitted/empty with view='wiki', returns the full wiki directory and open gaps."
+                        "description": "Search terms or synonyms. Books match title, ID, uploader or kind. Bounties also accept exact Q-IDs, participant names or rewards. In these lists, space-separated words within one query must all match. Separate queries are alternatives. When omitted/empty with view='wiki', returns the full wiki directory and open gaps."
                     },
                     "view": {
                         "type": "string",
-                        "enum": ["wiki", "books", "bounties", "peers"],
+                        "enum": ["wiki", "books", "bounties", "peers", "guide"],
                         "default": "wiki"
                     },
                     "topic": { "type": "string", "description": "Optional topic filter when view='peers'" },
                     "days": { "type": "integer", "default": 14 },
-                    "limit": { "type": "integer", "default": 8 }
+                    "limit": { "type": "integer", "minimum":1, "description":"Default 8 for matches. Book and bounty searches support up to 100 per page. Omit both queries and limit to list all." },
+                    "offset": { "type":"integer", "minimum":0, "description":"For books or bounties, pass the previous next_offset to continue the same search." }
                 }
             }
         }),
@@ -263,7 +312,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
         json!({
             "name": "commit",
-            "description": "Atomically archive raw/<member>/ note and/or update/create flat 5-field YAML wiki/<slug>.md pages (with optimistic base_sha lock, H1/tags/sources validation, shrink guardrail, SQLite graph reindex, and git push). Confirm target plan with the user first.",
+            "description": "Archive a raw/<member>/ note and/or update/create flat 5-field YAML wiki/<slug>.md pages (with optimistic base_sha lock, H1/tags/sources validation, shrink guardrail, SQLite graph reindex, and git push). Confirm target plan with the user first.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -282,11 +331,11 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                             "type": "object",
                             "properties": {
                                 "slug": { "type": "string", "description": "Target flat slug under wiki/<slug>.md" },
-                                "tags": { "type": "array", "items": { "type": "string" } },
+                                "tags": { "type": "array","minItems":4,"description":"4–8 distinct Chinese/English keywords or aliases", "items": { "type": "string" } },
                                 "links": { "type": "array", "items": { "type": "string" } },
-                                "sources": { "type": "array", "items": { "type": "string" } },
+                                "sources": { "type": "array","description":"Existing raw/ or library/ paths. At least one source is required unless raw is supplied with this commit.", "items": { "type": "string" } },
                                 "citations": { "type": "array", "items": { "type": "string" } },
-                                "markdown_body": { "type": "string", "description": "Must start with '# Title' H1 heading" },
+                                "markdown_body": { "type": "string", "description": "Full Chinese Markdown starting with '# 标题', no frontmatter. With raw in the same commit, {{colib:raw-citation}} expands to the actual member, date and archive path." },
                                 "base_sha": { "type": "string", "description": "Required when updating an existing wiki page (from read)" },
                                 "allow_shrink": { "type": "boolean", "default": false }
                             },
@@ -296,10 +345,14 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                     "bounty": {
                         "type": "object",
                         "properties": {
-                            "action": { "type": "string", "enum": ["open", "solve"] },
+                            "action": { "type": "string", "enum": ["open", "claim", "release", "solve"], "description": "Multiple members may claim. Release only your own claim. For solve, review evidence locally as the author or a participant and confirm the verdict with the user first." },
                             "title": { "type": "string" },
                             "citation": { "type": "string" },
-                            "bounty_id": { "type": "string" }
+                            "bounty_id": { "type": "string" },
+                            "reward": { "type": "string", "enum": REWARDS, "description": "Optional offline reward selected by the author when opening" },
+                            "resolution": { "type": "string", "description": "Required on solve. State the verified answer and cite the supporting reasoning or evidence." },
+                            "gap_slug": { "type": "string", "description": "Original missing Wiki concept for open" },
+                            "solution_slug": { "type": "string", "description": "Answer Wiki slug for solve, existing or in the same commit" }
                         },
                         "required": ["action"]
                     },
@@ -309,14 +362,15 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
         json!({
             "name": "dashboard",
-            "description": "Drive the persistent CoLib companion side pane: view='overview' (upward-growth knowledge graph, locked-size heatmap, halftone bounties, bookshelf), view='note' (polished vs on-demand raw tabs), or view='pdf' (PDF library reader).",
+            "description": "Drive the persistent CoLib companion side pane: view='overview' (searchable Wiki graph, activity heatmap, bounties, bookshelf), view='library' (all books, optional query), view='bounties' (optional query or exact bounty_id, only opens details), view='note' (Wiki and on-demand original notes with section navigation and wide-screen comparison), or view='pdf' (PDF library reader).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "view": { "type": "string", "enum": ["overview", "note", "pdf"], "default": "overview" },
+                    "view": { "type": "string", "enum": ["overview", "note", "pdf", "library","bounties"], "default": "overview" },
                     "target": { "type": "string", "description": "Slug or path for view='note'" },
                     "path": { "type": "string", "description": "Vault path for view='note'" },
-                    "query": { "type": "string", "description": "Search keyword for view='note' or book match for view='pdf'" },
+                    "bounty_id":{"type":"string","description":"Optional exact question ID for view='bounties', e.g. Q-012. Never claims it."},
+                    "query": { "type": "string", "description": "Initial search for library / bounties. Search keyword for view='note' or book match for view='pdf'" },
                     "book_slug": { "type": "string", "description": "Cataloged book slug for view='pdf'" },
                     "page": { "type": "integer", "description": "1-based PDF page number for view='pdf'" },
                     "chapter_num": { "type": "integer", "description": "1-based chapter number for view='pdf'" },
@@ -334,12 +388,12 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
         json!({
             "name": "explore",
-            "description": "Open the full-screen CoLib Global Showcase Workspace (default view='global') or Pixel RPG Knowledge Continent (view='pixel') with timeline replay, fogged knowledge gap ruins, and mounted reader.",
+            "description": "Open the CoLib graph and study dashboard (default view='global') or the same graph as a pixel map (view='pixel'). Buildings represent Wiki notes and ruins mark missing notes. Focusing a node only selects it. This tool never posts a bounty.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "view": { "type": "string", "enum": ["global", "pixel"], "default": "global" },
-                    "focus_slug": { "type": "string", "description": "Optional wiki/gap slug to focus on" }
+                    "focus_slug": { "type": "string", "description": "Optional canonical slug from locate hits or gaps, for example electric-potential. Omit to open the overview." }
                 }
             },
             "_meta": {
@@ -359,13 +413,27 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                 "properties": {
                     "title": { "type": "string" },
                     "citation": { "type": "string" },
-                    "gap_slug": { "type": "string" }
+                    "gap_slug": { "type": "string" },
+                    "reward": { "type": "string", "enum": REWARDS }
                 },
                 "required": ["title"]
             },
             "_meta": {
                 "ui": { "visibility": ["app"] }
             }
+        }),
+        json!({
+            "name": "app_bounty",
+            "description": "App-only: read one bounty status, join others, or release only your own claim. Only the local Agent performs the evidence review through commit.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "claim", "release"] },
+                    "bounty_id": { "type": "string" }
+                },
+                "required": ["action", "bounty_id"]
+            },
+            "_meta": { "ui": { "visibility": ["app"] } }
         }),
         json!({
             "name": "app_revert",
@@ -427,6 +495,20 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
 
     if is_admin {
         tools.push(json!({
+            "name":"app_invite",
+            "description":"Admin panel only. Create a private 24-hour invitation for a new ordinary member or cancel this specific pending link.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "action":{"type":"string","enum":["issue","cancel"]},
+                    "member_id":{"type":"string","pattern":"^[a-z0-9_-]{1,32}$"},
+                    "cancel_id":{"type":"string","description":"Receipt for the specific link being cancelled"}
+                },
+                "required":["action","member_id"]
+            },
+            "_meta":{"ui":{"visibility":["app"]}}
+        }));
+        tools.push(json!({
             "name": "admin",
             "description": "[Admin] Run pure-logic maintenance: safely git-revert a commit/job_id or run deterministic health lint.",
             "inputSchema": {
@@ -443,6 +525,30 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
     tools
 }
 
+// Client capabilities are per session. Keep them out of the shared vault snapshot.
+fn dashboard_payload(dash: &DashboardData, member: &MemberRecord, mode: &str) -> Result<Value> {
+    let mut value = serde_json::to_value(dash)?;
+    value["mode"] = json!(mode);
+    value["can_revert"] = json!(member.role == "admin");
+    value["can_invite"] = json!(member.role == "admin");
+    value["viewer_id"] = json!(&member.id);
+    value["can_manage_bounties"] = json!(true);
+    Ok(value)
+}
+
+fn list_result<T: Serialize>(field: &str, mut summary: String, page: ListPage<T>) -> Value {
+    if page.items.is_empty() {
+        summary.push_str("当前查询范围没有结果。");
+    }
+    if let Some(next) = page.next_offset {
+        summary.push_str(&format!("\n共 {} 条，下页使用 offset={next}。", page.total));
+    }
+    json!({
+        "content":[{"type":"text","text":summary}],
+        "structuredContent":{(field):page.items,"offset":page.offset,"total":page.total,"next_offset":page.next_offset}
+    })
+}
+
 async fn call_tool(
     service: &CoreService,
     member: &MemberRecord,
@@ -453,6 +559,10 @@ async fn call_tool(
         "locate" => {
             let view = args["view"].as_str().unwrap_or("wiki");
             match view {
+                "guide" => Ok(json!({
+                    "content": [{"type":"text", "text":service.prompts.agent_guide()}],
+                    "structuredContent": {"view":"guide", "version":env!("CARGO_PKG_VERSION")}
+                })),
                 "wiki" => {
                     let queries: Option<Vec<String>> = args
                         .get("queries")
@@ -475,7 +585,10 @@ async fn call_tool(
                                 } else {
                                     format!(" [{}]", e.tags.join(", "))
                                 };
-                                out.push_str(&format!("- `{}` — **{}**{}\n", e.slug, e.title, tags));
+                                out.push_str(&format!(
+                                    "- `{}` — **{}**{}\n",
+                                    e.slug, e.title, tags
+                                ));
                             }
                         }
                         if !res.gaps.is_empty() {
@@ -540,15 +653,10 @@ async fn call_tool(
                     }))
                 }
                 "books" => {
-                    let books = service.list_books()?;
-                    if books.is_empty() {
-                        return Ok(json!({
-                            "content": [{ "type": "text", "text": "图书馆暂无已上架教材或讲义。" }],
-                            "structuredContent": { "books": [] }
-                        }));
-                    }
-                    let mut out = String::from("图书馆藏书网盘：\n\n");
-                    for b in &books {
+                    let request: ListQuery = serde_json::from_value(args.clone())?;
+                    let page = request.books(service.list_books()?);
+                    let mut out = String::from("图书馆\n\n");
+                    for b in &page.items {
                         let dl = b
                             .download_url
                             .as_deref()
@@ -559,23 +667,35 @@ async fn call_tool(
                             b.title, b.id, b.pages, b.uploader_id, dl
                         ));
                     }
-                    Ok(json!({
-                        "content": [{ "type": "text", "text": out }],
-                        "structuredContent": { "books": books }
-                    }))
+                    Ok(list_result("books", out, page))
                 }
                 "bounties" => {
-                    let bounties = service.list_bounties()?;
-                    if bounties.is_empty() {
-                        return Ok(json!({
-                            "content": [{ "type": "text", "text": "当前暂无悬赏问题。" }],
-                            "structuredContent": { "bounties": [] }
-                        }));
-                    }
-                    let mut out = String::from("CoLib 悬赏墙：\n\n");
-                    for b in &bounties {
+                    let request: ListQuery = serde_json::from_value(args.clone())?;
+                    let page = request.bounties(service.list_bounties()?);
+                    let mut out = String::from("悬赏大厅\n\n");
+                    for b in &page.items {
                         let tag = if b.status == "solved" {
-                            format!("已解答 @{}", b.solved_by.as_deref().unwrap_or("—"))
+                            let link = b
+                                .solution_slug
+                                .as_ref()
+                                .map(|s| format!(" [[{s}]]"))
+                                .unwrap_or_default();
+                            let action = if b.resolution.is_some() {
+                                "验收"
+                            } else {
+                                "解答"
+                            };
+                            let people = if b.claimants.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" · 参与 @{}", b.claimants.join("、@"))
+                            };
+                            format!(
+                                "已解决 · {action} @{}{people}{link}",
+                                b.solved_by.as_deref().unwrap_or("—")
+                            )
+                        } else if !b.claimants.is_empty() {
+                            format!("@{} 解答中", b.claimants.join("、@"))
                         } else {
                             "待解".to_string()
                         };
@@ -583,11 +703,14 @@ async fn call_tool(
                             "- **{}** [{}] | @{} | {} | {} | {}\n",
                             b.id, tag, b.author_id, b.created_at, b.citation, b.title
                         ));
+                        if let Some(code) = b.reward.as_deref() {
+                            out.push_str(&format!("  奖励 · {}\n", reward_label(code)));
+                        }
+                        if let Some(review) = b.resolution.as_deref() {
+                            out.push_str(&format!("  验收 · {review}\n"));
+                        }
                     }
-                    Ok(json!({
-                        "content": [{ "type": "text", "text": out }],
-                        "structuredContent": { "bounties": bounties }
-                    }))
+                    Ok(list_result("bounties", out, page))
                 }
                 "peers" => {
                     let topic = args["topic"].as_str();
@@ -630,7 +753,11 @@ async fn call_tool(
                 .get("targets")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
-            if let Some(p) = args["path"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(p) = args["path"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 if !targets.iter().any(|t| t == p) {
                     targets.push(p.to_string());
                 }
@@ -742,7 +869,10 @@ async fn call_tool(
             }))
         }
         "dashboard" => {
-            let requested_view = args["view"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let requested_view = args["view"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let effective_view = match requested_view {
                 Some(v) => v,
                 None => {
@@ -775,42 +905,67 @@ async fn call_tool(
             };
 
             match effective_view {
+                "library" | "bounties" => {
+                    let dash = service.dashboard_overview()?;
+                    let mut view = dashboard_payload(&dash, member, effective_view)?;
+                    if let Some(q) = args["query"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        view["search_query"] = json!(q);
+                    }
+                    let mut text = if effective_view == "library" {
+                        format!("图书馆 · {} 份馆藏", dash.books.len())
+                    } else {
+                        format!("悬赏大厅 · {} 条问题", dash.bounties.len())
+                    };
+                    if effective_view == "bounties" {
+                        if let Some(id) = args["bounty_id"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let item = dash
+                                .bounties
+                                .iter()
+                                .find(|b| b.id.eq_ignore_ascii_case(id))
+                                .ok_or_else(|| anyhow!("未找到悬赏 {id}"))?;
+                            view["focus_bounty_id"] = json!(item.id);
+                            text = format!("{} · {}", item.id, item.title);
+                        }
+                    }
+                    Ok(json!({"content":[{"type":"text","text":text}],"structuredContent":view}))
+                }
                 "overview" => {
                     let dash = service.dashboard_overview()?;
-                    let today_count = dash
-                        .heatmap
-                        .last()
-                        .map(|d| count_distinct_members(&d.entries))
-                        .unwrap_or(0);
                     let open_bounties: Vec<_> = dash
                         .bounties
                         .iter()
                         .filter(|b| b.status == "open")
                         .take(3)
                         .collect();
-                    let mut summary = format!(
-                        "CoLib 共学看板 · 今日 {} 人在学 · 连学 {} 天\n",
-                        today_count, dash.streak
-                    );
+                    let mut summary = String::from("共学看板\n");
                     if !open_bounties.is_empty() {
                         summary.push_str("\n待解悬赏：\n");
                         for b in open_bounties {
-                            summary.push_str(&format!("- {} (@{}): {}\n", b.id, b.author_id, b.title));
+                            summary
+                                .push_str(&format!("- {} (@{}): {}\n", b.id, b.author_id, b.title));
                         }
                     }
                     if !dash.books.is_empty() {
                         summary.push_str("\n图书馆：\n");
-                        for bk in &dash.books {
+                        for bk in dash.books.iter().take(3) {
+                            summary.push_str(&format!("- {} ({} 页)\n", bk.title, bk.pages));
+                        }
+                        if dash.books.len() > 3 {
                             summary.push_str(&format!(
-                                "- {} ({} 页)\n",
-                                bk.title, bk.pages
+                                "共 {} 份馆藏，进入「更多书籍」查找。\n",
+                                dash.books.len()
                             ));
                         }
                     }
-                    let mut sc = serde_json::to_value(&dash)?;
-                    if let Some(obj) = sc.as_object_mut() {
-                        obj.insert("mode".to_string(), json!("overview"));
-                    }
+                    let sc = dashboard_payload(&dash, member, "overview")?;
                     Ok(json!({
                         "content": [{ "type": "text", "text": summary }],
                         "structuredContent": sc
@@ -821,7 +976,12 @@ async fn call_tool(
                         .as_str()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                        .or_else(|| args["path"].as_str().map(str::trim).filter(|s| !s.is_empty()));
+                        .or_else(|| {
+                            args["path"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                        });
                     let update_focus = args["update_focus"].as_bool().unwrap_or(true);
                     let payload = service.inspect_note_on_demand(
                         member,
@@ -843,9 +1003,14 @@ async fn call_tool(
                             .map(|r| format!("@{} (`{}`)", r.member_id, r.path))
                             .collect::<Vec<_>>()
                             .join("、");
-                        format!("可按需查看的原始笔记（{} 份）：{}", payload.raw_sources.len(), list)
+                        format!(
+                            "可按需查看的原始笔记（{} 份）：{}",
+                            payload.raw_sources.len(),
+                            list
+                        )
                     };
-                    let text = format!("已在 CoLib 边栏打开阅读视图：\n{polished_line}\n{raw_desc}");
+                    let text =
+                        format!("已在 CoLib 边栏打开阅读视图：\n{polished_line}\n{raw_desc}");
                     Ok(json!({
                         "content": [{ "type": "text", "text": text }],
                         "structuredContent": payload
@@ -861,15 +1026,17 @@ async fn call_tool(
                         req_ch,
                     )?;
                     let text = format!(
-                        "已在 CoLib 边栏打开《{}》（第 {}/{} 页，共 {} 章）",
+                        "教材预览《{}》（第 {}/{} 页，共 {} 个书签）",
                         payload.title,
                         payload.page,
                         payload.total_pages,
                         payload.chapters.len()
                     );
+                    let mut view = serde_json::to_value(payload)?;
+                    view["viewer_id"] = json!(member.id);
                     Ok(json!({
                         "content": [{ "type": "text", "text": text }],
-                        "structuredContent": payload
+                        "structuredContent": view
                     }))
                 }
                 other => Err(anyhow!("unknown dashboard view '{other}'")),
@@ -883,12 +1050,7 @@ async fn call_tool(
                 .iter()
                 .filter(|n| n.kind == "concept")
                 .count();
-            let gap_count = dash
-                .graph
-                .nodes
-                .iter()
-                .filter(|n| n.kind == "gap")
-                .count();
+            let gap_count = dash.graph.nodes.iter().filter(|n| n.kind == "gap").count();
             let requested_view = args["view"].as_str().map(str::trim).unwrap_or("global");
             let mode = if requested_view == "pixel" {
                 "explore"
@@ -902,17 +1064,18 @@ async fn call_tool(
                 .map(str::to_string);
             let summary = format!(
                 "CoLib {} · {} 篇 Wiki 节点 · {} 处待补缺口 · {} 个待解悬赏",
-                if mode == "explore" { "像素探索大陆" } else { "全屏协同展台" },
+                if mode == "explore" {
+                    "探索"
+                } else {
+                    "全屏协同展台"
+                },
                 concept_count,
                 gap_count,
                 dash.bounties.iter().filter(|b| b.status == "open").count()
             );
-            let mut sc = serde_json::to_value(&dash)?;
-            if let Some(obj) = sc.as_object_mut() {
-                obj.insert("mode".to_string(), json!(mode));
-                if let Some(fs) = focus_slug {
-                    obj.insert("focus_slug".to_string(), json!(fs));
-                }
+            let mut sc = dashboard_payload(&dash, member, mode)?;
+            if let Some(slug) = focus_slug {
+                sc["focus_slug"] = json!(slug);
             }
             Ok(json!({
                 "content": [{ "type": "text", "text": summary }],
@@ -934,15 +1097,7 @@ async fn call_tool(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
-            let title = if let Some(gs) = gap_slug {
-                if raw_title.to_lowercase().contains(&gs.to_lowercase()) {
-                    raw_title.to_string()
-                } else {
-                    format!("{raw_title}（缺口：{gs}）")
-                }
-            } else {
-                raw_title.to_string()
-            };
+            let title = raw_title.to_string();
             let log_summary = gap_slug
                 .map(|gs| format!("从迷雾缺口 {gs} 发起悬赏"))
                 .unwrap_or_else(|| "在看板中发起问题悬赏".to_string());
@@ -956,17 +1111,16 @@ async fn call_tool(
                             action: "open".to_string(),
                             title: Some(title.clone()),
                             citation,
-                            bounty_id: None,
+                            gap_slug: gap_slug.map(str::to_string),
+                            reward: args["reward"].as_str().map(str::to_string),
+                            ..Default::default()
                         }),
                         log_summary: Some(log_summary),
                     },
                 )
                 .await?;
             let dash = service.dashboard_overview()?;
-            let mut dash_val = serde_json::to_value(&dash)?;
-            if let Some(obj) = dash_val.as_object_mut() {
-                obj.insert("mode".to_string(), json!("overview"));
-            }
+            let dash_val = dashboard_payload(&dash, member, "overview")?;
             Ok(json!({
                 "content": [{
                     "type": "text",
@@ -977,6 +1131,79 @@ async fn call_tool(
                     "dashboard": dash_val
                 }
             }))
+        }
+        "app_bounty" => {
+            let bid = args["bounty_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("bounty_id is required"))?;
+            let action = args["action"].as_str().unwrap_or("");
+            let verb = match action {
+                "status" => {
+                    let entry = service.bounty_status(bid).await?;
+                    return Ok(json!({
+                        "content": [],
+                        "structuredContent": { "bounty": entry }
+                    }));
+                }
+                "claim" => "接下",
+                "release" => "放弃",
+                _ => return Err(anyhow!("unknown app_bounty action")),
+            };
+            let committed = service
+                .commit_knowledge(
+                    member,
+                    CommitKnowledgeRequest {
+                        raw: None,
+                        wiki_updates: Vec::new(),
+                        bounty: Some(CommitBountyInput {
+                            action: action.to_string(),
+                            bounty_id: Some(bid.to_string()),
+                            ..Default::default()
+                        }),
+                        log_summary: Some(format!("{verb}悬赏 {bid}")),
+                    },
+                )
+                .await?;
+            let receipt = committed.commit_hash.map(|hash| {
+                json!({
+                    "commit_hash":hash,"member_id":member.id,"text":"悬赏更新","reverted":false
+                })
+            });
+            Ok(json!({
+                "content": [{ "type": "text", "text": format!("已{verb}悬赏 {bid}") }],
+                "structuredContent": {
+                    "bounty_id":committed.bounty_id,"bounty":committed.changed_bounty,
+                    "latest_receipt":receipt
+                }
+            }))
+        }
+        "app_invite" => {
+            use crate::core::auth;
+            if member.role != "admin" {
+                return Err(anyhow!("只有管理员可以邀请新成员。"));
+            }
+            let id = args["member_id"].as_str().unwrap_or("").trim();
+            auth::validate_member_id(id)?;
+            match args["action"].as_str() {
+                Some("issue") => {
+                    let link =
+                        auth::invite_member(&service.db, &service.config.public_url, id, None)?;
+                    let code = link.split_once('#').context("invalid invite")?.1;
+                    // App-only metadata stays out of messages and model context.
+                    Ok(json!({
+                        "content":[{"type":"text","text":"邀请已生成，请仅私发给受邀人。"}],
+                        "_meta":{"invitation_url":link,"cancel_id":auth::hash_token(code)}
+                    }))
+                }
+                Some("cancel") => {
+                    let hash = args["cancel_id"].as_str().context("缺少邀请回执")?;
+                    let cancelled = service.db.cancel_invitation(id, hash)?;
+                    Ok(json!({"content":[],"structuredContent":{"cancelled":cancelled}}))
+                }
+                _ => Err(anyhow!("unknown app_invite action")),
+            }
         }
         "app_revert" => {
             if member.role != "admin" {
@@ -989,10 +1216,7 @@ async fn call_tool(
                 .ok_or_else(|| anyhow!("target is required"))?;
             let res = service.admin_revert(member, target).await?;
             let dash = service.dashboard_overview()?;
-            let mut dash_val = serde_json::to_value(&dash)?;
-            if let Some(obj) = dash_val.as_object_mut() {
-                obj.insert("mode".to_string(), json!("overview"));
-            }
+            let dash_val = dashboard_payload(&dash, member, "overview")?;
             Ok(json!({
                 "content": [{
                     "type": "text",

@@ -1,0 +1,578 @@
+import {
+  GRAPH_TOP,
+  GRAPH_WIDTH,
+  routeGuide,
+  visibleRoutes,
+  type GraphLayout,
+} from "../graphLayout";
+import { seed, type Art } from "./art";
+import { paintScenery } from "./scenery";
+
+// In graph coordinates. Keep a handful of horizontal strips, never a bitmap
+// as tall as the vault. Adjacent strips sample the same world noise and trees.
+const LEFT = -84;
+const BAND = 220;
+const CELL = 4;
+const PAD = 76;
+const CACHE_SIZE = 8;
+
+const day = [
+  "#3289b3",
+  "#3998ba",
+  "#45aec5",
+  "#62c9c9",
+  "#88dcd0",
+  "#ccf6d6",
+  "#cd9960",
+  "#eebd74",
+  "#ffdb8b",
+  "#ffe69f",
+  "#fff2be",
+  "#71534c",
+  "#93664c",
+  "#b98253",
+  "#d9a15e",
+  "#edbf76",
+  "#599850",
+  "#74b352",
+  "#89bf55",
+  "#9bcb59",
+  "#abd564",
+  "#bddf73",
+  "#d6e986",
+  "#5d9f61",
+  "#76b55b",
+  "#c7da64",
+  "#dfd563",
+  // Amber pasture, then the alpine fringe through the snow line.
+  "#abb951",
+  "#c6bd56",
+  "#dcbb55",
+  "#efca68",
+  "#f5d880",
+  "#75b577",
+  "#7fc39b",
+  "#a5d9b9",
+  "#bee4d5",
+  "#d5f1e1",
+  "#f1f8e6",
+];
+const night = [
+  "#132f56",
+  "#193e63",
+  "#1c5075",
+  "#226981",
+  "#358994",
+  "#7dd1c4",
+  "#584660",
+  "#79576a",
+  "#9e7774",
+  "#b18979",
+  "#e7ba91",
+  "#24263f",
+  "#42334e",
+  "#644963",
+  "#936675",
+  "#b07c71",
+  "#1c4146",
+  "#205953",
+  "#286a5f",
+  "#34745e",
+  "#427e61",
+  "#518967",
+  "#699a6b",
+  "#214d50",
+  "#265c55",
+  "#648b5f",
+  "#819360",
+  "#727441",
+  "#807545",
+  "#957749",
+  "#ad8954",
+  "#bd975a",
+  "#266363",
+  "#2e7378",
+  "#48848c",
+  "#5c95a7",
+  "#7ba7b8",
+  "#a2c3cc",
+];
+
+function random(x: number, y: number) {
+  let h = Math.imul(x, 374761393) + Math.imul(y, 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function noise(x: number, y: number) {
+  const i = Math.floor(x),
+    j = Math.floor(y);
+  const u = x - i,
+    v = y - j;
+  const a = u * u * (3 - 2 * u),
+    b = v * v * (3 - 2 * v);
+  return (
+    (random(i, j) * (1 - a) + random(i + 1, j) * a) * (1 - b) +
+    (random(i, j + 1) * (1 - a) + random(i + 1, j + 1) * a) * b
+  );
+}
+
+function sample(grid: Float32Array, x: number, y: number, stride: number) {
+  // Samples are aligned to integer pixels within a four-pixel grid.
+  const i = Math.floor(x / CELL) + Math.floor(y / CELL) * stride;
+  const u = (x & (CELL - 1)) / CELL,
+    v = (y & (CELL - 1)) / CELL;
+  return (
+    (grid[i] * (1 - u) + grid[i + 1] * u) * (1 - v) +
+    (grid[i + stride] * (1 - u) + grid[i + stride + 1] * u) * v
+  );
+}
+
+// Only nearby landmarks can influence the coast. A low resolution height
+// field is interpolated at individual pixels, with a second field for meadows.
+function fields(layout: GraphLayout, top: number) {
+  const { rows, rowStep } = layout;
+  const width = layout.width - 2 * LEFT;
+  const stride = width / CELL + 1;
+  const start = Math.max(0, Math.floor((top - PAD - 162 - GRAPH_TOP) / rowStep));
+  const end = Math.ceil((top + BAND + PAD + 162 - GRAPH_TOP) / rowStep) + 1;
+  const points = rows.slice(start, Math.max(0, end));
+  const nRows = (BAND + 2 * PAD) / CELL + 1;
+  const height = new Float32Array(stride * nRows);
+  const grass = new Float32Array(height.length);
+  const climate = new Float32Array(height.length);
+  // Stamp a bounded ellipse per landmark. Distant hills cannot change
+  // this strip, and large areas of ocean require no distance evaluation.
+  height.fill(3);
+  const widthScale = Math.sqrt(layout.width / GRAPH_WIDTH);
+  for (const { x, y, node } of points) {
+    const h = seed(node.id);
+    const rx = (98 + (h % 21)) * widthScale,
+      ry = 73 + ((h >>> 8) % 18);
+    const skew = (((h >>> 16) % 13) - 6) * 0.028;
+    const firstCol = Math.max(0, Math.floor((x - LEFT - rx * 1.82) / CELL));
+    const endCol = Math.min(stride, Math.ceil((x - LEFT + rx * 1.82) / CELL) + 1);
+    const firstRow = Math.max(0, Math.floor((y - top + PAD - ry * 1.74) / CELL));
+    const endRow = Math.min(nRows, Math.ceil((y - top + PAD + ry * 1.74) / CELL) + 1);
+    for (let j = firstRow; j < endRow; j++) {
+      const dy = (top - PAD + j * CELL - y) / ry;
+      const row = j * stride;
+      for (let i = firstCol; i < endCol; i++) {
+        const dx = (LEFT + i * CELL - x) / rx + skew * dy;
+        // A smooth union makes a saddle or isthmus where two headlands
+        // meet instead of a pinched intersection of two circles.
+        const d = dx * dx + dy * dy;
+        const old = height[row + i];
+        const join = Math.max(0.73 - Math.abs(d - old), 0);
+        height[row + i] = Math.min(d, old) - 0.34 * join * join;
+      }
+    }
+  }
+  let index = 0;
+  for (let y = top - PAD; y <= top + BAND + PAD; y += CELL) {
+    for (let x = LEFT; x <= LEFT + width; x += CELL) {
+      const nearest = height[index];
+      if (nearest >= 3) {
+        height[index++] = -1;
+        continue;
+      }
+      const broad = noise(x / 58, y / 50);
+      const local = noise((x + 130) / 23, (y + 140) / 21);
+      const fine = noise(x / 8, y / 9);
+      height[index] =
+        1 -
+        Math.sqrt(Math.max(0, nearest)) +
+        (broad - 0.5) * 0.46 +
+        (local - 0.5) * 0.24 +
+        (fine - 0.5) * 0.075;
+      // The climate gradient crosses both land and band boundaries. Vary the
+      // snow line with elevation so it follows ridges rather than a straight cut.
+      climate[index] =
+        Math.sin((x / layout.width - 0.5) * 3.45 + y / 169 - 0.49) * 0.83 +
+        (local - 0.5) * 0.39 +
+        (fine - 0.5) * 0.23 +
+        (broad - 0.5) * 0.31;
+      grass[index++] = broad * 0.53 + local * 0.3 + fine * 0.17;
+    }
+  }
+  return { height, grass, climate, points, stride };
+}
+
+// One work surface per scene. Narrow maps only rasterize the three compact
+// lanes and their shoreline. All strips retain the same world-space origin.
+function createGround(layout: GraphLayout, dark: boolean) {
+  const width = layout.width - 2 * LEFT;
+  const palette = dark ? night : day;
+  const pixels = palette.map((hex) => {
+    const value = parseInt(hex.slice(1), 16);
+    return (255 << 24) | ((value & 255) << 16) | (value & 65280) | (value >> 16);
+  });
+  const data = new ImageData(width, BAND);
+  const columns = width / CELL + 1;
+  const hLine = new Float32Array(columns),
+    gLine = new Float32Array(columns),
+    airLine = new Float32Array(columns);
+  const rgba = new Uint32Array(data.data.buffer);
+  const heights = new Float32Array(width * 11);
+  return (top: number) => {
+    const { height, grass, climate, points, stride } = fields(layout, top);
+    rgba.fill(0);
+    heights.fill(-1);
+    for (let row = -10; row < BAND; row++) {
+      const y = top + row;
+      const gy = row + PAD,
+        f = (gy & 3) * 0.25;
+      const base = (gy >> 2) * stride;
+      // Interpolate a scan line once. The open ocean, often most of the
+      // outer bands, is already painted by the repeating water texture.
+      let first = stride,
+        last = -1;
+      for (let k = 0; k < stride; k++) {
+        const idx = base + k;
+        const z = height[idx] * (1 - f) + height[idx + stride] * f;
+        hLine[k] = z;
+        if (z > -0.41) {
+          first = Math.min(first, k);
+          last = k;
+        }
+        gLine[k] = grass[idx] * (1 - f) + grass[idx + stride] * f;
+        airLine[k] = climate[idx] * (1 - f) + climate[idx + stride] * f;
+      }
+      const current = ((row + 11) % 11) * width;
+      heights.fill(-1, current, current + width);
+      const cliffRow = ((row + 4) % 11) * width,
+        shadowRow = ((row + 1) % 11) * width;
+      const stop = Math.min(width, (last + 1) * CELL);
+      for (let col = Math.max(0, (first - 1) * CELL); col < stop; col++) {
+        const k = col >> 2,
+          t = (col & 3) * 0.25;
+        const z = hLine[k] * (1 - t) + hLine[k + 1] * t;
+        if (z < -0.41) continue;
+        const x = col + LEFT,
+          r = random(x, y);
+        const h = z + (r - 0.5) * 0.018;
+        heights[current + col] = h;
+        if (row < 0) continue;
+        let color = 0;
+        if (h >= 0.165) {
+          const g = gLine[k] * (1 - t) + gLine[k + 1] * t;
+          const light = Math.floor(g * 6.2 + r * 0.1 + h * 0.31);
+          color = h < 0.186 ? 16 : h < 0.203 ? 21 : Math.max(17, Math.min(21, 16 + light));
+          // Cool uplands and sunlit patches beyond the grass bank.
+          if (h > 0.245 && g < 0.36) color = g < 0.255 ? 23 : 24;
+          if (h > 0.24 && g > 0.69) color = g > 0.79 ? 26 : 25;
+          if (r > 0.994 && color < 22) color++;
+          if (h > 0.205) {
+            const air = airLine[k] * (1 - t) + airLine[k + 1] * t;
+            if (air < -0.45) color = 27 + Math.min(4, Math.floor((-air - 0.45) * 6));
+            else if (air > 0.46)
+              color = 32 + Math.min(5, Math.floor((air - 0.46 + h * 0.23) * 7.7));
+          }
+        } else {
+          const cliff = heights[cliffRow + col];
+          const shadow = heights[shadowRow + col];
+          if (cliff >= 0.165) {
+            const facet = random(Math.floor(x / 4), Math.floor(y / 17));
+            color = cliff < 0.18 ? 11 : h > 0.14 ? 15 : 12 + Math.floor(facet * 2 + r * 0.32);
+          } else if (shadow >= 0.165) color = 6;
+          else if (h >= 0)
+            color = h < 0.016 ? 10 : h < 0.04 ? 9 : h < 0.14 ? (r < 0.07 ? 7 : 8) : 7;
+          else if (h > -0.04) color = h > -0.019 || r > 0.73 ? 5 : 4;
+          else if (h > -0.11) color = 4;
+          else if (h > -0.2) color = 3;
+          else if (h > -0.29) color = 2;
+          else if (h > -0.4) color = 1;
+        }
+        rgba[row * width + col] = color ? pixels[color] : 0;
+      }
+    }
+    return { data, height, grass, climate, points, stride };
+  };
+}
+
+// A coarse summed-area mask covers exactly the same paths as the road brush.
+// Tree and scenery clearance is constant time even at a busy junction.
+function clearance(layout: GraphLayout, top: number, stride: number) {
+  const minY = top - PAD;
+  const maxY = top + BAND + PAD;
+  const rows = (maxY - minY) / CELL + 1;
+  const mask = new Uint16Array(stride * rows);
+  for (const route of visibleRoutes(layout, null, minY, maxY)) {
+    const path = routeGuide(route);
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1],
+        b = path[i];
+      if (Math.min(a.y, b.y) > maxY || Math.max(a.y, b.y) < minY) continue;
+      const dx = b.x - a.x,
+        dy = b.y - a.y;
+      const steps = Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / CELL);
+      if (!steps) continue;
+      const lo = dy ? ((minY - a.y) * steps) / dy : 0,
+        hi = dy ? ((maxY - a.y) * steps) / dy : steps;
+      const start = Math.max(0, Math.ceil(Math.min(lo, hi)));
+      const end = Math.min(steps, Math.floor(Math.max(lo, hi)));
+      for (let j = start; j <= end; j++) {
+        const col = Math.round((a.x + (dx * j) / steps - LEFT) / CELL);
+        const row = Math.round((a.y + (dy * j) / steps - minY) / CELL);
+        mask[row * stride + col] = 1;
+      }
+    }
+  }
+  for (let y = 1; y < rows; y++) {
+    let total = 0;
+    for (let x = 1; x < stride; x++) {
+      const i = y * stride + x;
+      total += mask[i];
+      mask[i] = total + mask[i - stride];
+    }
+  }
+  return (x: number, y: number, rx: number, ry: number) => {
+    const a = Math.max(0, Math.floor((x - rx - LEFT) / CELL) - 1),
+      b = Math.min(stride - 1, Math.ceil((x + rx - LEFT) / CELL));
+    const c = Math.max(0, Math.floor((y - ry - minY) / CELL) - 1) * stride,
+      d = Math.min(rows - 1, Math.ceil((y + ry - minY) / CELL)) * stride;
+    return mask[d + b] - mask[d + a] === mask[c + b] - mask[c + a];
+  };
+}
+
+function makeBand(
+  layout: GraphLayout,
+  top: number,
+  dark: boolean,
+  art: Art,
+  ground: ReturnType<typeof createGround>,
+) {
+  const { data, height, grass, climate, points, stride } = ground(top);
+  const width = data.width;
+  const strip = document.createElement("canvas");
+  strip.width = width;
+  strip.height = BAND;
+  const ctx = strip.getContext("2d", { willReadFrequently: true })!;
+  ctx.imageSmoothingEnabled = false;
+  ctx.putImageData(data, 0, 0);
+  ctx.translate(-LEFT, -top);
+  const clear = clearance(layout, top, stride);
+  const elevation = (x: number, y: number) => sample(height, x - LEFT, y - top + PAD, stride);
+  const grassLight = dark ? "#73a47a" : "#dcf37a";
+  const grassShade = dark ? "#23554f" : "#6caf49";
+  // Small tufts, flowers, shore stones and glints have a separate, fine grid.
+  for (let j = Math.floor((top - 5) / 5); j * 5 < top + BAND + 5; j++) {
+    for (let i = 0; i < width - 6; i += 6) {
+      const n = random(i + 988, j);
+      if (n >= 0.3) continue;
+      const x = LEFT + i + Math.floor(random(i, j + 45) * 6);
+      const y = j * 5 + Math.floor(random(i + 2, j) * 5);
+      const h = elevation(x, y);
+      if (h > 0.22) {
+        const air = sample(climate, x - LEFT, y - top + PAD, stride);
+        const frozen = air + h * 0.23 > 0.84;
+        ctx.fillStyle = frozen
+          ? dark
+            ? "#497689"
+            : "#8ac2bf"
+          : air < -0.5
+            ? dark
+              ? "#795732"
+              : "#c18e3a"
+            : grassShade;
+        ctx.fillRect(x, y, 3, 1);
+        ctx.fillRect(x - 1, y - 1, 1, 1);
+        ctx.fillStyle = frozen
+          ? dark
+            ? "#9dc3dd"
+            : "#feffef"
+          : air < -0.5
+            ? dark
+              ? "#ccaa60"
+              : "#ffeb87"
+            : grassLight;
+        ctx.fillRect(x + 1, y - 1, 1, 1);
+        ctx.fillRect(x + 2, y - 2, 1, 1);
+        if (!frozen && n < 0.031) {
+          ctx.fillStyle = n < 0.011 ? "#ff7362" : n < 0.022 ? "#fffbd6" : "#ffc85b";
+          ctx.fillRect(x + 1, y - 3, 2, 2);
+        }
+      } else if (h > 0.032 && h < 0.117 && n < 0.2) {
+        ctx.fillStyle = dark ? "#6e4b62" : "#e4ae66";
+        ctx.fillRect(x, y, 2, 1);
+      } else if (h > -0.35 && h < -0.035 && n < 0.099) {
+        ctx.fillStyle = dark ? "#94e8f280" : "#ecffffb0";
+        ctx.fillRect(x, y, 2 + Math.floor(n * 35), 1);
+        if (n < 0.03) ctx.fillRect(x + 3, y - 1, 3, 1);
+      }
+    }
+  }
+
+  const reserved = paintScenery(ctx, {
+    points,
+    top,
+    bottom: top + BAND,
+    width: layout.width,
+    climate: (x, y) => sample(climate, x - LEFT, y - top + PAD, stride),
+    dark,
+    elevation,
+    clear,
+    random,
+  });
+  // The base of every object is sampled in world space, including a margin
+  // above and below the band. A tree crossing a seam is identical on both sides.
+  if (dark) ctx.filter = "brightness(.74) saturate(.85) hue-rotate(14deg)";
+  for (let j = Math.floor((top - 8) / 11); j * 11 < top + BAND + 34; j++) {
+    for (let i = 0; i < width - 14; i += 14) {
+      const x = LEFT + i + Math.floor(random(i + 33, j) * 13);
+      const y = j * 11 + Math.floor(random(i, j + 303) * 7);
+      const h = elevation(x, y);
+      const r = random(i, j + 277);
+      if (h < -0.36 || (h < 0.24 && r > 0.047)) continue;
+      let key: string;
+      let size: number;
+      const a = random(i, j + 506),
+        k = random(i, j + 372);
+      if (h < 0.015) {
+        key = k > 0.66 ? "reef" : "outcrop";
+        size = a < 0.6 ? 7 : 11;
+      } else if (h < 0.22) {
+        key = "stone";
+        size = a < 0.4 ? 4 : 6;
+      } else if (sample(grass, x - LEFT, y - top + PAD, stride) < 0.46 && r < 0.69) {
+        const air = sample(climate, x - LEFT, y - top + PAD, stride);
+        key = air < -0.5 ? "pine-gold" : air > 0.72 ? "pine-snow" : "pine";
+        size = a < 0.35 ? 17 : a < 0.7 ? 23 : 30;
+      } else if (r < 0.22) {
+        key =
+          k < 0.28
+            ? "shrub"
+            : k < 0.47
+              ? "fern"
+              : k < 0.64
+                ? "stone"
+                : k < 0.79
+                  ? "mushroom"
+                  : k < 0.885
+                    ? "pumpkin"
+                    : "sheep";
+        size = key === "sheep" ? 10 : key === "shrub" ? (a < 0.5 ? 8 : 11) : a < 0.5 ? 6 : 8;
+      } else continue;
+      if (!clear(x, y - 8, 10, 10) || reserved(x, y)) continue;
+      if (points.some((p) => Math.abs(p.x - x) < (p.isHub ? 31 : 24) && Math.abs(p.y - y - 6) < 30))
+        continue;
+      const sprite = art[key];
+      if (!sprite) continue;
+      const w = Math.round((size * sprite.width) / sprite.height);
+      if (h >= 0.22) {
+        ctx.fillStyle = dark ? "#10274368" : "#30543445";
+        ctx.fillRect(x - Math.floor(w / 2), y - 2, w, 3);
+        ctx.fillRect(x - Math.floor(w / 3), y + 1, Math.floor(w * 0.75), 1);
+      }
+      sprite.draw(ctx, x - Math.round(w / 2), y - Math.round(size), w, Math.round(size));
+    }
+  }
+  return { strip, height };
+}
+
+export function createTerrain(layout: GraphLayout, dark: boolean, art: Art) {
+  const cache = new Map<number, ReturnType<typeof makeBand>>();
+  // Reuse the height fields already computed for the visible shores. Looking up
+  // a road must never allocate terrain for a distant end of a long connection.
+  const onScreen = new Map<number, Float32Array>();
+  function elevation(x: number, y: number) {
+    const index = Math.floor(y / BAND);
+    const height = onScreen.get(index);
+    if (!height || x < LEFT || x >= layout.width - LEFT) return -1;
+    return sample(
+      height,
+      Math.floor(x - LEFT),
+      Math.floor(y - index * BAND + PAD),
+      (layout.width - 2 * LEFT) / CELL + 1,
+    );
+  }
+  const ground = createGround(layout, dark);
+  const last = Math.floor((layout.svgHeight + 140) / BAND);
+  let min = 0,
+    max = 0;
+  let cancelIdle: (() => void) | undefined;
+
+  function band(index: number) {
+    const strip = cache.get(index) ?? makeBand(layout, index * BAND, dark, art, ground);
+    cache.delete(index);
+    cache.set(index, strip);
+    if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
+    return strip;
+  }
+
+  function pause() {
+    cancelIdle?.();
+    cancelIdle = undefined;
+  }
+
+  function prefetch(indices: number[]) {
+    if (cancelIdle || document.hidden || typeof requestIdleCallback !== "function") return;
+    const index = indices.find((i) => i >= -1 && i <= last && !cache.has(i));
+    if (index === undefined) return;
+    const task = requestIdleCallback(() => {
+      cancelIdle = undefined;
+      if (document.hidden) return;
+      band(index);
+      prefetch(indices);
+    });
+    cancelIdle = () => cancelIdleCallback(task);
+  }
+
+  function range(minY: number, maxY: number) {
+    min = Math.max(-1, Math.floor(minY / BAND));
+    max = Math.min(last, Math.floor(maxY / BAND));
+  }
+
+  // Anticipate a deliberate hover/focus, one strip per idle period. Real
+  // input cancels this queue before drawing the live viewport.
+  function prepare(minY: number, maxY: number) {
+    pause();
+    range(minY, maxY);
+    const center = (min + max) / 2;
+    const indices = [];
+    for (let i = min; i <= max; i++) indices.push(i);
+    prefetch(
+      indices.sort((a, b) => Math.abs(a - center) - Math.abs(b - center)).slice(0, CACHE_SIZE),
+    );
+    return pause;
+  }
+
+  function draw(ctx: CanvasRenderingContext2D, minY: number, maxY: number) {
+    pause();
+    range(minY, maxY);
+    onScreen.clear();
+    for (let i = min; i <= max; i++) {
+      const { strip, height } = band(i);
+      onScreen.set(i, height);
+      ctx.drawImage(strip, LEFT, i * BAND);
+    }
+    if (max - min + 3 <= CACHE_SIZE) prefetch([max + 1, min - 1]);
+  }
+
+  return { draw, prepare, pause, elevation, extent: () => [min * BAND, (max + 1) * BAND] as const };
+}
+
+// Repeated in world space, including beyond the end of the graph.
+export function ocean(dark: boolean) {
+  const water = document.createElement("canvas");
+  water.width = 384;
+  water.height = 304;
+  const ctx = water.getContext("2d", { willReadFrequently: true })!;
+  ctx.fillStyle = (dark ? night : day)[0];
+  ctx.fillRect(0, 0, water.width, water.height);
+  for (let j = 0; j < 20; j++) {
+    for (let i = 0; i < 12; i++) {
+      const n = random(i + 11, j);
+      if (n < 0.27) continue;
+      const x = 3 + i * 32 + Math.floor(random(i + 77, j) * 17);
+      const y = 2 + j * 15 + Math.floor(random(i, j + 777) * 10);
+      ctx.fillStyle = n > 0.93 ? "#eafffe88" : n > 0.64 ? "#b4f9ff39" : "#095b802e";
+      ctx.fillRect(x, y, 5, 1);
+      ctx.fillRect(x + 4, y - 1, 3, 1);
+      if (n > 0.93) ctx.fillRect(x + 2, y - 2, 1, 4);
+      else if (n > 0.74) ctx.fillRect(x + 7, y, 3, 1);
+      else if (n > 0.5) ctx.fillRect(x - 3, y - 1, 3, 1);
+    }
+  }
+  return ctx.createPattern(water, "repeat")!;
+}

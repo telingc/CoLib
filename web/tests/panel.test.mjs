@@ -1,0 +1,2384 @@
+// Run npm run build and npm run test:ui. Set CHROME_PATH to use another Chromium binary.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { before, after, test } from "node:test";
+import { chromium } from "playwright-core";
+
+const panel = readFileSync(new URL("../dist/panel.html", import.meta.url), "utf8");
+const pages = readFileSync(new URL("../dist/pages.html", import.meta.url), "utf8");
+const origin = "http://colib.test/";
+const members = ["xavier", "conway"].map((id) => ({
+  id,
+  display_name: id,
+  light_color: "#217ddd",
+  dark_color: "#93bbf9",
+  role: "member",
+}));
+const node = (slug, label, kind = "concept") => ({
+  id: kind + ":" + slug,
+  kind,
+  slug,
+  label,
+  path: "wiki/" + slug + ".md",
+  contributors: ["xavier"],
+  created_at: "2026-12-14",
+});
+const potential = node("potential", "电势");
+const gauss = node("gauss-law", "高斯定律");
+const gap = node("boundary", "边界条件", "gap");
+const data = {
+  mode: "global",
+  schema_version: 3,
+  today: "2026-12-15",
+  members,
+  bounties: [],
+  graph: {
+    nodes: [potential, gauss, gap],
+    edges: [gauss, gap].map((n) => ({
+      source: potential.id,
+      target: n.id,
+      kind: n === gap ? "gap" : "wikilink",
+    })),
+  },
+  heatmap: [
+    { date: "2026-12-14", entries: [{ member_id: "xavier", summary: "电势" }] },
+    { date: "2026-12-15", entries: [] },
+  ],
+  books: Array.from({ length: 7 }, (_, i) => ({
+    id: "book-" + i,
+    title: "教材第" + (i + 1) + "册",
+    pages: 2,
+    uploader_id: "xavier",
+    readers: [],
+  })),
+  latest_receipt: {
+    member_id: "xavier",
+    commit_hash: "ab1234567890",
+    text: "共享 Wiki 提交",
+    reverted: false,
+  },
+};
+const sources = members.map(({ id }) => ({
+  path: "raw/" + id + "/2026/2026-12-14-test.md",
+  member_id: id,
+  title: "演算",
+  updated: "2026-12-14",
+}));
+const note = (n) => ({
+  mode: "note",
+  members,
+  raw_sources: sources,
+  related: [],
+  polished: {
+    ...n,
+    title: n.label,
+    tags: ["电势"],
+    updated: data.today,
+    markdown:
+      "# " +
+      n.label +
+      "\n\n## 定义\n\n$E=0$，参见 [[gauss-law|高斯定律]]。\n\n~~~md\n## 示例代码\n~~~\n\n### 极限情形\n",
+  },
+});
+const error = (text) => ({ isError: true, content: [{ type: "text", text }] });
+let browser;
+before(async () => {
+  browser = await chromium.launch(
+    process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" },
+  );
+});
+after(async () => browser?.close());
+
+async function workspace(t, initial, tool, options = {}) {
+  const { host = {}, ...browserOptions } = options;
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 850 },
+    reducedMotion: "reduce",
+    ...browserOptions,
+  });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  t.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  const calls = [];
+  const ui = [];
+  const send = (message) =>
+    page.evaluate(
+      (msg) =>
+        document.querySelector("iframe").contentWindow.postMessage({ jsonrpc: "2.0", ...msg }, "*"),
+      message,
+    );
+  const notify = (structuredContent) =>
+    send({ method: "ui/notifications/tool-result", params: { content: [], structuredContent } });
+  await page.route("**/*", (route) => {
+    const url = route.request().url();
+    if (url === origin)
+      return route.fulfill({
+        contentType: "text/html",
+        body: '<style>body{margin:0}iframe{border:0;width:100%;height:100%}</style><script>onmessage=e=>window.host(e.data)</script><iframe src="/panel"></iframe>',
+      });
+    if (url === origin + "panel")
+      return route.fulfill({
+        contentType: "text/html",
+        body: panel,
+        headers: {
+          "Content-Security-Policy":
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+        },
+      });
+    return route.abort();
+  });
+  await page.exposeFunction("host", async ({ id, method, params }) => {
+    if (method === "ui/initialize") {
+      ui.push({ method, params });
+      return send({
+        id,
+        result: {
+          protocolVersion: params.protocolVersion,
+          hostInfo: { name: host.name || "test", version: "1" },
+          hostCapabilities: { serverTools: {}, ...host.capabilities },
+          hostContext: { theme: "light", ...host.context },
+        },
+      });
+    }
+    if (method === "ui/notifications/initialized") return notify(initial);
+    if (id !== undefined && method?.startsWith("ui/")) {
+      ui.push({ method, params });
+      return send({ id, result: host.respond?.(method, params) || {} });
+    }
+    if (method !== "tools/call") return;
+    const { name, arguments: args } = params;
+    if (name === "app_focus")
+      return send({ id, result: { content: [], structuredContent: { rev: 0, changed: false } } });
+    calls.push(params);
+    const payload = await tool(name, args);
+    if (!payload) errors.push("Unexpected call to " + name);
+    return send({
+      id,
+      result:
+        payload?.isError || payload?._meta ? payload : { content: [], structuredContent: payload },
+    });
+  });
+  await page.goto(origin);
+  const frame = page.frameLocator("iframe");
+  const button = (name) => frame.getByRole("button", { name, exact: true });
+  return { page, frame, button, notify, calls, ui, send };
+}
+
+test("Wiki search, outline, lazy raw cache, history and narrow layout", async (t) => {
+  let attempts = 0;
+  const { page, frame, button, calls } = await workspace(t, data, (name, args) => {
+    if (name === "dashboard") return note(args.path === gauss.path ? gauss : potential);
+    if (name === "app_raw_note") {
+      if (++attempts === 1) return error("原稿暂不可用");
+      const source = sources.find((s) => s.path === args.path);
+      return { ...source, markdown: "# " + source.member_id + " 的演算" };
+    }
+  });
+  const tab = (name) => frame.getByRole("tab", { name });
+  const search = frame.getByLabel("查找图谱节点");
+  await search.fill("potential");
+  await search.press("Enter");
+  await frame.locator("math").waitFor();
+  await frame.getByLabel("跳转到章节").waitFor();
+  assert.equal(calls[0].arguments.update_focus, false);
+  assert.equal(attempts, 0);
+  assert.equal(await frame.getByLabel("跳转到章节").locator("option").count(), 4);
+  await button("并排对照").click();
+  await frame.getByText("原稿暂不可用").waitFor();
+  await button("重试").click();
+  await frame.getByText("xavier 的演算").waitFor();
+  await tab("润色笔记").click();
+  await button("并排对照").click();
+  await frame.getByText("xavier 的演算").waitFor();
+  assert.equal(attempts, 2);
+  await frame.locator(".reading-body").getByRole("button", { name: "高斯定律" }).click();
+  await frame.getByRole("heading", { name: "高斯定律" }).first().waitFor();
+  await button("返回").click();
+  await button("并排对照").click();
+  await page.setViewportSize({ width: 340, height: 700 });
+  await button("并排对照").waitFor({ state: "detached" });
+  assert.equal(await frame.locator("body").evaluate((el) => el.scrollWidth), 340);
+});
+
+test("Chinese title links jump to a rendered heading and Back restores the original paragraph", async (t) => {
+  const text = Array.from({ length: 35 }, (_, i) => "这是一段用于定位的演算过程 " + i + "。").join(
+    "\n\n",
+  );
+  const { frame, button, calls } = await workspace(t, data, (name, args) => {
+    if (name !== "dashboard") return;
+    const root = args.path === potential.path;
+    const res = note(root ? potential : gauss);
+    res.related = root ? [gauss] : [potential];
+    res.polished.markdown = root
+      ? "# 电势\n\n[[#出发点|跳到出发点]]\n\n" +
+        text +
+        "\n\n## 出发点\n\n[[高斯定律#应用|沿链接读应用]]\n\n" +
+        text
+      : "# 高斯定律\n\n" + text + "\n\n## 应用\n\n" + text;
+    return res;
+  });
+  await button("概念 · 电势").click();
+  const body = frame.locator(".reading-body");
+  await button("跳到出发点").click();
+  const offset = await body.evaluate((el) => el.scrollTop);
+  assert.ok(offset > 500);
+  assert.equal(calls.length, 1);
+  await button("沿链接读应用").click();
+  await frame.getByRole("heading", { name: "应用", exact: true }).waitFor();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1].arguments, { view: "note", path: gauss.path, update_focus: false });
+  const top = await body.evaluate(
+    (el) => el.querySelector("h2").getBoundingClientRect().top - el.getBoundingClientRect().top,
+  );
+  assert.ok(Math.abs(top - 12) < 1.5, "scrolled to heading, not article start: " + top);
+  await button("返回").click();
+  await button("沿链接读应用").waitFor();
+  assert.ok(Math.abs(offset - (await body.evaluate((el) => el.scrollTop))) < 1);
+  assert.equal(calls.length, 2);
+});
+
+test("Gap drafts survive errors and only an administrator can confirm a revert", async (t) => {
+  let tries = 0;
+  const { frame, button, calls, notify } = await workspace(t, data, (name, args) => {
+    if (name === "app_open_bounty") {
+      if (++tries === 1) return error("模拟发布失败");
+      return {
+        bounty_id: "Q-001",
+        dashboard: {
+          ...data,
+          bounties: [
+            {
+              title: args.title,
+              id: "Q-001",
+              author_id: "xavier",
+              created_at: data.today,
+              status: "open",
+            },
+          ],
+        },
+      };
+    }
+    if (name === "app_revert")
+      return {
+        dashboard: {
+          ...data,
+          can_revert: true,
+          latest_receipt: { ...data.latest_receipt, reverted: true },
+        },
+      };
+  });
+  await button("缺口 · 边界条件").click();
+  const draft = frame.getByLabel("悬赏问题描述");
+  await draft.fill("如何确定边界条件？");
+  await button("咖啡").click();
+  await button("发布悬赏").click();
+  await frame.getByText("模拟发布失败").waitFor();
+  assert.equal(await draft.inputValue(), "如何确定边界条件？");
+  assert.equal(await button("咖啡").getAttribute("aria-pressed"), "true");
+  await button("发布悬赏").click();
+  await frame.getByText("如何确定边界条件？").waitFor();
+  assert.equal(calls[1].arguments.gap_slug, gap.slug);
+  assert.equal(calls[1].arguments.reward, "coffee");
+  assert.equal(await button("回滚").count(), 0);
+  await notify({ ...data, can_revert: true });
+  await button("回滚").click();
+  await button("取消").click();
+  assert.equal(calls.length, 2);
+  await button("回滚").click();
+  await button("确认回滚").click();
+  await frame.getByText(/已回滚 ·/).waitFor();
+  assert.equal(calls[2].arguments.target, data.latest_receipt.commit_hash);
+  assert.equal(await button("回滚").count(), 0);
+});
+
+test("Small sidebar can open later books and reuse PDF slices after zooming", async (t) => {
+  const { page, frame, button, calls } = await workspace(
+    t,
+    { ...data, mode: "overview" },
+    async (name, args) => {
+      if (name === "dashboard")
+        return {
+          mode: "pdf",
+          book_slug: args.book_slug,
+          title: "教材第六册",
+          page: 1,
+          total_pages: 2,
+          chapters: [],
+          members,
+        };
+      if (name === "app_pdf_page")
+        return { page: args.page, pdf_base64: args.page === 2 ? longPdf : pdf };
+    },
+  );
+  const sheet = await browser.newPage();
+  await sheet.setContent("<h1>CoLib</h1>");
+  const pdf = (await sheet.pdf()).toString("base64");
+  // An unusually tall scan must stay scrollable without an oversized bitmap.
+  const longPdf = (await sheet.pdf({ width: "80px", height: "3360px", pageRanges: "1" })).toString(
+    "base64",
+  );
+  await sheet.close();
+  await page.setViewportSize({ width: 340, height: 740 });
+  await button("更多书籍").click();
+  assert.equal(await frame.getByRole("button", { name: /^预览《/ }).count(), 7);
+  const find = frame.getByLabel("查找馆藏");
+  await find.fill("第6册");
+  await find.press("Enter");
+  const canvas = frame.locator('[data-pdf-page][aria-current="page"] canvas');
+  await canvas.waitFor();
+  assert.equal(calls[0].arguments.book_slug, "book-5");
+  const width = await canvas.evaluate((el) => el.width);
+  await button("放大").click();
+  const embedded = page.frames().find((f) => f.url() === origin + "panel");
+  await embedded.waitForFunction(
+    (previous) =>
+      document.querySelector('[data-pdf-page][aria-current="page"] canvas').width > previous,
+    width,
+  );
+  await button("恢复适合页宽").click();
+  await embedded.waitForFunction(
+    (previous) =>
+      document.querySelector('[data-pdf-page][aria-current="page"] canvas').width === previous,
+    width,
+  );
+  const number = frame.getByLabel("页码", { exact: true });
+  await number.fill("2.1");
+  await number.press("Enter");
+  assert.equal(await number.inputValue(), "1");
+  await number.fill("2");
+  await number.press("Escape");
+  assert.equal(await number.inputValue(), "1");
+  const region = frame.getByRole("region", { name: /方向键翻页/ });
+  await region.press("ArrowRight");
+  await frame.locator('[data-pdf-page="2"][aria-current="page"]').waitFor();
+  assert.equal(await frame.getByLabel("页码", { exact: true }).inputValue(), "2");
+  await canvas.waitFor();
+  await embedded.waitForFunction(
+    () => document.querySelector('[data-pdf-page][aria-current="page"] canvas').clientHeight > 8192,
+  );
+  assert.ok(await canvas.evaluate((el) => el.height <= 8192 && el.width * el.height <= 8_388_608));
+  await region.evaluate((el) => {
+    el.scrollTop = 8000;
+  });
+  assert.equal(await region.evaluate((el) => el.scrollTop), 8000);
+  await button("上一页").click();
+  await frame.locator('[data-pdf-page="1"][aria-current="page"]').waitFor();
+  assert.equal(await frame.getByLabel("页码", { exact: true }).inputValue(), "1");
+  await canvas.waitFor();
+  assert.equal(await region.evaluate((el) => el.scrollTop), 0);
+  await number.fill("２");
+  await number.press("Enter");
+  await frame.locator('[data-pdf-page="2"][aria-current="page"]').waitFor();
+  assert.equal(await frame.getByLabel("页码", { exact: true }).inputValue(), "2");
+  await region.press("ArrowLeft");
+  await frame.locator('[data-pdf-page="1"][aria-current="page"]').waitFor();
+  assert.equal(await frame.getByLabel("页码", { exact: true }).inputValue(), "1");
+  await canvas.waitFor();
+  assert.deepEqual(
+    calls.filter((c) => c.name === "app_pdf_page").map((c) => c.arguments.page),
+    [1, 2],
+  );
+});
+
+test("Read-only Pages supports map keyboard navigation without a host", async (t) => {
+  const page = await browser.newPage({ reducedMotion: "reduce" });
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  const html = pages.replace(
+    'type="application/json">{}</script>',
+    'type="application/json">' + JSON.stringify(data) + "</script>",
+  );
+  await page.route("**/*", (route) =>
+    route.request().url() === origin
+      ? route.fulfill({ contentType: "text/html", body: html })
+      : route.abort(),
+  );
+  await page.goto(origin);
+  await page.getByRole("button", { name: "探索" }).click();
+  const canvas = page.locator("canvas");
+  await canvas.press("ArrowRight");
+  await canvas.press("Enter");
+  await page.getByLabel("地标详情").waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByLabel("地标详情").waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "切回看板" }).click();
+  await page.getByRole("button", { name: "概念 · 电势" }).waitFor();
+});
+
+function mapFixture(count = 8) {
+  const nodes = Array.from({ length: count }, (_, i) => ({
+    ...node("wiki-" + i, "示例 " + i, i === count - 1 ? "gap" : "concept"),
+    contributors: [i % 2 ? "conway" : "xavier"],
+    citation: "演示文献 §" + i,
+    created_at: new Date(Date.UTC(2026, 11, 15 - i)).toISOString().slice(0, 10),
+  }));
+  const edges = nodes.slice(3).map((n, i) => ({
+    source: nodes[i].id,
+    target: n.id,
+    kind: n.kind === "gap" ? "gap" : i % 2 ? "section" : "wikilink",
+  }));
+  edges.push({ source: nodes[0].id, target: nodes[5].id, kind: "wikilink" });
+  return { ...data, graph: { nodes, edges } };
+}
+
+function freezeMapAnimations() {
+  // Freeze Web Animations at the precise handoff, not a wall-clock delay.
+  const animate = Element.prototype.animate;
+  window.moves = [];
+  Element.prototype.animate = function (...args) {
+    const animation = animate.apply(this, args);
+    if (this.closest(".world-root")) {
+      animation.pause();
+      animation.currentTime = 0;
+      window.moves.push(animation);
+    }
+    return animation;
+  };
+}
+
+test("Map and graph share positions and paths, including the animated handoff", async (t) => {
+  const fixture = mapFixture();
+  const [start, , , , , , end] = fixture.graph.nodes;
+  fixture.graph.edges.push({ source: start.id, target: end.id, kind: "wikilink" });
+  const { page, frame, button, calls } = await workspace(t, fixture, () => null, {
+    reducedMotion: "no-preference",
+  });
+  const body = frame.locator("body");
+  await button("探索").waitFor();
+  await body.evaluate(freezeMapAnimations);
+  const graph = await body.evaluate(() => {
+    const center = (el) => {
+      const box = el.getBoundingClientRect();
+      return [box.x + box.width / 2, box.y + box.height / 2];
+    };
+    const nodes = Object.fromEntries(
+      [...document.querySelectorAll("[data-node-id]")].map((el) => [el.dataset.nodeId, center(el)]),
+    );
+    const paths = Array.from(document.querySelectorAll(".graph-canvas path"), (p) =>
+      p.getAttribute("d"),
+    );
+    window.roads = [];
+    window.Path2D = new Proxy(window.Path2D, {
+      construct(target, args) {
+        if (typeof args[0] === "string") window.roads.push(args[0]);
+        return Reflect.construct(target, args);
+      },
+    });
+    return { nodes, paths };
+  });
+  assert.equal(Object.keys(graph.nodes).length, 8);
+  assert.ok(graph.paths.some((p) => p.includes(" C ")));
+  assert.ok(graph.paths.some((p) => p.includes(" V ")));
+  assert.ok(
+    graph.paths.some((p) => p.includes(" Q ")),
+    "a direct link bypasses an intervening chip",
+  );
+  await button("探索").click();
+  await frame.locator('[data-phase="opening"]').waitFor();
+  const initial = await body.evaluate(() => {
+    const labels = Object.fromEntries(
+      Array.from(document.querySelectorAll("[data-world-label]"), (el) => {
+        const b = el.getBoundingClientRect();
+        return [el.dataset.worldLabel, [b.x + b.width / 2, b.y + b.height / 2]];
+      }),
+    );
+    return { labels, paths: [...window.roads], moves: window.moves.length };
+  });
+  assert.ok(initial.moves >= 8);
+  assert.deepEqual(initial.paths.sort(), graph.paths.sort());
+  for (const [id, [x, y]] of Object.entries(graph.nodes)) {
+    const label = initial.labels[id];
+    assert.ok(
+      Math.abs(label[0] - x) < 1 && Math.abs(label[1] - y) < 1,
+      id + " starts on the graph chip",
+    );
+  }
+  const offsets = await body.evaluate(() => {
+    window.moves.forEach((a) => (a.currentTime = a.effect.getTiming().duration / 2));
+    const matrix = new DOMMatrix(
+      getComputedStyle(document.querySelector("[data-world-surface]")).transform,
+    );
+    return Array.from(document.querySelectorAll("[data-world-id]"), (el) => {
+      const b = el.getBoundingClientRect();
+      const art = matrix.transformPoint({ x: el.offsetLeft, y: el.offsetTop });
+      return Math.hypot(b.left + b.width / 2 - art.x, b.top + b.height / 2 - art.y);
+    });
+  });
+  assert.ok(Math.max(...offsets) < 1, "buildings keep their hit targets while moving");
+  await body.evaluate(() => {
+    window.moves.forEach((a) => a.finish());
+    window.moves = [];
+  });
+  await frame.locator('[data-phase="open"]').waitFor();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const positions = () =>
+    frame
+      .locator("[data-world-id]")
+      .evaluateAll((els) =>
+        Object.fromEntries(els.map((el) => [el.dataset.worldId, [el.offsetLeft, el.offsetTop]])),
+      );
+  const placed = await positions();
+  assert.equal(Object.keys(placed).length, 8);
+  for (const [id, [x, y]] of Object.entries(graph.nodes)) {
+    for (const [other, [otherX, otherY]] of Object.entries(graph.nodes)) {
+      assert.equal(Math.sign(placed[id][1] - placed[other][1]), Math.sign(y - otherY));
+      assert.equal(Math.sign(placed[id][0] - placed[other][0]), Math.sign(x - otherX));
+    }
+  }
+  await button("conway").click();
+  assert.deepEqual(await positions(), placed);
+  const timeline = frame.getByLabel("回放日期");
+  await timeline.press("Home");
+  await frame.getByText("已建 0 座 · 迷雾 1 处").waitFor();
+  assert.deepEqual(await positions(), { "gap:wiki-7": placed["gap:wiki-7"] });
+  await timeline.press("End");
+  await frame.getByText("已建 0 座 · 迷雾 1 处").waitFor({ state: "hidden" });
+  assert.match(await timeline.getAttribute("aria-valuetext"), /已建 7 座 · 迷雾 1 处/);
+  assert.equal(await frame.locator(".world-totals").count(), 0);
+  assert.deepEqual(await positions(), placed);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await button("切回看板").click();
+  await frame.locator('[data-phase="closing"]').waitFor();
+  const returned = await body.evaluate(() => {
+    window.moves.forEach((a) => (a.currentTime = a.effect.getTiming().duration));
+    return Object.fromEntries(
+      Array.from(document.querySelectorAll("[data-world-label]"), (el) => {
+        const b = el.getBoundingClientRect();
+        return [el.dataset.worldLabel, [b.x + b.width / 2, b.y + b.height / 2]];
+      }),
+    );
+  });
+  for (const [id, [x, y]] of Object.entries(graph.nodes)) {
+    assert.ok(
+      Math.hypot(returned[id][0] - x, returned[id][1] - y) < 1,
+      id + " returns to its graph chip",
+    );
+  }
+  await body.evaluate(() => window.moves.forEach((a) => a.finish()));
+  await frame.getByLabel("查找图谱节点").waitFor();
+  assert.equal(await button("conway").getAttribute("aria-pressed"), "true");
+  assert.equal(calls.length, 0);
+});
+
+test("A quick M or Escape reverses entry in place, even before the first frame", async (t) => {
+  const { page, frame, button } = await workspace(t, mapFixture(), () => null, {
+    reducedMotion: "no-preference",
+  });
+  const body = frame.locator("body");
+  await button("探索").waitFor();
+  await body.evaluate(freezeMapAnimations);
+  await button("探索").click();
+  await frame.locator('[data-phase="opening"]').waitFor();
+  const state = await body.evaluate(() => {
+    for (const a of window.moves) a.currentTime = 127;
+    const sample = () => {
+      const root = document.querySelector(".world-root");
+      const label = root.querySelector("[data-world-label]").getBoundingClientRect();
+      return [window.moves.length, getComputedStyle(root).clipPath, label.x, label.y];
+    };
+    const before = sample();
+    document
+      .querySelector("[data-world-canvas]")
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true }));
+    return { before, after: sample() };
+  });
+  assert.deepEqual(state.after, state.before);
+  await frame.locator(".world-root").waitFor({ state: "detached" });
+  await button("探索").click();
+  await frame.locator('[data-phase="opening"]').waitFor();
+  await page.keyboard.press("Escape");
+  await frame.locator(".world-root").waitFor({ state: "detached" });
+  await button("探索").waitFor();
+});
+
+test("A focused outer column never exposes the bitmap edge while switching", async (t) => {
+  const { page, frame, button } = await workspace(t, mapFixture(), () => null, {
+    reducedMotion: "no-preference",
+    viewport: { width: 410, height: 780 },
+  });
+  const body = frame.locator("body");
+  await button("探索").waitFor();
+  await body.evaluate(freezeMapAnimations);
+  await frame.locator("[data-node-id]").nth(1).press("m");
+  await frame.locator('[data-phase="opening"]').waitFor();
+  const checkCoverage = async () => {
+    const gaps = await body.evaluate(() => {
+      return [0, 0.25, 0.5, 0.75, 1].map((progress) => {
+        window.moves.forEach((a) => (a.currentTime = a.effect.getTiming().duration * progress));
+        const root = document.querySelector(".world-root");
+        const path = getComputedStyle(root).clipPath;
+        const [top, right = top, bottom = top, left = right] = path
+          .split("round")[0]
+          .match(/[\d.]+px/g)
+          .map(parseFloat);
+        const surface = root.querySelector("canvas").getBoundingClientRect();
+        return Math.max(
+          surface.left - left,
+          surface.top - top,
+          innerWidth - right - surface.right,
+          innerHeight - bottom - surface.bottom,
+        );
+      });
+    });
+    assert.ok(Math.max(...gaps) < 1, "uncovered pixels at each frame: " + gaps);
+    await body.evaluate(() => {
+      window.moves.forEach((a) => a.finish());
+      window.moves = [];
+    });
+  };
+  await checkCoverage();
+  await frame.locator('[data-phase="open"]').waitFor();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const ratio = frame.locator(".world-ratio");
+  const before = await ratio.innerText();
+  const canvas = frame.locator("[data-world-canvas]");
+  const bitmap = () =>
+    canvas.evaluate((el) => [el.width, el.height, getComputedStyle(el).imageRendering]);
+  const origin = await bitmap();
+  assert.equal(origin[2], "pixelated");
+  await canvas.press("+");
+  await ratio.filter({ hasNotText: before }).waitFor();
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await button("切回看板").click();
+  await frame.locator('[data-phase="closing"]').waitFor();
+  // Zooming within the gutter reuses the exact same pixel grid. There
+  // should be no deferred higher-resolution paint during the transition.
+  assert.deepEqual(await bitmap(), origin);
+  await checkCoverage();
+  await frame.locator(".world-root").waitFor({ state: "detached" });
+});
+
+test("Map legend works with mouse and Chinese input, and returns focus without leaving the map", async (t) => {
+  const { page, frame, button } = await workspace(t, mapFixture(), () => null, {
+    viewport: { width: 320, height: 390 },
+  });
+  await button("探索").click();
+  const guide = frame.getByRole("dialog", { name: "地图指南", exact: true });
+  await button("地图指南").click();
+  await guide.getByText("石板路").waitFor();
+  assert.ok(
+    await guide.evaluate(
+      (el) => el.scrollWidth <= el.clientWidth && el.clientHeight <= innerHeight,
+    ),
+  );
+  await page.keyboard.press("Escape");
+  await frame.locator(".world-root dialog").waitFor({ state: "detached" });
+  assert.ok(await button("地图指南").evaluate((el) => document.activeElement === el));
+  await page.keyboard.press("Shift+Slash");
+  await button("关闭地图指南").click();
+  await frame.locator(".world-root dialog").waitFor({ state: "detached" });
+  await frame
+    .locator("[data-world-canvas]")
+    .evaluate((canvas) =>
+      canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "？", bubbles: true })),
+    );
+  await guide.waitFor();
+  await page.keyboard.press("Shift+Slash");
+  await frame.locator(".world-root dialog").waitFor({ state: "detached" });
+  await page.keyboard.press("/");
+  await page.keyboard.type("?");
+  await frame.getByRole("listbox").waitFor();
+  assert.equal(await guide.count(), 0);
+  await page.keyboard.press("Escape");
+  await button("切回看板").click();
+  await frame.getByLabel("查找图谱节点").waitFor();
+});
+
+test("Following a link from a building moves the selection, reuses the reader and opens a gap draft", async (t) => {
+  const { frame, button, calls } = await workspace(t, data, (name, args) => {
+    if (name === "dashboard")
+      return { ...note(args.path === gauss.path ? gauss : potential), related: [gap] };
+    if (name === "app_raw_note") return { ...sources[0], markdown: "# 演算\n\n原始内容" };
+    if (name === "app_open_bounty") return { bounty_id: "Q-009", dashboard: data };
+  });
+  await button("概念 · 电势").click();
+  await frame.locator("math").waitFor();
+  await button("探索").click();
+  const dialog = frame.getByRole("dialog");
+  const drawer = dialog.getByLabel("地标详情");
+  await dialog.getByRole("button", { name: "概念 · 电势" }).click();
+  await drawer.locator("math").waitFor();
+  assert.equal(await drawer.getByRole("heading", { name: "电势", exact: true }).count(), 1);
+  await drawer.getByRole("button", { name: "高斯定律", exact: true }).click();
+  await drawer.getByRole("heading", { name: "高斯定律", exact: true }).waitFor();
+  assert.equal(await button("概念 · 高斯定律").getAttribute("aria-pressed"), "true");
+  await drawer.getByRole("button", { name: "返回", exact: true }).click();
+  await drawer.getByRole("heading", { name: "电势" }).waitFor();
+  assert.equal(await button("概念 · 电势").getAttribute("aria-pressed"), "true");
+  await button("展开阅读器").click();
+  await drawer.getByRole("button", { name: "并排对照" }).click();
+  await drawer.getByText("原始内容").waitFor();
+  assert.equal(calls.filter((c) => c.name === "dashboard").length, 2);
+  assert.ok(
+    calls.filter((c) => c.name === "dashboard").every((c) => c.arguments.update_focus === false),
+  );
+  await button("收起阅读器").click();
+  await drawer.getByRole("button", { name: "笔记详情与操作" }).click();
+  await frame
+    .getByLabel("笔记详情", { exact: true })
+    .getByRole("button", { name: "边界条件", exact: true })
+    .click();
+  const title = drawer.getByLabel("悬赏问题描述");
+  await title.waitFor();
+  assert.ok((await title.inputValue()).includes("边界条件"));
+  assert.equal(calls.filter((c) => c.name === "app_open_bounty").length, 0);
+  await drawer.getByRole("button", { name: "发布悬赏" }).click();
+  await drawer.waitFor({ state: "detached" });
+  assert.equal(calls.find((c) => c.name === "app_open_bounty")?.arguments.gap_slug, "boundary");
+  assert.equal(
+    calls.filter((c) => c.name === "dashboard").length,
+    2,
+    "a bounty should not reload the hidden note",
+  );
+  await button("切回看板").click();
+  await frame.getByLabel("查找图谱节点").waitFor();
+  assert.equal(await button("缺口 · 边界条件").getAttribute("aria-pressed"), "true");
+  await frame.locator(".global-grid math").waitFor();
+});
+
+test("A large graph windows rows without losing faraway selections, filters or shortcuts", async (t) => {
+  const { page, frame, button, calls } = await workspace(t, mapFixture(311), () => null);
+  const viewport = frame.locator(".graph-canvas");
+  const input = frame.getByLabel("查找图谱节点");
+  await input.waitFor();
+  assert.ok((await viewport.locator("[data-node-id]").count()) <= 40);
+  await viewport.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  const target = button("概念 · 示例 309");
+  await target.waitFor();
+  await button("conway").click();
+  await target.press("m");
+  const canvas = frame.locator("[data-world-canvas]");
+  await canvas.waitFor();
+  const map = frame.getByRole("dialog");
+  await map.getByRole("button", { name: "概念 · 示例 309" }).waitFor();
+  assert.ok((await map.locator("[data-world-id]").count()) < 24);
+  assert.equal(
+    await map.getByRole("button", { name: "conway" }).getAttribute("aria-pressed"),
+    "true",
+  );
+  const navigator = map.getByLabel("地图纵向导航");
+  await navigator.press("Home");
+  await map.locator('[aria-label="地图纵向导航"][aria-valuenow="1"]').waitFor();
+  await navigator.press("ArrowDown");
+  await navigator.locator("[data-selected-marker]").waitFor();
+  await map.locator('[aria-label="地图纵向导航"][aria-valuenow="2"]').waitFor();
+  await navigator.hover();
+  await navigator.getByText(/\/ 311/).waitFor();
+  await navigator.press("Home");
+  await map.getByRole("button", { name: "概念 · 示例 0", exact: true }).waitFor();
+  await canvas.press("/");
+  const search = map.getByLabel("搜索地标");
+  await search.fill("wiki-178");
+  await search.press("Enter");
+  const selected = map.getByRole("button", { name: "概念 · 示例 178", exact: true });
+  await selected.waitFor();
+  assert.equal(await selected.getAttribute("aria-pressed"), "true");
+  await page.keyboard.press("m");
+  await map.waitFor({ state: "detached" });
+  const picked = viewport.locator('[data-row="178"]');
+  await picked.waitFor();
+  assert.ok(
+    await picked.evaluate((el) => {
+      const y = el.getBoundingClientRect().y;
+      const box = el.closest(".graph-canvas").getBoundingClientRect();
+      return (
+        y >= box.y &&
+        y + el.offsetHeight <= box.bottom &&
+        el.getAttribute("aria-pressed") === "true"
+      );
+    }),
+  );
+  await page.keyboard.press("/");
+  await input.fill("示例");
+  await input.press("ArrowUp");
+  await frame.locator('[role="option"][aria-selected="true"]').waitFor();
+  assert.ok(
+    (await frame.locator('[role="option"][aria-selected="true"]').textContent()).includes("310"),
+  );
+  await input.press("Escape");
+  await picked.waitFor();
+  assert.equal(calls.length, 0);
+});
+
+test("Drag, anchored zoom and two-finger pinch do not open notes or displace the anchor", async (t) => {
+  const { page, frame, button, calls } = await workspace(
+    t,
+    { ...mapFixture(), mode: "explore" },
+    () => null,
+    {
+      hasTouch: true,
+      deviceScaleFactor: 2,
+      viewport: { width: 376, height: 780 },
+    },
+  );
+  const map = frame.getByRole("dialog");
+  const target = map.locator("[data-world-id]").nth(3);
+  await target.waitFor();
+  const center = async () => {
+    const box = await target.boundingBox();
+    return [box.x + box.width / 2, box.y + box.height / 2];
+  };
+  const [x, y] = await center();
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 36, y + 26, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForFunction(
+    ([x, y]) => {
+      const el = document
+        .querySelector("iframe")
+        .contentDocument.querySelectorAll("[data-world-id]")[3];
+      return Math.abs(el.offsetLeft - x - 36) < 2 && Math.abs(el.offsetTop - y - 26) < 2;
+    },
+    [x, y],
+  );
+  const [px, py] = await center();
+  const zoom = map.locator(".world-zoom span");
+  await page.mouse.wheel(0, -110);
+  await zoom.filter({ hasNotText: "100%" }).waitFor();
+  const [zx, zy] = await center();
+  assert.ok(Math.abs(zx - px) < 2 && Math.abs(zy - py) < 2);
+  await button("还原为 100% 缩放").click();
+  await map.getByText("100%", { exact: true }).waitFor();
+  await button("重置视角").click();
+  const session = await page.context().newCDPSession(page);
+  const touch = (type, touchPoints) =>
+    session.send("Input.dispatchTouchEvent", { type, touchPoints });
+  const pinch = (r) => [
+    { x: 188 - r, y: 360, id: 1 },
+    { x: 188 + r, y: 360, id: 2 },
+  ];
+  await touch("touchStart", pinch(38));
+  await touch("touchMove", pinch(69));
+  await touch("touchEnd", []);
+  await zoom.filter({ hasNotText: "100%" }).waitFor();
+  assert.ok(parseInt(await zoom.innerText(), 10) > 150);
+  assert.equal(await map.locator("aside").count(), 0);
+  assert.equal(calls.length, 0);
+  await button("重置视角").click();
+  await button("缺口 · 示例 7").tap();
+  const drawer = map.getByLabel("地标详情");
+  await drawer.waitFor();
+  assert.equal(
+    await drawer.evaluate((el) => el.scrollWidth),
+    await drawer.evaluate((el) => el.clientWidth),
+  );
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "detached" });
+  await page.keyboard.press("Escape");
+  await map.waitFor({ state: "detached" });
+});
+
+test("Empty map and reduced-motion mode work without bitmap decoding", async (t) => {
+  const { frame, button, calls } = await workspace(
+    t,
+    { ...data, graph: { nodes: [], edges: [] } },
+    () => null,
+  );
+  await button("探索").waitFor();
+  await frame.locator("body").evaluate(() => {
+    window.createImageBitmap = undefined;
+  });
+  await button("探索").click();
+  await frame.getByText("首篇 Wiki 将在这里落成。").waitFor();
+  assert.equal(
+    await frame.locator("[data-world-canvas]").evaluate((c) => c.getAnimations().length),
+    0,
+  );
+  await button("切回看板").click();
+  await frame.getByText("还没有 Wiki 页面").waitFor();
+  assert.equal(calls.length, 0);
+});
+
+test("Reopening the map restores the camera and lets you follow a road without a server call", async (t) => {
+  const { frame, button, calls } = await workspace(t, mapFixture(), () => null);
+  const map = frame.getByRole("dialog");
+  const selected = map.locator("[aria-pressed=true][data-world-id]");
+  await frame.locator("body").evaluate(() => {
+    const decode = window.createImageBitmap;
+    window.decodedFrames = [];
+    window.createImageBitmap = async function (...args) {
+      const bitmap = await decode.apply(this, args);
+      window.decodedFrames.push([bitmap.width, bitmap.height]);
+      return bitmap;
+    };
+  });
+  await button("探索").click();
+  const canvas = map.locator("canvas");
+  await canvas.press("ArrowDown");
+  await selected.waitFor();
+  assert.equal(await selected.getAttribute("data-world-id"), "concept:wiki-0");
+  const related = map.getByLabel("定位关联地标");
+  assert.equal(await related.locator("option").count(), 3);
+  await related.selectOption("concept:wiki-5");
+  await map.locator('[data-world-id="concept:wiki-5"][aria-pressed=true]').waitFor();
+  const amount = button("还原为 100% 缩放");
+  const before = await amount.innerText();
+  await button("放大").click();
+  await amount.filter({ hasNotText: before }).waitFor();
+  await button("地标名称").click();
+  const zoom = await amount.innerText();
+  const coords = () => selected.evaluate((el) => [el.offsetLeft, el.offsetTop, el.offsetWidth]);
+  const location = await coords();
+  await button("切回看板").click();
+  await map.waitFor({ state: "detached" });
+  assert.equal(await button("概念 · 示例 5").getAttribute("aria-pressed"), "true");
+  await button("探索").click();
+  await selected.waitFor();
+  assert.equal(await amount.innerText(), zoom);
+  assert.deepEqual(await coords(), location);
+  assert.equal(await button("地标名称").getAttribute("aria-pressed"), "false");
+  assert.equal(
+    await frame.locator("body").evaluate(() => window.decodedFrames.length),
+    1,
+    "the two visits share one sprite decode",
+  );
+  assert.equal(calls.length, 0);
+});
+
+test("Map search reaches all matches by page keys and touch in the narrowest pane", async (t) => {
+  const { frame, button, calls } = await workspace(
+    t,
+    { ...mapFixture(311), mode: "explore" },
+    () => null,
+    {
+      hasTouch: true,
+      viewport: { width: 320, height: 624 },
+    },
+  );
+  const search = frame.getByLabel("搜索地标");
+  await search.fill("演示文献");
+  const results = frame.getByRole("listbox", { name: "地标匹配结果" });
+  const option = results.locator('[aria-selected="true"]');
+  await option.waitFor();
+  assert.equal(await option.getAttribute("aria-setsize"), "311");
+  assert.ok((await results.getByRole("option").count()) <= 40);
+  await search.press("PageDown");
+  assert.equal(await option.getAttribute("aria-posinset"), "9");
+  await search.press("PageUp");
+  await search.press("ArrowUp");
+  assert.equal(await option.getAttribute("aria-posinset"), "311");
+  assert.equal(await search.getAttribute("aria-activedescendant"), await option.getAttribute("id"));
+  assert.ok(
+    await option.evaluate((el) => {
+      const rect = el.getBoundingClientRect(),
+        list = el.closest('[role="listbox"]').getBoundingClientRect();
+      return rect.top >= list.top && rect.bottom <= list.bottom && list.right <= innerWidth;
+    }),
+  );
+  await option.tap();
+  const chosen = button("缺口 · 示例 310");
+  await chosen.waitFor();
+  assert.equal(await chosen.getAttribute("aria-pressed"), "true");
+  assert.equal(await frame.getByLabel("地标详情").count(), 0);
+  await search.fill("不匹配");
+  await results.getByRole("status").waitFor();
+  await search.press("Escape");
+  await results.waitFor({ state: "detached" });
+  await chosen.waitFor();
+  assert.equal(calls.length, 0);
+});
+
+test("The gap editor shares an in-memory draft across both surfaces and clears it on publication", async (t) => {
+  const { frame, button, calls } = await workspace(t, data, (name) => {
+    if (name === "app_open_bounty") return { bounty_id: "Q-015", dashboard: data };
+  });
+  const form = frame.getByRole("textbox", { name: "悬赏问题描述" });
+  const citation = frame.getByRole("textbox", { name: "参考出处" });
+  await button("缺口 · 边界条件").click();
+  await form.fill("圆柱的边界如何处理？");
+  await citation.fill("自习讲义 §3");
+  await button("探索").click();
+  await button("缺口 · 边界条件").click();
+  await form.waitFor();
+  assert.equal(await form.inputValue(), "圆柱的边界如何处理？");
+  assert.equal(await citation.inputValue(), "自习讲义 §3");
+  await form.fill("比较两种圆柱边界条件");
+  await button("关闭抽屉").click();
+  await button("切回看板").click();
+  await form.waitFor();
+  assert.equal(await form.inputValue(), "比较两种圆柱边界条件");
+  await button("关闭悬赏编辑").click();
+  await button("缺口 · 边界条件").click();
+  assert.equal(await form.inputValue(), "比较两种圆柱边界条件");
+  assert.deepEqual(calls, []);
+  await button("发布悬赏").click();
+  await form.waitFor({ state: "detached" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].arguments.citation, "自习讲义 §3");
+  await button("缺口 · 边界条件").click();
+  assert.equal(await form.inputValue(), "补充概念页：边界条件");
+  assert.equal(await citation.inputValue(), "");
+});
+
+test("A second host navigation replaces stale drawer state and respects the requested focus", async (t) => {
+  const next = mapFixture(220);
+  const { frame, button, notify, calls } = await workspace(
+    t,
+    { ...data, mode: "explore", focus_slug: gap.slug },
+    () => null,
+  );
+  const ruin = button("缺口 · 边界条件");
+  await ruin.waitFor();
+  assert.equal(await ruin.getAttribute("aria-pressed"), "true");
+  await ruin.click();
+  await frame.getByLabel("地标详情").waitFor();
+  await notify({ ...next, mode: "explore", focus_slug: "wiki/wiki-178.md" });
+  await frame.getByLabel("地标详情").waitFor({ state: "detached" });
+  const selected = button("概念 · 示例 178");
+  await selected.waitFor();
+  assert.equal(await selected.getAttribute("aria-pressed"), "true");
+  await notify({ ...next, mode: "explore", focus_slug: "gap:wiki-219" });
+  await button("缺口 · 示例 219").waitFor();
+  assert.equal(await button("缺口 · 示例 219").getAttribute("aria-pressed"), "true");
+  assert.equal(calls.length, 0);
+});
+
+test("A replay jump gives precedence to search, including off-screen Wiki links in a tablet reader", async (t) => {
+  const fixture = mapFixture(260);
+  const { frame, button, calls, page } = await workspace(
+    t,
+    { ...fixture, mode: "explore" },
+    (name, args) => {
+      if (name === "dashboard") {
+        const { nodes } = fixture.graph;
+        const source = nodes.find((n) => n.path === args.path);
+        const payload = note(source);
+        payload.polished.markdown = "# " + source.label + "\n\n参见 [[wiki-233|跳到远处的笔记]]";
+        return payload;
+      }
+    },
+    { viewport: { width: 740, height: 512 } },
+  );
+  const timeline = frame.getByLabel("回放日期");
+  await timeline.press("Home");
+  await button("缺口 · 示例 259").waitFor();
+  const input = frame.getByLabel("搜索地标");
+  await input.fill("wiki-110");
+  await input.press("Enter");
+  const mid = button("概念 · 示例 110");
+  await mid.waitFor();
+  assert.equal(await mid.getAttribute("aria-pressed"), "true");
+  assert.equal(await timeline.inputValue(), await timeline.getAttribute("max"));
+  await mid.click();
+  const reader = frame.getByLabel("地标详情");
+  await reader.getByRole("button", { name: "跳到远处的笔记" }).click();
+  await reader.getByRole("heading", { name: "示例 233" }).waitFor();
+  assert.equal(
+    await reader.evaluate((el) => el.scrollWidth),
+    await reader.evaluate((el) => el.clientWidth),
+  );
+  await page.keyboard.press("Escape");
+  await reader.waitFor({ state: "detached" });
+  const last = button("概念 · 示例 233");
+  await last.waitFor();
+  assert.equal(await last.getAttribute("aria-pressed"), "true");
+  assert.ok(
+    await last.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return r.left >= 0 && r.right <= innerWidth && r.top >= 64 && r.bottom <= innerHeight - 80;
+    }),
+  );
+  assert.equal(calls.length, 2);
+});
+
+test("The map reuses short pans and does not leave holes in the viewport", async (t) => {
+  const { page, frame, button } = await workspace(t, mapFixture(300), () => null, {
+    deviceScaleFactor: 2,
+  });
+  await button("探索").click();
+  const canvas = frame.locator("[data-world-canvas]");
+  await canvas.waitFor();
+  await page.mouse.move(512, 690);
+  const bounds = async () =>
+    canvas.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return (
+        r.left <= 0.5 &&
+        r.top <= 0.5 &&
+        r.right >= innerWidth - 0.5 &&
+        r.bottom >= innerHeight - 0.5
+      );
+    });
+  await canvas.evaluate((el) => {
+    const original = el.getContext.bind(el);
+    window.repaints = 0;
+    el.getContext = (...args) => {
+      window.repaints++;
+      return original(...args);
+    };
+  });
+  await page.mouse.down();
+  for (let i = 1; i <= 20; i++) {
+    await page.mouse.move(512, 690 - i * 21);
+    await canvas.evaluate(() => new Promise(requestAnimationFrame));
+    assert.ok(await bounds());
+  }
+  await page.mouse.up();
+  const count = await canvas.evaluate(() => window.repaints);
+  assert.ok(count > 0 && count < 6, "420 px of panning uses " + count + " full repaints");
+  await canvas.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  assert.equal(await canvas.evaluate(() => window.repaints), count);
+  await button("放大").click();
+  await frame.locator(".world-ratio").filter({ hasNotText: "100%" }).waitFor();
+  assert.ok(await bounds());
+});
+
+test("On short and narrow screens, controls leave space for labels and tooltip citations", async (t) => {
+  const { page, frame, button } = await workspace(
+    t,
+    { ...mapFixture(), mode: "explore" },
+    () => null,
+  );
+  const map = frame.getByRole("dialog");
+  for (const [width, height] of [
+    [684, 465],
+    [625, 350],
+    [375, 800],
+    [320, 390],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await button("重置视角").click();
+    const first = button("概念 · 示例 0");
+    await first.hover();
+    await map.locator(".world-tip").waitFor();
+    const clipped = await map.evaluate((el) => {
+      const rect = (e) => e.getBoundingClientRect();
+      const hud = Array.from(el.querySelectorAll(".world-glass"), rect).filter((r) => r.width);
+      return Array.from(el.querySelectorAll(".world-label,.world-tip"))
+        .filter((node) => {
+          const r = rect(node);
+          return (
+            r.left < 0 ||
+            r.top < 0 ||
+            r.right > innerWidth ||
+            r.bottom > innerHeight ||
+            hud.some(
+              (h) => r.left < h.right && r.right > h.left && r.top < h.bottom && r.bottom > h.top,
+            )
+          );
+        })
+        .map((node) => node.textContent);
+    });
+    assert.deepEqual(clipped, [], width + " × " + height);
+  }
+});
+
+test("Moving past a chip does not change the graph. Dwell, scroll and selection behave independently", async (t) => {
+  const { page, frame, button } = await workspace(t, data, () => null);
+  const paths = frame.locator(".graph-canvas path");
+  const weights = () =>
+    paths.evaluateAll((nodes) => nodes.map((n) => n.getAttribute("stroke-width")));
+  const day = frame.getByRole("button", { name: /2026-12-14 · xavier/ });
+  await paths.first().waitFor({ state: "attached" });
+  const rest = await weights();
+  assert.ok(rest.every((w) => w === "1.4"));
+  await button("概念 · 电势").hover();
+  await page.mouse.move(1, 1);
+  await page.waitForTimeout(290);
+  assert.deepEqual(await weights(), rest);
+  await day.hover();
+  await page.mouse.move(1, 1);
+  await page.waitForTimeout(280);
+  assert.equal(await frame.getByRole("tooltip").count(), 0);
+  await day.hover();
+  await frame.getByRole("tooltip").waitFor();
+  await day.dispatchEvent("wheel");
+  await frame.getByRole("tooltip").waitFor({ state: "detached" });
+  await button("概念 · 电势").hover();
+  await paths.first().evaluate(
+    (p) =>
+      new Promise((resolve, reject) => {
+        if (p.getAttribute("stroke-width") === "2") return resolve();
+        const observer = new MutationObserver(() => {
+          if (p.getAttribute("stroke-width") === "2") {
+            observer.disconnect();
+            resolve();
+          }
+        });
+        observer.observe(p, { attributes: true });
+        setTimeout(() => {
+          observer.disconnect();
+          reject(new Error("no hover preview"));
+        }, 1200);
+      }),
+  );
+  await button("缺口 · 边界条件").click();
+  const pinned = await weights();
+  await button("概念 · 高斯定律").hover();
+  await page.waitForTimeout(290);
+  assert.deepEqual(await weights(), pinned);
+  assert.equal(await button("缺口 · 边界条件").getAttribute("aria-pressed"), "true");
+  assert.equal(await frame.getByText(/人在学|像素探索/).count(), 0);
+  assert.equal(await frame.getByText("CoLib", { exact: true }).count(), 1);
+});
+
+const sharedBounty = {
+  id: "Q-012",
+  title: "如何利用高斯定律确定电势？",
+  status: "claimed",
+  author_id: "yukawa",
+  created_at: data.today,
+  claimants: ["xavier"],
+  reward: "milk_tea",
+  citation: "《教材第1册》§1, p.1",
+};
+const tickets = (entry = sharedBounty) => ({
+  ...data,
+  viewer_id: "conway",
+  can_manage_bounties: true,
+  bounties: [entry],
+});
+function bountyHost(compact = false) {
+  let entry = structuredClone(sharedBounty);
+  return {
+    tool: async (name, args) => {
+      if (name === "dashboard") return tickets(entry);
+      if (name !== "app_bounty" || args.bounty_id !== entry.id) return;
+      if (args.action === "status") return { bounty: entry };
+      if (!["claim", "release"].includes(args.action)) return;
+      entry = { ...entry, claimants: args.action === "claim" ? ["xavier", "conway"] : ["xavier"] };
+      return compact
+        ? {
+            bounty: entry,
+            latest_receipt: {
+              commit_hash: "a1b2c3d",
+              member_id: "conway",
+              text: "悬赏更新",
+              reverted: false,
+            },
+          }
+        : { dashboard: tickets(entry) };
+    },
+    solve: () => {
+      entry = {
+        ...entry,
+        status: "solved",
+        solved_at: "2026-12-15T14:38:00Z",
+        solved_by: "conway",
+        resolution: "已验证电势差与积分路径无关，见《教材第1册》§1, p.1",
+        solution_slug: "potential",
+      };
+    },
+  };
+}
+
+test("Only the detail can claim, another member stays after release, and context-only hosts offer a copyable review", async (t) => {
+  const sim = bountyHost();
+  const { page, frame, button, calls, ui, notify } = await workspace(t, tickets(), sim.tool, {
+    host: { name: "Codex", capabilities: { updateModelContext: { text: {} } } },
+    viewport: { width: 325, height: 720 },
+  });
+  const tile = frame.locator('[data-bounty="Q-012"]');
+  await tile.click();
+  const dialog = frame.getByRole("dialog", { name: "悬赏详情 Q-012" });
+  await dialog.getByText("奶茶").waitFor();
+  await dialog.getByText("1 人解答中").waitFor();
+  assert.equal(await button("请 Agent 验收").count(), 0);
+  assert.ok(calls.every((c) => c.arguments.action === "status"));
+  assert.equal(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+  await button("一起接榜").click();
+  await dialog.getByText("2 人解答中").waitFor();
+  await button("请 Agent 验收").click();
+  const text = await frame.getByLabel("Agent 指令").inputValue();
+  assert.match(text, /Q-012.+证据不足.+确认.+resolution/);
+  assert.equal(ui.filter((c) => c.method !== "ui/initialize").length, 0);
+  await button("复制指令").click();
+  await page.keyboard.press("Escape");
+  await dialog.getByText("2 人解答中").waitFor();
+  await notify({ commit: "abc", mode: "commit" });
+  await button("退出接榜").click();
+  await button("取消").click();
+  assert.equal(calls.filter((c) => c.arguments.action === "release").length, 0);
+  await button("退出接榜").click();
+  await button("确认退出").click();
+  await dialog.getByText("1 人解答中").waitFor();
+  await dialog.getByText("xavier", { exact: true }).waitFor();
+  await button("关闭悬赏详情").click();
+  assert.ok(await tile.evaluate((el) => el === document.activeElement));
+  assert.deepEqual(
+    calls.filter((c) => c.arguments.action !== "status").map((c) => c.arguments.action),
+    ["claim", "release"],
+  );
+  await button("更多悬赏").click();
+  await tile.click();
+  await button("一起接榜").waitFor();
+});
+
+test("Codex display negotiation, explicit message handoff, live review receipt and no confetti on history", async (t) => {
+  const sim = bountyHost(true);
+  const { page, frame, button, calls, ui, send } = await workspace(
+    t,
+    { ...tickets(), mode: "overview" },
+    sim.tool,
+    {
+      reducedMotion: "no-preference",
+      host: {
+        name: "Codex",
+        capabilities: { message: { text: {} } },
+        context: {
+          theme: "dark",
+          displayMode: "inline",
+          availableDisplayModes: ["inline", "fullscreen"],
+        },
+        respond: (method, params) =>
+          method === "ui/request-display-mode" ? { mode: params.mode } : {},
+      },
+    },
+  );
+  await button("全屏查看").click();
+  await button("退出全屏").waitFor();
+  assert.deepEqual(ui[0].params.appCapabilities.availableDisplayModes, ["inline", "fullscreen"]);
+  await frame.locator(".global-grid").waitFor();
+  await frame.locator("html.dark").waitFor();
+  await send({ method: "ui/notifications/host-context-changed", params: { theme: "light" } });
+  await frame.locator("html:not(.dark)").waitFor();
+  await frame.locator(".global-grid").waitFor();
+  await button("更多书籍").click();
+  await send({
+    method: "ui/notifications/host-context-changed",
+    params: { displayMode: "inline" },
+  });
+  await button("返回看板").click();
+  await button("全屏查看").waitFor();
+  assert.equal(await frame.locator(".global-grid").count(), 0);
+  await send({
+    method: "ui/notifications/host-context-changed",
+    params: { displayMode: "fullscreen" },
+  });
+  await frame.locator(".global-grid").waitFor();
+  const tile = frame.locator('[data-bounty="Q-012"]');
+  await tile.click();
+  await button("一起接榜").click();
+  const stamp = frame.locator(".bounty-joined");
+  await stamp.waitFor();
+  assert.equal(await stamp.innerText(), "已接榜");
+  assert.equal(calls.filter((c) => c.arguments.action === "status").length, 1);
+  assert.equal(await stamp.evaluate((el) => getComputedStyle(el).animationName), "ticket-press");
+  assert.equal(await stamp.locator(".stamp-ring i").count(), 10);
+  await button("请 Agent 验收").click();
+  await frame.getByText("已发给当前对话").waitFor();
+  const messages = ui.filter((c) => c.method === "ui/message");
+  assert.equal(messages.length, 1);
+  assert.match(messages[0].params.content[0].text, /Q-012.+确认.+resolution/);
+  assert.ok(calls.every((c) => c.name === "app_bounty" && c.arguments.action !== "solve"));
+  assert.equal(await frame.locator(".bounty-burst").count(), 0);
+  sim.solve();
+  const hosted = page.frames().find((f) => f.url() === origin + "panel");
+  await hosted.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await frame.locator(".bounty-burst > *").first().waitFor({ state: "attached" });
+  assert.equal(await stamp.count(), 0);
+  assert.equal(await frame.locator(".bounty-stamp").innerText(), "已解决");
+  await frame.getByText("解答 · 电势").waitFor();
+  await button("关闭悬赏详情").click();
+  await tile.click();
+  await frame.getByText(/已验证电势差/).waitFor();
+  assert.equal(await frame.locator(".bounty-burst").count(), 0);
+  assert.equal(await button("请 Agent 验收").count(), 0);
+  await button("关闭悬赏详情").click();
+  await button("退出全屏").click();
+  await button("全屏查看").waitFor();
+  assert.equal(await frame.locator(".global-grid").count(), 0);
+  assert.equal(calls.filter((c) => c.name === "dashboard").length, 1);
+});
+
+test("Read-only Pages shows rewards in details but never claims, reviews or sends messages", async (t) => {
+  const page = await browser.newPage({ viewport: { width: 420, height: 720 } });
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  await page.setContent(
+    pages.replace(
+      'type="application/json">{}</script>',
+      'type="application/json">' + JSON.stringify(tickets()) + "</script>",
+    ),
+  );
+  await page.locator('[data-bounty="Q-012"]').click();
+  const detail = page.getByRole("dialog");
+  await detail.getByText("奶茶").waitFor();
+  assert.equal(await detail.getByRole("button", { name: /接榜|验收|讨论/ }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: /^下载《/ }).count(), 0);
+  await page.keyboard.press("Escape");
+  await detail.waitFor({ state: "detached" });
+});
+
+test("A linked gap on both graph and map leads to the existing ticket without publishing or claiming", async (t) => {
+  const ticket = { ...sharedBounty, gap_slug: "boundary" };
+  const { frame, page, button, calls } = await workspace(t, tickets(ticket), (name, args) =>
+    name === "app_bounty" && args.action === "status" ? { bounty: ticket } : undefined,
+  );
+  const linked = frame.getByRole("region", { name: "相关悬赏" });
+  const dialog = frame.getByRole("dialog", { name: "悬赏详情 Q-012" });
+  await button("缺口 · 边界条件").click();
+  await linked.getByText(ticket.title).click();
+  await dialog.getByText("奶茶").waitFor();
+  await button("关闭悬赏详情").click();
+  await button("另提一个问题").click();
+  await button("甜点").click();
+  await button("关闭悬赏编辑").click();
+  await button("探索").click();
+  await button("缺口 · 边界条件").click();
+  await linked.getByText(ticket.title).click();
+  await button("一起接榜").waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await frame.getByLabel("地标详情").waitFor();
+  await button("另提一个问题").click();
+  assert.equal(await button("甜点").getAttribute("aria-pressed"), "true");
+  assert.ok(calls.every((c) => c.arguments.action === "status"));
+});
+
+test("Large library keeps a bounded list, supports mixed filters, and restores the same place after reading", async (t) => {
+  const books = Array.from({ length: 248 }, (_, i) => ({
+    id: "class-" + (i + 1),
+    title: ["电磁学教材", "相对论讲义", "综述论文", "期末资料"][i % 4] + " 第" + (i + 1) + "册",
+    kind: ["book", "lecture", "paper", "other"][i % 4],
+    pages: 3,
+    updated: "2026-12-15",
+    uploader_id: members[Math.floor(i / 4) % 2].id,
+    readers: [],
+  }));
+  const sheet = await browser.newPage();
+  await sheet.setContent("<h1>Test lecture</h1>");
+  const pdf = (await sheet.pdf()).toString("base64");
+  await sheet.close();
+  const { page, frame, button, calls, notify } = await workspace(
+    t,
+    { ...data, viewer_id: "conway", books },
+    (name, args) => {
+      if (name === "dashboard")
+        return {
+          mode: "pdf",
+          title: books.find((b) => b.id === args.book_slug).title,
+          book_slug: args.book_slug,
+          page: args.page || 1,
+          total_pages: 3,
+          chapters: [],
+          updated: "2026-12-15",
+          members,
+        };
+      if (name === "app_pdf_page") return { pdf_base64: pdf, page: args.page };
+    },
+    { viewport: { width: 345, height: 625 } },
+  );
+  await button("更多书籍").waitFor();
+  assert.equal(await frame.locator("button[data-volume]").count(), 3);
+  await button("更多书籍").click();
+  const panel = page.frames().find((f) => f.url() === origin + "panel");
+  await frame.getByText("248 本馆藏").waitFor();
+  assert.equal(await frame.locator("button[data-volume]").count(), 10);
+  await button("讲义").click();
+  await frame.getByLabel("按上传者筛选").selectOption("conway");
+  await frame.getByText("31 条结果").waitFor();
+  assert.ok(await frame.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await button("下一组书籍").click();
+  await frame.getByText("第 2 / 4 页").waitFor();
+  const target = frame.locator("button[data-volume]").nth(7);
+  await target.scrollIntoViewIfNeeded();
+  const id = await target.getAttribute("data-volume");
+  const before = await panel.evaluate(() => window.scrollY);
+  assert.equal(calls.length, 0);
+  await target.click();
+  await frame.locator('[data-pdf-page][aria-current="page"] canvas:visible').waitFor();
+  await button("下一页").click();
+  await frame.locator('[data-pdf-page="2"][aria-current="page"]').waitFor();
+  assert.equal(await frame.getByLabel("页码", { exact: true }).inputValue(), "2");
+  await frame.locator('[data-pdf-page][aria-current="page"] canvas:visible').waitFor();
+  await button("返回").click();
+  await frame.getByText("第 2 / 4 页").waitFor();
+  assert.equal(await target.getAttribute("data-volume"), id);
+  assert.match(await target.getAttribute("aria-label"), /^续读.*第 2 页/);
+  assert.equal(await target.evaluate((el) => el === document.activeElement), true);
+  assert.ok(Math.abs(before - (await panel.evaluate(() => window.scrollY))) < 6);
+  await button("清除筛选").click();
+  await frame.getByLabel("查找馆藏").fill("ＣＬＡＳＳ－" + id.split("-")[1] + " @conway 课件");
+  await frame.getByText("1 条结果").waitFor();
+  await frame.getByLabel("查找馆藏").press("Enter");
+  await frame.locator('[data-pdf-page="2"][aria-current="page"]').waitFor();
+  assert.equal(await frame.getByLabel("页码", { exact: true }).inputValue(), "2");
+  assert.equal(calls.filter((c) => c.name === "dashboard").at(-1).arguments.page, 2);
+  await page.keyboard.press("Escape");
+  await frame.getByText("1 条结果").waitFor();
+  await page.keyboard.press("Escape");
+  await button("最近阅读").click();
+  await frame.getByText("1 条结果").waitFor();
+  await button("返回看板").click();
+  await button("更多书籍").waitFor();
+  assert.ok(await button("更多书籍").evaluate((el) => el === document.activeElement));
+  assert.equal(await frame.locator("button[data-volume]").first().getAttribute("data-volume"), id);
+  const changed = books.map((book) => (book.id === id ? { ...book, updated: "2026-12-16" } : book));
+  await notify({ ...data, viewer_id: "conway", books: changed });
+  await frame.locator('button[data-volume="' + id + '"][aria-label^="预览"]').waitFor();
+  await notify({ ...data, viewer_id: "xavier", books });
+  await button("更多书籍").click();
+  assert.equal(await button("最近阅读").count(), 0);
+  assert.equal(await frame.getByRole("button", { name: /^续读《/ }).count(), 0);
+});
+
+test("Many archived bounties paginate locally, filter participants, and search the agent's conclusion", async (t) => {
+  const bounties = Array.from({ length: 161 }, (_, i) => ({
+    ...sharedBounty,
+    id: "Q-" + (i + 101),
+    title: "电磁学讨论 第" + i + "题",
+    status: "solved",
+    solved_by: "yukawa",
+    resolution: "用高斯面检验，记录编号 R" + (900 + i),
+    claimants: i % 2 ? ["xavier"] : ["conway"],
+  }));
+  const { frame, page, button, calls } = await workspace(
+    t,
+    { ...data, bounties },
+    () => undefined,
+    { viewport: { width: 340, height: 720 } },
+  );
+  await button("更多悬赏").click();
+  await frame.getByText("161 条悬赏").waitFor();
+  const tiles = frame.locator("[data-bounty]");
+  assert.equal(await tiles.count(), 12);
+  await button("第 1 / 14 页").click();
+  const jump = frame.getByLabel("输入页码");
+  await jump.fill("14");
+  await jump.press("Enter");
+  await button("第 14 / 14 页").waitFor();
+  assert.equal(await tiles.count(), 5);
+  await button("xavier").click();
+  await frame.getByText("80 条结果").waitFor();
+  await button("第 1 / 7 页").waitFor();
+  await page.keyboard.press("/");
+  const field = frame.getByLabel("查找悬赏");
+  assert.ok(await field.evaluate((el) => el === document.activeElement));
+  await field.fill("Ｒ９０１ 高斯面 @xavier 奶茶");
+  await frame.getByText("1 条结果").waitFor();
+  await field.evaluate((el) =>
+    el.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true }),
+    ),
+  );
+  assert.equal(await frame.getByRole("dialog").count(), 0);
+  await field.press("Enter");
+  await frame.getByRole("dialog", { name: "悬赏详情 Q-102" }).waitFor();
+  await page.keyboard.press("Escape");
+  await frame.getByRole("dialog").waitFor({ state: "detached" });
+  await page.keyboard.press("Escape");
+  await frame.getByText("80 条结果").waitFor();
+  await page.keyboard.press("Escape");
+  await button("第 1 / 14 页").waitFor();
+  await page.keyboard.press("Escape");
+  await button("更多悬赏").waitFor();
+  assert.equal(calls.length, 0);
+});
+
+test("Sidebar history shares the same links and restores host results without loading them again", async (t) => {
+  const { frame, page, button, calls, notify } = await workspace(
+    t,
+    { ...data, mode: "overview" },
+    (name, args) => {
+      if (name === "dashboard") return note(args.path === gauss.path ? gauss : potential);
+    },
+    { viewport: { width: 375, height: 630 } },
+  );
+  await button("概念 · 电势").click();
+  const wikiLink = frame.locator(".reading-body").getByRole("button", { name: "高斯定律" });
+  await wikiLink.click();
+  await frame.getByRole("heading", { name: "高斯定律" }).first().waitFor();
+  await page.keyboard.press("Escape");
+  await frame.getByRole("heading", { name: "电势" }).first().waitFor();
+  await button("返回").click();
+  await button("概念 · 电势").waitFor();
+  assert.equal(calls.length, 2);
+  assert.ok(await button("概念 · 电势").evaluate((el) => el === document.activeElement));
+  const preset = note(potential);
+  preset.polished.markdown += "\n\n宿主直接提供的正文。";
+  await notify(preset);
+  await frame.getByText("宿主直接提供的正文。").waitFor();
+  await wikiLink.click();
+  await frame.getByRole("heading", { name: "高斯定律" }).first().waitFor();
+  await button("返回").click();
+  await frame.getByText("宿主直接提供的正文。").waitFor();
+  assert.equal(calls.length, 2);
+  await notify({
+    ...preset,
+    polished: { ...preset.polished, markdown: "# 电势\n\n宿主更新后的文字。" },
+  });
+  await frame.getByText("宿主更新后的文字。").waitFor();
+  assert.equal(calls.length, 2);
+});
+
+test("Preview from a scrolled dashboard returns to the same book on both sidebar and global layouts", async (t) => {
+  const sheet = await browser.newPage();
+  await sheet.setContent("<h1>Sample</h1>");
+  const pdf = (await sheet.pdf()).toString("base64");
+  await sheet.close();
+  const { frame, page, button, calls, notify } = await workspace(
+    t,
+    { ...data, mode: "overview", viewer_id: "conway" },
+    (name, args) => {
+      if (name === "dashboard")
+        return {
+          mode: "pdf",
+          title: "教材",
+          book_slug: args.book_slug,
+          page: args.page || 1,
+          total_pages: 2,
+          chapters: [],
+          members,
+        };
+      if (name === "app_pdf_page") return { pdf_base64: pdf, page: args.page };
+    },
+    { viewport: { width: 345, height: 590 } },
+  );
+  const panel = page.frames().find((f) => f.url() === origin + "panel");
+  for (const mode of ["overview", "global"]) {
+    if (mode === "global") {
+      await notify({ ...data, viewer_id: "conway" });
+      await frame.locator(".global-grid").waitFor();
+    }
+    const book = frame.locator('button[data-volume="book-2"]');
+    await book.scrollIntoViewIfNeeded();
+    const before = await panel.evaluate(() => window.scrollY);
+    assert.ok(before > 100);
+    await book.click();
+    await frame.locator('[data-pdf-page][aria-current="page"] canvas:visible').waitFor();
+    assert.equal(await panel.evaluate(() => window.scrollY), 0);
+    if (mode === "overview") await button("下一页").click();
+    await frame.locator('[data-pdf-page="2"][aria-current="page"]').waitFor();
+    assert.equal(await frame.getByLabel("页码", { exact: true }).inputValue(), "2");
+    await frame.locator('[data-pdf-page][aria-current="page"] canvas:visible').waitFor();
+    await button("返回").click();
+    await book.waitFor();
+    assert.ok(await book.evaluate((el) => el === document.activeElement));
+    assert.ok(Math.abs(before - (await panel.evaluate(() => window.scrollY))) < 6);
+  }
+  assert.deepEqual(
+    calls.filter((c) => c.name === "dashboard").map((c) => c.arguments.page),
+    [undefined, 2],
+  );
+});
+
+test("Pages catalogue never exposes private PDF actions or reading positions", async (t) => {
+  const page = await browser.newPage({ viewport: { width: 320, height: 520 } });
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  const books = Array.from({ length: 115 }, (_, i) => ({
+    ...data.books[0],
+    id: "class-" + i,
+    title: "期末讲义 " + i,
+  }));
+  await page.setContent(
+    pages.replace(
+      'type="application/json">{}</script>',
+      'type="application/json">' + JSON.stringify({ ...data, books }) + "</script>",
+    ),
+  );
+  await page.getByRole("button", { name: "更多书籍" }).click();
+  await page.getByText("115 本馆藏").waitFor();
+  await page.getByLabel("查找馆藏").fill("讲义 113");
+  await page.getByText("期末讲义 113").waitFor();
+  assert.equal(await page.getByRole("button", { name: /^下载|预览|续读|最近阅读/ }).count(), 0);
+  assert.ok(await page.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "更多书籍" }).waitFor();
+});
+
+test("A host refusing a chat handoff leaves a manual instruction, and reduced motion skips the spray", async (t) => {
+  const sim = bountyHost();
+  const { frame, page, button, ui } = await workspace(t, tickets(), sim.tool, {
+    host: {
+      name: "Codex",
+      capabilities: { message: { text: {} } },
+      respond: (method) => (method === "ui/message" ? { isError: true } : {}),
+    },
+  });
+  await frame.locator('[data-bounty="Q-012"]').click();
+  await button("一起接榜").click();
+  await button("请 Agent 验收").click();
+  await frame.getByLabel("Agent 指令").waitFor();
+  assert.equal(await frame.getByText("已发给当前对话").count(), 0);
+  assert.equal(ui.filter((c) => c.method === "ui/message").length, 1);
+  await page.keyboard.press("Escape");
+  sim.solve();
+  await page
+    .frames()
+    .find((f) => f.url() === origin + "panel")
+    .evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await frame.getByText("解答 · 电势").waitFor();
+  assert.equal(await frame.locator(".bounty-burst > *").count(), 0);
+});
+
+test("Host can open a scoped catalogue and a specific question without a write or a second dashboard lookup", async (t) => {
+  const sim = bountyHost();
+  const initial = { ...tickets(), mode: "library", search_query: "教材 第6册" };
+  const { frame, button, notify, calls } = await workspace(t, initial, sim.tool, {
+    viewport: { width: 350, height: 625 },
+  });
+  const query = frame.getByLabel("查找馆藏");
+  await query.waitFor();
+  assert.equal(await query.inputValue(), "教材 第6册");
+  await frame.locator('[data-volume="book-5"]').waitFor();
+  assert.equal(await frame.locator("[data-volume]").count(), 1);
+  await notify({ ...initial, search_query: "第4册" });
+  await frame.locator('[data-volume="book-3"]').waitFor();
+  assert.equal(await query.inputValue(), "第4册");
+  await button("返回看板").click();
+  await button("更多书籍").click();
+  assert.equal(await query.inputValue(), "");
+  await notify({ ...tickets(), mode: "bounties", focus_bounty_id: "Q-012" });
+  const detail = frame.getByRole("dialog", { name: "悬赏详情 Q-012" });
+  await detail.getByText("1 人解答中").waitFor();
+  await button("关闭悬赏详情").click();
+  await frame.getByRole("heading", { name: "悬赏大厅" }).waitFor();
+  await button("返回").click();
+  await button("更多悬赏").waitFor();
+  assert.ok(calls.every((c) => c.name === "app_bounty" && c.arguments.action === "status"));
+});
+
+const longParagraphs = Array.from(
+  { length: 75 },
+  (_, i) => "在介质的分界面上，平行于表面的电场分量连续。第 " + (1 + i) + " 步。",
+).join("\n\n");
+const snapScroll = (where) => where.evaluate((el) => el.scrollTop);
+const scrollTo = (where, y) =>
+  where.evaluate((el, y) => {
+    el.scrollTop = y;
+    return new Promise((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => done(el.scrollTop))),
+    );
+  }, y);
+async function swipe(page, target, dx, dy = 0) {
+  const client = await page.context().newCDPSession(page);
+  try {
+    const box = await target.boundingBox();
+    const dispatch = (type, t) =>
+      client.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints:
+          type === "touchEnd"
+            ? []
+            : [
+                {
+                  x: box.x + box.width / 2 + (t - 0.5) * dx,
+                  y: box.y + box.height / 2 + (t - 0.5) * dy,
+                  radiusX: 3,
+                  radiusY: 3,
+                  force: 0.7,
+                },
+              ],
+      });
+    await dispatch("touchStart", 0);
+    for (let step = 1; step <= 5; step++) await dispatch("touchMove", step / 5);
+    await dispatch("touchEnd", 1);
+  } finally {
+    await client.detach();
+  }
+}
+
+test("The reader keeps all edges fixed and retains three independent positions when raw replies arrive out of order", async (t) => {
+  let release;
+  const first = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { frame, button, page, calls } = await workspace(
+    t,
+    data,
+    async (name, args) => {
+      if (name === "dashboard") {
+        const root = args.path === potential.path;
+        const result = note(root ? potential : gauss);
+        result.polished.markdown += "\n\n" + longParagraphs;
+        if (root) result.polished.citations = ["《教材第1册》 §1, p.2", "《找不到的书》 §7, p.4"];
+        return result;
+      }
+      if (name === "app_raw_note") {
+        const source = sources.find((s) => s.path === args.path);
+        if (source === sources[0]) await first;
+        return { ...source, markdown: "# " + source.member_id + " 的演算\n\n" + longParagraphs };
+      }
+    },
+    { viewport: { width: 1360, height: 900 } },
+  );
+  const version = (name) => frame.getByRole("tab", { name, exact: true });
+  const pixels = async () =>
+    frame.locator(".note-reader").evaluate((el) => {
+      const box = (sel) => {
+        const bound = [...el.querySelectorAll(sel)]
+          .find((e) => e.clientHeight)
+          ?.getBoundingClientRect();
+        return [bound.x, bound.y, bound.width, bound.height];
+      };
+      return ["h1", "[role=tablist]", ".note-paper", ".note-body"].map(box);
+    });
+  const body = frame.locator(".note-body:visible");
+  await button("概念 · 电势").click();
+  await version("润色笔记").waitFor();
+  const start = await pixels();
+  assert.ok(start[2][2] > 525 && start[2][2] < 528);
+  assert.equal(await frame.getByText(/概念 · \d+ 缺口|^关联$/).count(), 0);
+  assert.equal(await frame.getByRole("tab", { name: "并排对照" }).count(), 0);
+  assert.equal(await frame.getByText(potential.path).count(), 0);
+  assert.equal(await scrollTo(body, 313), 313);
+  await version("原始笔记").click();
+  await frame.getByRole("status").filter({ hasText: "原稿" }).waitFor();
+  assert.deepEqual(await pixels(), start);
+  const author = frame.getByLabel("选择原始笔记");
+  await author.selectOption(sources[1].path);
+  await body.getByText("conway 的演算").waitFor();
+  assert.deepEqual(await pixels(), start);
+  await scrollTo(body, 512);
+  release();
+  await author.selectOption(sources[0].path);
+  await body.getByText("xavier 的演算").waitFor();
+  await scrollTo(body, 713);
+  await author.selectOption(sources[1].path);
+  assert.equal(await snapScroll(body), 512);
+  await version("润色笔记").click();
+  assert.equal(await snapScroll(body), 313);
+  await version("原始笔记").click();
+  assert.equal(await snapScroll(body), 512);
+  await author.selectOption(sources[0].path);
+  assert.equal(await snapScroll(body), 713);
+  assert.equal(calls.filter((c) => c.name === "app_raw_note").length, 2);
+  await button("笔记详情与操作").click();
+  const menu = frame.locator("[data-note-menu]");
+  await menu.getByText(sources[0].path).waitFor();
+  await menu.getByRole("button", { name: "高斯定律", exact: true }).click();
+  await frame.getByRole("heading", { name: "高斯定律", exact: true }).waitFor();
+  await button("返回").click();
+  await body.getByText("xavier 的演算").waitFor();
+  assert.equal(await snapScroll(body), 713);
+  assert.equal(calls.length, 4);
+  await button("并排对照").click();
+  assert.equal(await body.count(), 2);
+  assert.equal(await snapScroll(body.first()), 313);
+  assert.equal(await snapScroll(body.last()), 713);
+  await button("并排对照").click();
+  await page.setViewportSize({ width: 375, height: 750 });
+  await button("并排对照").waitFor({ state: "detached" });
+  const narrow = await pixels();
+  await version("润色笔记").click();
+  assert.deepEqual(await pixels(), narrow);
+  assert.equal(await frame.locator("html").evaluate((el) => el.scrollWidth), 375);
+});
+
+test("Touch, trackpad and reading keys navigate notes without intercepting code scrolling or diagonal strokes", async (t) => {
+  const start = note(potential);
+  start.polished.markdown =
+    "# 电势\n\n~~~txt\n" + "0123456789".repeat(17) + "\n~~~\n\n" + longParagraphs;
+  const { frame, page, button, calls } = await workspace(
+    t,
+    { ...data, mode: "overview" },
+    (name) => {
+      if (name === "dashboard") return start;
+      if (name === "app_raw_note")
+        return { ...sources[0], markdown: "# 原始推导\n\n" + longParagraphs };
+    },
+    {
+      hasTouch: true,
+      viewport: { width: 375, height: 758 },
+      host: { name: "Antigravity", context: { theme: "dark" } },
+    },
+  );
+  await button("概念 · 电势").tap();
+  const wiki = frame.getByRole("region", { name: "润色笔记正文" });
+  const raw = frame.getByRole("region", { name: "原始笔记正文" });
+  await wiki.waitFor();
+  const code = wiki.locator("pre");
+  assert.ok(await code.evaluate((el) => el.scrollWidth > el.clientWidth));
+  await swipe(page, code, -148);
+  assert.equal(await wiki.isVisible(), true);
+  await wiki.press("PageDown");
+  const y = await snapScroll(wiki);
+  assert.ok(y > 270);
+  await wiki.press("PageUp");
+  assert.equal(await snapScroll(wiki), 0);
+  await wiki.press("Space");
+  assert.equal(await snapScroll(wiki), y);
+  await swipe(page, wiki, -134, -6);
+  await raw.getByText("原始推导").waitFor();
+  await swipe(page, raw, 145, 5);
+  await wiki.waitFor();
+  assert.equal(await snapScroll(wiki), y);
+  await wiki.dispatchEvent("wheel", { deltaX: 75, deltaY: 68 });
+  assert.ok(await wiki.isVisible());
+  await wiki.hover();
+  await page.mouse.wheel(102, 2);
+  await raw.waitFor();
+  await raw.press("ArrowLeft");
+  await wiki.waitFor();
+  await page.keyboard.press("ArrowRight");
+  await raw.waitFor();
+  await page.keyboard.press("PageDown");
+  assert.ok((await snapScroll(raw)) > 250);
+  assert.equal(calls.filter((c) => c.name === "app_raw_note").length, 1);
+  assert.equal(await frame.locator("html").evaluate((el) => el.scrollWidth), 375);
+});
+
+async function samplePdf({ width = "450px", height = "640px" } = {}) {
+  const sheet = await browser.newPage();
+  try {
+    await sheet.setContent("<h1>PDF</h1><p>Notes</p>");
+    return (await sheet.pdf({ width, height, pageRanges: "1" })).toString("base64");
+  } finally {
+    await sheet.close();
+  }
+}
+
+const pdfPayload = (total, page = 1) => ({
+  mode: "pdf",
+  book_slug: "book-0",
+  title: "教材第1册",
+  viewer_id: "conway",
+  page,
+  total_pages: total,
+  members,
+  chapters: [],
+});
+const pdfAt = (frame, n) =>
+  frame.locator('[data-pdf-page="' + n + '"][aria-current="page"] canvas');
+
+test("Continuous PDF scroll, real swipes and keys advance the bookmark only after the visible page succeeds", async (t) => {
+  const pdf = await samplePdf();
+  let fail = true;
+  const { frame, page, button, calls } = await workspace(
+    t,
+    { ...data, mode: "overview", viewer_id: "conway", books: [{ ...data.books[0], pages: 820 }] },
+    (name, args) => {
+      if (name === "dashboard") return pdfPayload(820, args.page);
+      if (name === "app_pdf_page") {
+        if (args.page === 4 && fail) return error("请稍后再试");
+        return { book_slug: args.book_slug, page: args.page, pdf_base64: pdf };
+      }
+    },
+    { hasTouch: true, viewport: { width: 375, height: 775 } },
+  );
+  const slices = () => calls.filter((c) => c.name === "app_pdf_page").map((c) => c.arguments.page);
+  const read = frame.locator(".pdf-viewport");
+  const bookmark = () =>
+    read.evaluate(
+      () =>
+        JSON.parse(localStorage.getItem(JSON.stringify(["colib.reading.v1", "conway"])) || "[]")[0]
+          ?.page,
+    );
+  await button("预览《教材第1册》").click();
+  await pdfAt(frame, 1).waitFor();
+  await frame.locator('[data-pdf-page="2"] canvas').waitFor();
+  assert.equal(await bookmark(), 1);
+  assert.deepEqual(slices(), [1, 2]);
+  await read.hover();
+  await page.mouse.wheel(0, 390);
+  await pdfAt(frame, 2).waitFor();
+  assert.equal(await bookmark(), 2);
+  await swipe(page, read, -166, 4);
+  await pdfAt(frame, 3).waitFor();
+  await swipe(page, read, 148, 4);
+  await pdfAt(frame, 2).waitFor();
+  await read.press("ArrowRight");
+  await pdfAt(frame, 3).waitFor();
+  const area = await read.boundingBox();
+  await page.mouse.move(area.x + 80, area.y + 100);
+  await page.mouse.wheel(93, 0);
+  await page.mouse.wheel(85, 0);
+  await frame.locator('[data-pdf-page="4"][aria-current="page"]').getByRole("alert").waitFor();
+  assert.equal(await bookmark(), 3);
+  fail = false;
+  await button("重试").click();
+  await pdfAt(frame, 4).waitFor();
+  assert.equal(await bookmark(), 4);
+  await button("放大").click();
+  assert.ok(await read.evaluate((el) => el.scrollWidth > el.clientWidth));
+  await swipe(page, read, -132);
+  assert.equal(await pdfAt(frame, 4).count(), 1);
+  await button("恢复适合页宽").click();
+  await read.press("PageDown");
+  await pdfAt(frame, 5).waitFor();
+  await read.press("PageUp");
+  await pdfAt(frame, 4).waitFor();
+  const number = frame.getByLabel("页码", { exact: true });
+  await number.fill("８０３");
+  await number.press("Enter");
+  await pdfAt(frame, 803).waitFor();
+  assert.equal(await bookmark(), 803);
+  assert.ok(slices().every((n) => n <= 8 || Math.abs(n - 803) <= 2));
+  assert.ok((await frame.locator("[data-pdf-page]").count()) <= 5);
+  await button("返回").click();
+  await button("续读《教材第1册》第 803 页").waitFor();
+  await button("续读《教材第1册》第 803 页").click();
+  await pdfAt(frame, 803).waitFor();
+  assert.equal(calls.filter((c) => c.name === "dashboard").at(-1).arguments.page, 803);
+});
+
+test("A delayed landscape sheet preserves the reading position, chapter jumps skip pages and stale slices are rejected", async (t) => {
+  const [normal, landscape] = await Promise.all([
+    samplePdf(),
+    samplePdf({ width: "820px", height: "410px" }),
+  ]);
+  let resume;
+  const earlier = new Promise((r) => {
+    resume = r;
+  });
+  let wrong = true;
+  const { page, frame, button, calls } = await workspace(
+    t,
+    {
+      ...pdfPayload(2800, 300),
+      chapters: [
+        { num: 1, title: "上册", start_page: 1, end_page: 1600 },
+        { num: 2, title: "下册", start_page: 1601, end_page: 2800 },
+      ],
+    },
+    async (name, args) => {
+      if (name !== "app_pdf_page") return;
+      const n = args.page;
+      if (n === 299) await earlier;
+      if (n === 1601 && wrong) return { book_slug: "other-book", page: 1600, pdf_base64: normal };
+      return { page: n, book_slug: args.book_slug, pdf_base64: n === 299 ? landscape : normal };
+    },
+    { viewport: { width: 850, height: 800 } },
+  );
+  const viewport = frame.locator(".pdf-viewport");
+  const pos = () =>
+    viewport.evaluate((el) => {
+      const sheet = el.querySelector('[aria-current="page"]');
+      return sheet.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    });
+  await pdfAt(frame, 300).waitFor();
+  const y = await snapScroll(viewport);
+  await scrollTo(viewport, y + 74);
+  const before = await pos();
+  assert.equal(before, -65);
+  resume();
+  await frame.locator('[data-pdf-page="299"] canvas').waitFor();
+  assert.ok((await snapScroll(viewport)) < y - 400);
+  assert.ok(Math.abs((await pos()) - before) < 1);
+  const ratio = async () =>
+    viewport.evaluate((el) => {
+      const box = el.querySelector('[aria-current="page"]').getBoundingClientRect();
+      return (el.getBoundingClientRect().top - box.top + 9) / box.height;
+    });
+  const anchor = await ratio();
+  await button("放大").click();
+  assert.ok(Math.abs((await ratio()) - anchor) < 0.002);
+  await page.setViewportSize({ width: 360, height: 680 });
+  await frame
+    .locator('[data-pdf-page="300"]')
+    .evaluate(
+      (el) => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+    );
+  assert.ok(Math.abs((await ratio()) - anchor) < 0.004);
+  await frame.getByRole("combobox", { name: "书签跳转" }).selectOption("2");
+  await frame.getByRole("alert").filter({ hasText: "与请求不符" }).waitFor();
+  assert.equal(await pdfAt(frame, 1601).count(), 0);
+  wrong = false;
+  await button("重试").click();
+  await pdfAt(frame, 1601).waitFor();
+  assert.ok(
+    calls.every(
+      (c) => Math.abs(c.arguments.page - 300) < 4 || Math.abs(c.arguments.page - 1601) < 4,
+    ),
+  );
+  assert.equal(await frame.locator("html").evaluate((e) => e.scrollWidth), 360);
+});
+
+test("Neutral board and library stay compact. Member colors agree across surfaces and custom colors survive theme changes", async (t) => {
+  const themeMembers = [
+    ["conway", "#16a34a", "#4ade80", "#237f66", "#62be9f"],
+    ["xavier", "#2563eb", "#60a5fa", "#486eb4", "#88abe8"],
+    ["yukawa", "#ea580c", "#fb923c", "#b15b28", "#e89c65"],
+    ["zermelo", "#7c3aed", "#a78bfa", "#8860ad", "#bd99e5"],
+    ["custom", "#16a34a", "#c6b27f", "#16a34a", "#c6b27f"],
+  ];
+  const input = {
+    ...tickets(),
+    latest_receipt: null,
+    members: themeMembers.map(([id, light_color, dark_color]) => ({
+      id,
+      display_name: id,
+      role: "member",
+      light_color,
+      dark_color,
+    })),
+    heatmap: themeMembers.map(([member_id], i) => ({
+      date: "2026-12-" + (11 + i),
+      entries: [{ member_id, summary: member_id }],
+    })),
+    graph: {
+      nodes: [{ ...potential, contributors: themeMembers.map((item) => item[0]) }, gap],
+      edges: data.graph.edges,
+    },
+  };
+  const { frame, button, send, calls } = await workspace(t, input, () => null);
+  const dots = button("概念 · 电势").locator(".contributor-dots > span");
+  await dots.first().waitFor();
+  const books = frame.getByRole("region", { name: "馆藏书籍" });
+  assert.equal(await books.locator("li").count(), 3);
+  assert.equal(await books.locator(".volume-icon").count(), 3);
+  assert.equal(await books.getByText(/xavier|2 页/).count(), 0);
+  const bottom = await books.locator("li").last().boundingBox();
+  const more = await button("更多书籍").boundingBox();
+  assert.ok(more.y >= bottom.y + bottom.height - 1 && more.width >= bottom.width - 2);
+  assert.equal(await frame.getByText(/暂无提交回执|概念 · \d+ 缺口/).count(), 0);
+  const explore = button("探索");
+  const bg = await explore.evaluate((el) => getComputedStyle(el).backgroundColor);
+  assert.equal(
+    bg,
+    await frame.locator("body").evaluate((el) => getComputedStyle(el).backgroundColor),
+  );
+  assert.equal(await explore.locator("kbd").count(), 0);
+  assert.equal(await explore.getAttribute("aria-keyshortcuts"), "M");
+  for (const dark of [false, true]) {
+    if (dark) {
+      await send({ method: "ui/notifications/host-context-changed", params: { theme: "dark" } });
+      await frame.locator("html.dark").waitFor();
+    }
+    const expected = themeMembers.map((item) => item[dark ? 4 : 3]);
+    const observed = await dots.evaluateAll((nodes) =>
+      nodes.map((node) => getComputedStyle(node).backgroundColor),
+    );
+    const rgb = (hex) =>
+      "rgb(" +
+      hex
+        .slice(1)
+        .match(/../g)
+        .map((v) => parseInt(v, 16))
+        .join(", ") +
+      ")";
+    assert.deepEqual(observed, expected.map(rgb));
+    for (let i = 0; i < expected.length; i++) {
+      const author = themeMembers[i][0];
+      assert.equal(
+        await button(author)
+          .locator("span")
+          .first()
+          .evaluate((el) => getComputedStyle(el).backgroundColor),
+        observed[i],
+      );
+      assert.equal(
+        await frame
+          .locator('button[aria-label^="2026-12-' + (11 + i) + '"]')
+          .evaluate((el) => getComputedStyle(el).backgroundColor),
+        observed[i],
+      );
+    }
+    const cover = await frame.locator("[data-bounty] svg pattern rect").getAttribute("fill");
+    assert.ok(cover.includes(expected[2]));
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("Menus preserve keyboard scope, resolve a PDF citation, keep ambiguous sources inert, and only attach context on request", async (t) => {
+  const sheet = await samplePdf();
+  const item = note(potential);
+  const reference = "《教材第1册》§1, p.2";
+  const ambiguous = "《讲义》§2, p.1";
+  item.polished.citations = [reference, ambiguous];
+  item.polished.tags = ["势函数", "边界", "静电场", "电动力学"];
+  const { page, frame, button, calls, ui } = await workspace(
+    t,
+    {
+      ...data,
+      books: [...data.books, ...["a", "b"].map((id) => ({ ...data.books[0], id, title: "讲义" }))],
+    },
+    (name, args) => {
+      if (name === "dashboard") return args.view === "pdf" ? pdfPayload(2, args.page) : item;
+      if (name === "app_pdf_page") return { page: args.page, pdf_base64: sheet };
+    },
+    { host: { name: "Codex", capabilities: { updateModelContext: { text: {} } } } },
+  );
+  await button("概念 · 电势").click();
+  const info = button("笔记详情与操作");
+  await info.click();
+  const menu = frame.locator("[data-note-menu]");
+  await menu.getByText("#电动力学").waitFor();
+  assert.equal(await menu.getByRole("button", { name: /查看教材/ }).count(), 1);
+  await menu.getByText(ambiguous).waitFor();
+  await page.keyboard.press("m");
+  await page.keyboard.press("/");
+  assert.equal(await frame.locator(".world-root").count(), 0);
+  assert.equal(
+    await frame.getByLabel("查找图谱节点").evaluate((el) => el === document.activeElement),
+    false,
+  );
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "detached" });
+  await info.waitFor();
+  assert.equal(ui.filter((c) => c.method === "ui/update-model-context").length, 0);
+  await info.click();
+  await button("加入 Agent 上下文").click();
+  await frame.getByText(/已将「电势」加入/).waitFor();
+  const context = ui.filter((c) => c.method === "ui/update-model-context");
+  assert.equal(context.length, 1);
+  assert.match(context[0].params.content[0].text, /wiki\/potential.md/);
+  await button("查看教材 " + reference).click();
+  await pdfAt(frame, 2).waitFor();
+  assert.deepEqual(calls.filter((c) => c.name === "dashboard").at(-1).arguments, {
+    view: "pdf",
+    book_slug: "book-0",
+    page: 2,
+    update_focus: false,
+  });
+  await button("返回").click();
+  await info.click();
+  await menu.getByRole("button", { name: "边界条件" }).click();
+  await frame.getByLabel("悬赏问题描述").waitFor();
+  await button("将缺口加入 Agent 上下文").click();
+  await frame.getByText(/已将「boundary」加入/).waitFor();
+  assert.equal(ui.filter((c) => c.method === "ui/update-model-context").length, 2);
+  assert.ok(calls.every((c) => ["dashboard", "app_pdf_page"].includes(c.name)));
+});
+
+test("A note menu stays inside the native bounty dialog and Escape closes one layer at a time", async (t) => {
+  const { page, frame, button, calls } = await workspace(
+    t,
+    tickets(),
+    (name, args) => {
+      if (name === "dashboard") return note(potential);
+      if (name === "app_bounty" && args.action === "status") return { bounty: sharedBounty };
+    },
+    {
+      viewport: { width: 390, height: 665 },
+      host: { name: "Codex", capabilities: { updateModelContext: { text: {} } } },
+    },
+  );
+  await frame.locator('[data-bounty="Q-012"]').click();
+  const dialog = frame.locator("dialog.bounty-dialog");
+  await dialog.getByRole("button", { name: "电势", exact: true }).click();
+  await button("笔记详情与操作").click();
+  const menu = dialog.locator("[data-note-menu]");
+  await menu.getByText(potential.path).waitFor();
+  const bounds = await menu.boundingBox();
+  assert.ok(
+    bounds.x >= 0 &&
+      bounds.x + bounds.width <= 390 &&
+      bounds.y >= 0 &&
+      bounds.y + bounds.height <= 665,
+  );
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "detached" });
+  await button("笔记详情与操作").waitFor();
+  await page.keyboard.press("Escape");
+  await button("一起接榜").waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  assert.ok(calls.every((c) => c.name === "dashboard" || c.arguments.action === "status"));
+});
+
+test("Fast jumps keep only two PDF requests in flight and skip queued intermediate pages", async (t) => {
+  const bytes = await samplePdf();
+  const starts = [];
+  let pending = 0,
+    peak = 0,
+    unlock;
+  const hold = new Promise((resolve) => {
+    unlock = resolve;
+  });
+  const { frame, page } = await workspace(t, pdfPayload(4000), async (name, args) => {
+    if (name !== "app_pdf_page") return;
+    pending++;
+    peak = Math.max(peak, pending);
+    starts.push(args.page);
+    if (starts.length <= 2) await hold;
+    pending--;
+    return { page: args.page, pdf_base64: bytes };
+  });
+  const input = frame.getByLabel("页码", { exact: true });
+  const jump = async (n) => {
+    await input.fill(String(n));
+    await input.press("Enter");
+    await frame.locator('[data-pdf-page="' + n + '"][aria-current="page"]').waitFor();
+  };
+  await frame.locator(".pdf-viewport").waitFor();
+  await jump(111);
+  await page.waitForTimeout(150);
+  await jump(250);
+  await jump(490);
+  await jump(500);
+  await jump(3150);
+  assert.equal(starts.length, 2);
+  unlock();
+  await pdfAt(frame, 3150).waitFor();
+  assert.equal(peak, 2);
+  assert.ok(starts.slice(2).every((n) => Math.abs(n - 3150) <= 2));
+  assert.ok((await frame.locator("canvas").count()) <= 4);
+});
+
+test("An original-only note and a single Wiki work without phantom tabs, controls or background reads", async (t) => {
+  const raw = { ...sources[0], markdown: "# 演算原文\n\n$F = ma$" };
+  const { frame, button, notify, calls } = await workspace(
+    t,
+    { mode: "note", members, raw_notes: [raw], related: [] },
+    () => null,
+  );
+  await frame.locator(".note-body math").waitFor();
+  assert.equal(await frame.getByRole("tab").count(), 0);
+  assert.equal(await frame.getByLabel("选择原始笔记").count(), 0);
+  assert.ok(await button("下载原稿").isEnabled());
+  await button("笔记详情与操作").click();
+  await frame.getByText(raw.path, { exact: true }).waitFor();
+  assert.equal(await button("加入 Agent 上下文").count(), 0);
+  const target = note(gauss);
+  target.raw_sources = [];
+  target.polished.markdown = "# 高斯定律\n\n只有简洁正文。";
+  await notify(target);
+  await frame.getByText("只有简洁正文。").waitFor();
+  assert.equal(await frame.getByRole("tab").count(), 0);
+  assert.equal(await frame.getByLabel("跳转到章节").count(), 0);
+  assert.equal(await button("并排对照").count(), 0);
+  assert.equal(await frame.locator("[data-note-menu]").count(), 0);
+  assert.deepEqual(calls, []);
+});
+
+test("An admin invites privately and cancels only this link, ordinary members see no invite", async (t) => {
+  const url = "https://colib.example.invalid/join#clj_new_user_" + "a".repeat(48);
+  const { frame, button, calls, ui, notify } = await workspace(
+    t,
+    { ...data, can_invite: true },
+    (name, args) => {
+      if (name === "app_invite")
+        return args.action === "issue"
+          ? { content: [], _meta: { invitation_url: url, cancel_id: "receipt" } }
+          : { cancelled: true };
+    },
+    {
+      viewport: { width: 338, height: 710 },
+      host: { name: "Codex", capabilities: { message: {}, updateModelContext: { text: {} } } },
+    },
+  );
+  await button("邀请成员").click();
+  const input = frame.getByLabel("新成员 ID");
+  await input.fill("Alice 33");
+  await button("生成邀请链接").click();
+  await frame.getByRole("alert").waitFor();
+  assert.equal(calls.length, 0);
+  await input.fill("new_user");
+  await input.press("Enter");
+  const link = frame.getByLabel("私人邀请链接");
+  await link.waitFor();
+  assert.equal(await link.inputValue(), url);
+  await link.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+  });
+  await button("复制链接").click();
+  await frame.getByText("链接已选中，请用系统快捷键复制。").waitFor();
+  assert.ok(await link.evaluate((el) => el.selectionEnd - el.selectionStart === el.value.length));
+  assert.ok(await frame.getByRole("dialog").evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await button("取消邀请").click();
+  await frame.getByText("已取消邀请。").waitFor();
+  assert.deepEqual(
+    calls.map((c) => c.arguments),
+    [
+      { action: "issue", member_id: "new_user" },
+      { action: "cancel", member_id: "new_user", cancel_id: "receipt" },
+    ],
+  );
+  assert.ok(!JSON.stringify(ui).includes(url));
+  await button("关闭邀请").click();
+  await notify({ ...data, can_invite: false });
+  await button("邀请成员").waitFor({ state: "detached" });
+});

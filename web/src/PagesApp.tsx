@@ -1,20 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
-import { Compass, Flame, Moon, Sun } from "lucide-react";
+import { Moon, Sun } from "lucide-react";
+import { BountyDetail } from "@/components/BountyDetail";
 import { BountiesCard } from "@/components/BountiesCard";
 import { BountiesFullView } from "@/components/BountiesFullView";
 import { HeatmapCard } from "@/components/HeatmapCard";
 import { KnowledgeGraphCard } from "@/components/KnowledgeGraphCard";
+import { LibraryFullView } from "@/components/LibraryFullView";
+import { useDashboardReturn } from "@/components/useDashboardReturn";
 import { LibraryCard } from "@/components/LibraryCard";
 import { PixelWorldExplore } from "@/components/PixelWorldExplore";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Separator } from "@/components/ui/separator";
+import { useGraphLayout } from "@/components/useGraphLayout";
 import { FALLBACK_DASHBOARD } from "@/lib/sampleData";
-import {
-  countDistinctMembers,
-  type DashboardData,
-  type DashboardMember,
-} from "@/lib/types";
+import { type DashboardData, type DashboardMember } from "@/lib/types";
 
 function readEmbeddedDashboard(): DashboardData {
   const el = document.getElementById("colib-data");
@@ -35,16 +33,13 @@ export function PagesApp() {
   const [isDark, setIsDark] = useState(false);
   const [filterMemberId, setFilterMemberId] = useState<string | null>(null);
   const [hoveredMemberId, setHoveredMemberId] = useState<string | null>(null);
-  const [selectedDate, setSelectedDate] = useState<string>(() => {
-    const initial = readEmbeddedDashboard();
-    return initial.today || initial.heatmap?.[initial.heatmap.length - 1]?.date || "";
-  });
+  const [selectedDate, setSelectedDate] = useState("");
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [activeBountyId, setActiveBountyId] = useState<string | null>(null);
   const [exploreMode, setExploreMode] = useState(false);
-  const [bountiesMode, setBountiesMode] = useState(false);
-  const [exploreFocusSlug, setExploreFocusSlug] = useState<string | undefined>(undefined);
+  const [catalog, setCatalog] = useState<"library" | "bounties">();
+  const leaveBoard = useDashboardReturn(!catalog && !exploreMode);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
@@ -67,159 +62,142 @@ export function PagesApp() {
     return data.today || heatmap[heatmap.length - 1]?.date || "";
   }, [selectedDate, heatmap, data.today]);
 
-  const todayCount = useMemo(() => {
-    const last = heatmap[heatmap.length - 1];
-    return last ? countDistinctMembers(last.entries) : 0;
-  }, [heatmap]);
+  const { layout, viewport, compact } = useGraphLayout(data.graph);
+  const shared = {
+    viewport,
+    layout,
+    memberMap,
+    filterMemberId,
+    selectedNodeId,
+    onSelectNode: setSelectedNodeId,
+    isDark,
+  };
+  const openExplore = () => {
+    setHoveredDate(null);
+    setHoveredMemberId(null);
+    setExploreMode(true);
+  };
 
-  if (exploreMode) {
+  const detail = activeBountyId && data.bounties?.find((b) => b.id === activeBountyId);
+  const bountyDetail = detail && (
+    <BountyDetail
+      key={detail.id}
+      entry={detail}
+      data={data}
+      memberMap={memberMap}
+      isDark={isDark}
+      onClose={() => setActiveBountyId(null)}
+    />
+  );
+  if (catalog === "library") {
     return (
-      <PixelWorldExplore
-        data={data}
+      <LibraryFullView
+        books={data.books || []}
         memberMap={memberMap}
-        isDark={isDark}
-        focusSlug={exploreFocusSlug}
-        onExitExplore={() => setExploreMode(false)}
+        onBack={() => setCatalog(undefined)}
       />
     );
   }
-
-  if (bountiesMode) {
+  if (catalog === "bounties") {
     return (
-      <BountiesFullView
-        bounties={data.bounties || []}
-        members={data.members || []}
-        memberMap={memberMap}
-        isDark={isDark}
-        onBack={() => setBountiesMode(false)}
-      />
+      <>
+        {bountyDetail}
+        <BountiesFullView
+          onSelectBounty={setActiveBountyId}
+          bounties={data.bounties || []}
+          members={data.members || []}
+          memberMap={memberMap}
+          isDark={isDark}
+          onBack={() => setCatalog(undefined)}
+        />
+      </>
     );
   }
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      <header className="sticky top-0 z-20 bg-background/85 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-5 py-3">
-          <div className="flex items-center gap-2.5">
-            <span className="text-base font-semibold tracking-tight">CoLib</span>
-            <Separator orientation="vertical" className="h-4" />
-            <span className="font-mono text-xs text-muted-foreground">
-              {data.today || "—"}
-            </span>
+    <>
+      <div
+        inert={exploreMode}
+        aria-hidden={exploreMode || undefined}
+        className="min-h-screen bg-background text-foreground"
+      >
+        <main className="mx-auto max-w-6xl space-y-4 px-3 py-4 sm:px-5 sm:py-6">
+          <KnowledgeGraphCard
+            actions={
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={isDark ? "浅色" : "深色"}
+                onClick={() => setIsDark((v) => !v)}
+              >
+                {isDark ? <Sun /> : <Moon />}
+              </Button>
+            }
+            {...shared}
+            compact={compact}
+            exploring={exploreMode}
+            hoveredMemberId={hoveredMemberId}
+            activeDate={hoveredDate || selectedDate || null}
+            onEnterExplore={openExplore}
+          />
+
+          <HeatmapCard
+            members={data.members || []}
+            memberMap={memberMap}
+            heatmap={heatmap}
+            activities={data.activities || []}
+            filterMemberId={filterMemberId}
+            hoveredMemberId={hoveredMemberId}
+            selectedDate={effectiveDate}
+            hoveredDate={hoveredDate}
+            isDark={isDark}
+            onFilterMember={setFilterMemberId}
+            onHoverMember={setHoveredMemberId}
+            onSelectDate={setSelectedDate}
+            onHoverDate={setHoveredDate}
+          />
+
+          <div className="grid items-start gap-4 lg:grid-cols-12">
+            <div className="lg:col-span-7">
+              <BountiesCard
+                bounties={data.bounties || []}
+                memberMap={memberMap}
+                filterMemberId={filterMemberId}
+                hoveredMemberId={hoveredMemberId}
+                isDark={isDark}
+                onSelectBounty={setActiveBountyId}
+                onOpenAllBounties={() => {
+                  leaveBoard('[aria-label="更多悬赏"]');
+                  setCatalog("bounties");
+                }}
+              />
+            </div>
+            <div className="lg:col-span-5">
+              <LibraryCard
+                books={data.books || []}
+                memberMap={memberMap}
+                onBrowse={() => {
+                  leaveBoard("[data-library-launcher]");
+                  setCatalog("library");
+                }}
+              />
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              className="gap-1.5"
-              onClick={() => {
-                setExploreFocusSlug(undefined);
-                setExploreMode(true);
-              }}
-            >
-              <Compass className="size-3.5" />
-              <span>探索像素大陆</span>
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="gap-1.5"
-              onClick={() => setIsDark((v) => !v)}
-            >
-              {isDark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
-              <span>{isDark ? "浅色" : "深色"}</span>
-            </Button>
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-6xl space-y-5 px-5 py-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-semibold tracking-tight tabular-nums">
-            今日 {todayCount} 人在学
-          </h1>
-          <Badge
-            variant="secondary"
-            className="gap-1.5 px-3 py-1 font-mono text-xs tabular-nums"
-          >
-            <Flame className="size-3.5" />
-            连学 {data.streak || 0} 天
-          </Badge>
-        </div>
-
-        <KnowledgeGraphCard
-          graph={data.graph}
-          memberMap={memberMap}
-          filterMemberId={filterMemberId}
-          hoveredMemberId={hoveredMemberId}
-          activeDate={hoveredDate || selectedDate || null}
-          selectedNodeId={selectedNodeId}
-          isDark={isDark}
-          onSelectNode={setSelectedNodeId}
-          onEnterExplore={(slug) => {
-            setExploreFocusSlug(slug);
-            setExploreMode(true);
-          }}
-        />
-
-        <HeatmapCard
-          members={data.members || []}
-          memberMap={memberMap}
-          heatmap={heatmap}
-          activities={data.activities || []}
-          filterMemberId={filterMemberId}
-          hoveredMemberId={hoveredMemberId}
-          selectedDate={effectiveDate}
-          hoveredDate={hoveredDate}
-          isDark={isDark}
+          <footer className="text-right text-xs font-semibold tracking-tight text-muted-foreground">
+            CoLib
+          </footer>
+        </main>
+      </div>
+      {bountyDetail}
+      {exploreMode && (
+        <PixelWorldExplore
+          {...shared}
+          data={data}
           onFilterMember={setFilterMemberId}
-          onHoverMember={setHoveredMemberId}
-          onSelectDate={setSelectedDate}
-          onHoverDate={setHoveredDate}
+          onSelectBounty={setActiveBountyId}
+          onExitExplore={() => setExploreMode(false)}
         />
-
-        <div className="grid items-start gap-4 lg:grid-cols-12">
-          <div className="lg:col-span-7">
-            <BountiesCard
-              bounties={data.bounties || []}
-              memberMap={memberMap}
-              filterMemberId={filterMemberId}
-              hoveredMemberId={hoveredMemberId}
-              activeBountyId={activeBountyId}
-              isDark={isDark}
-              onSelectBounty={(bid) => {
-                const nextActive = activeBountyId === bid ? null : bid;
-                setActiveBountyId(nextActive);
-                if (!nextActive) {
-                  setSelectedNodeId(null);
-                  return;
-                }
-                const bounty = (data.bounties || []).find((b) => b.id === bid);
-                if (!bounty) return;
-                const bSec = bounty.citation?.match(/§\s*(\d+(?:\.\d+)?)/)?.[1];
-                const bText = `${bounty.title} ${bounty.citation}`.toLowerCase();
-                const match = (data.graph?.nodes || []).find((n) => {
-                  if (n.kind !== "concept" && n.kind !== "gap") return false;
-                  const slug = (n.slug ?? "").toLowerCase();
-                  const slugSpaced = slug.replace(/-/g, " ");
-                  if (slug && (bText.includes(slug) || bText.includes(slugSpaced))) return true;
-                  if (bSec && n.citation && n.citation.includes(`§${bSec}`)) return true;
-                  return false;
-                });
-                setSelectedNodeId(match ? match.id : null);
-              }}
-              onOpenAllBounties={() => setBountiesMode(true)}
-            />
-          </div>
-          <div className="lg:col-span-5">
-            <LibraryCard
-              books={data.books || []}
-              memberMap={memberMap}
-              isDark={isDark}
-            />
-          </div>
-        </div>
-      </main>
-    </div>
+      )}
+    </>
   );
 }

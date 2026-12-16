@@ -109,6 +109,21 @@ impl AppConfig {
     }
 }
 
+/// A setup target must be safe for a client to send private data to. Never
+/// infer the address from Host / X-Forwarded-Host or follow a redirect.
+pub fn setup_url(value: &str) -> Result<&str> {
+    static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let pattern=PATTERN.get_or_init(||regex::Regex::new(
+      r"^(?:https://(?:[a-zA-Z0-9_.-]+|\[[0-9a-fA-F:]+\])|http://(?:127\.0\.0\.1|localhost|\[::1\]))(?::[0-9]{1,5})?(?:/[a-zA-Z0-9_./~-]*)?$"
+    ).unwrap());
+    let url = value.trim_end_matches('/');
+    anyhow::ensure!(
+        pattern.is_match(url) && !url.split('/').any(|seg| matches!(seg, "." | "..")),
+        "请将 COLIB_PUBLIC_URL 设为 HTTPS 地址或本机环回地址，不含用户信息、查询参数或片段。"
+    );
+    Ok(url)
+}
+
 fn env_or(key: &str, default: &str) -> String {
     env::var(key)
         .ok()

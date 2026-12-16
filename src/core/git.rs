@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 #[derive(Debug, Clone)]
@@ -19,28 +19,40 @@ fn lock_git() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn run_git(repo_dir: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
+// Never copy command arguments, remote URLs or hook output into logs / MCP replies.
+fn git_output(repo_dir: &Path, args: &[&str]) -> Result<Output> {
+    Command::new("git")
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
+        .env("LC_ALL", "C")
         .current_dir(repo_dir)
         .output()
-        .with_context(|| format!("failed to spawn git {:?}", args))?;
+        .with_context(|| format!("failed to spawn git {}", args[0]))
+}
 
+fn checked_stdout(operation: &str, output: Output) -> Result<String> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        bail!(
-            "git {:?} failed ({}): {} {}",
-            args,
-            output.status,
-            stderr.trim(),
-            stdout.trim()
-        );
+        let reason = if stderr.contains("Authentication failed")
+            || stderr.contains("Permission denied")
+        {
+            "authentication denied"
+        } else if stderr.contains("Could not resolve host") || stderr.contains("Failed to connect")
+        {
+            "remote unreachable"
+        } else if stderr.contains("could not apply") || stderr.contains("CONFLICT") {
+            "content conflict"
+        } else {
+            "check repository state and access"
+        };
+        bail!("git {operation} failed ({}): {reason}", output.status);
     }
-
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn run_git(repo_dir: &Path, args: &[&str]) -> Result<String> {
+    checked_stdout(args[0], git_output(repo_dir, args)?)
 }
 
 pub fn ensure_repo(repo_dir: &Path, branch: &str, remote_url: Option<&str>) -> Result<()> {
@@ -54,20 +66,39 @@ fn ensure_repo_unlocked(repo_dir: &Path, branch: &str, remote_url: Option<&str>)
         run_git(repo_dir, &["init", "-b", branch])?;
     }
 
-    // Ensure local repo identity exists even on fresh servers without global git config
-    if run_git(repo_dir, &["config", "user.name"]).is_err() {
-        let _ = run_git(repo_dir, &["config", "user.name", "CoLib Librarian"]);
+    // Inspect the effective identity and origin in one process. Do not touch the
+    // config file on every publication, particularly on Windows.
+    let settings = git_output(
+        repo_dir,
+        &[
+            "config",
+            "--get-regexp",
+            r"^(user\.name|user\.email|remote\.origin\.url)$",
+        ],
+    )?;
+    let settings = if settings.status.code() == Some(1) {
+        String::new() // no matching keys
+    } else {
+        checked_stdout("config", settings)?
+    };
+    let value = |name: &str| settings.lines().rev().find_map(|l| l.strip_prefix(name));
+    for (key, default) in [
+        ("user.name", "CoLib Librarian"),
+        ("user.email", "librarian@colib.local"),
+    ] {
+        if value(&format!("{key} ")).is_none_or(|v| v.trim().is_empty()) {
+            run_git(repo_dir, &["config", key, default])?;
+        }
     }
-    if run_git(repo_dir, &["config", "user.email"]).is_err() {
-        let _ = run_git(repo_dir, &["config", "user.email", "librarian@colib.local"]);
-    }
-
     if let Some(url) = remote_url {
-        let has_origin = run_git(repo_dir, &["remote", "get-url", "origin"]).is_ok();
-        if has_origin {
-            let _ = run_git(repo_dir, &["remote", "set-url", "origin", url]);
-        } else {
-            run_git(repo_dir, &["remote", "add", "origin", url])?;
+        match value("remote.origin.url ") {
+            Some(current) if current == url => (),
+            Some(_) => {
+                run_git(repo_dir, &["remote", "set-url", "origin", url])?;
+            }
+            None => {
+                run_git(repo_dir, &["remote", "add", "origin", url])?;
+            }
         }
     }
     Ok(())
@@ -82,11 +113,22 @@ fn pull_rebase_unlocked(repo_dir: &Path, branch: &str, has_remote: bool) -> Resu
     if !has_remote {
         return Ok(());
     }
-    // Check whether remote has any commits on branch yet
-    if run_git(repo_dir, &["ls-remote", "--exit-code", "--heads", "origin", branch]).is_err() {
-        return Ok(());
+    let result = git_output(
+        repo_dir,
+        &["ls-remote", "--exit-code", "--heads", "origin", branch],
+    )?;
+    if result.status.code() == Some(2) {
+        return Ok(()); // empty remote
     }
-    if let Err(e) = run_git(repo_dir, &["pull", "--rebase", "--autostash", "origin", branch]) {
+    checked_stdout("ls-remote", result)?;
+    rebase_from_origin(repo_dir, branch)
+}
+
+fn rebase_from_origin(repo_dir: &Path, branch: &str) -> Result<()> {
+    if let Err(e) = run_git(
+        repo_dir,
+        &["pull", "--rebase", "--autostash", "origin", branch],
+    ) {
         let _ = run_git(repo_dir, &["rebase", "--abort"]);
         return Err(e);
     }
@@ -118,11 +160,12 @@ fn push_unlocked(repo_dir: &Path, branch: &str, should_push: bool) -> Result<()>
     if !should_push {
         return Ok(());
     }
-    run_git(repo_dir, &["push", "-u", "origin", branch])?;
+    run_git(repo_dir, &["push", "origin", branch])?;
     Ok(())
 }
 
-/// Atomically stage/commit all changes, rebase onto remote (if configured), push, and return post-rebase HEAD hash.
+/// Hold the repository lock from staging through publication. Only a peer's newer
+/// commit needs a pull. Authentication, network and hook failures are never forced.
 pub fn commit_and_push(
     repo_dir: &Path,
     branch: &str,
@@ -133,24 +176,37 @@ pub fn commit_and_push(
     let _guard = lock_git();
     ensure_repo_unlocked(repo_dir, branch, remote_url)?;
     let committed = commit_all_unlocked(repo_dir, message)?;
-    if should_push && remote_url.is_some() {
-        pull_rebase_unlocked(repo_dir, branch, true)?;
+    if !should_push || remote_url.is_none() {
+        return Ok(committed);
+    }
+    let pushed = git_output(repo_dir, &["push", "--porcelain", "origin", branch])?;
+    if !pushed.status.success()
+        && String::from_utf8_lossy(&pushed.stdout).lines().any(|line| {
+            line.starts_with("!\t")
+                && line.contains("[rejected]")
+                && (line.contains("(fetch first)") || line.contains("(non-fast-forward)"))
+        })
+    {
+        rebase_from_origin(repo_dir, branch)?;
         push_unlocked(repo_dir, branch, true)?;
+        return committed
+            .map(|_| run_git(repo_dir, &["rev-parse", "--short", "HEAD"]))
+            .transpose();
     }
-    if committed.is_some() {
-        let head = run_git(repo_dir, &["rev-parse", "--short", "HEAD"])?;
-        Ok(Some(head))
-    } else {
-        Ok(None)
-    }
+    checked_stdout("push", pushed)?;
+    Ok(committed)
 }
 
 pub fn revert_commit(repo_dir: &Path, commit_hash: &str) -> Result<String> {
     let _guard = lock_git();
+    if !(7..=64).contains(&commit_hash.len()) || !commit_hash.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        bail!("expected a Git commit hash");
+    }
     let ok = run_git(repo_dir, &["revert", "--no-commit", commit_hash]).is_ok();
     if !ok {
-        let unmerged = run_git(repo_dir, &["diff", "--name-only", "--diff-filter=U"])
-            .unwrap_or_default();
+        let unmerged =
+            run_git(repo_dir, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
         if unmerged.is_empty() {
             let _ = run_git(repo_dir, &["revert", "--abort"]);
             bail!("git revert {commit_hash} failed");
@@ -174,15 +230,26 @@ pub fn revert_commit(repo_dir: &Path, commit_hash: &str) -> Result<String> {
         }
     }
 
-    // Never allow reverting an AI Librarian commit to delete immutable member raw/ submissions
-    if run_git(repo_dir, &["ls-tree", "-r", "--name-only", "HEAD", "raw"])
-        .map(|s| !s.is_empty())
-        .unwrap_or(false)
-    {
-        let _ = run_git(repo_dir, &["checkout", "HEAD", "--", "raw"]);
+    // Restore both deletions and additions back to HEAD. A restoration failure
+    // must never be followed by a commit that changes raw submissions.
+    if !run_git(repo_dir, &["diff", "--cached", "--name-only", "--", "raw"])?.is_empty() {
+        if let Err(e) = run_git(
+            repo_dir,
+            &[
+                "restore",
+                "--source=HEAD",
+                "--staged",
+                "--worktree",
+                "--",
+                "raw",
+            ],
+        ) {
+            let _ = run_git(repo_dir, &["revert", "--abort"]);
+            return Err(e);
+        }
     }
 
-    let staged = run_git(repo_dir, &["diff", "--cached", "--name-only"]).unwrap_or_default();
+    let staged = run_git(repo_dir, &["diff", "--cached", "--name-only"])?;
     if staged.is_empty() {
         let _ = run_git(repo_dir, &["revert", "--abort"]);
         return run_git(repo_dir, &["rev-parse", "--short", "HEAD"]);

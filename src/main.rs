@@ -4,13 +4,12 @@ use colib::adapters::client_pack::{export_client_pack_with_options, LocalStdioSp
 use colib::adapters::http::build_router;
 use colib::adapters::mcp_stdio::run_stdio;
 use colib::adapters::ui::{render_github_pages_html, render_github_pages_template};
-use colib::core::auth::{authenticate_bearer, create_or_rotate_member};
+use colib::core::auth::{authenticate_bearer, create_member};
 use colib::core::config::AppConfig;
 use colib::core::db::{Db, MemberRecord};
 use colib::core::git;
-use colib::core::search::sync_wiki_index;
 use colib::core::service::CoreService;
-use colib::core::vault::{init_vault, migrate_flat_wiki, rebuild_derived_files};
+use colib::core::vault::{init_vault, migrate_flat_wiki, rebuild_derived_files, rebuild_vault};
 use colib::prompts::PromptStore;
 use std::fs;
 use std::net::SocketAddr;
@@ -81,6 +80,13 @@ enum Commands {
         #[arg(long)]
         template_only: bool,
     },
+    /// Export one token-free installer ZIP for all members, without opening the database
+    ExportKit {
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long, default_value = "out/CoLib.zip")]
+        out: PathBuf,
+    },
     /// Export zero-config onboarding pack (Antigravity Plugin, Codex, SKILL.md, drag-drop .cmd)
     ExportClient {
         #[arg(long)]
@@ -100,7 +106,15 @@ enum Commands {
 
 #[derive(Subcommand)]
 enum MemberAction {
-    /// Create a member (or rotate token) and print the raw token once
+    /// Print a private 24-hour link for a new ordinary member. Reissuing invalidates the old link.
+    Invite {
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Explicitly replace an existing credential, reactivating a revoked account
+    Rotate { id: String },
+    /// Create a new member and print the raw token once (manual setup)
     Add {
         id: String,
         #[arg(long)]
@@ -152,7 +166,6 @@ async fn main() -> Result<()> {
             init_vault(&target)?;
             git::ensure_repo(&target, &config.git_branch, config.git_remote.as_deref())?;
             let db = Db::open(&config.db_path)?;
-            sync_wiki_index(&target, &db)?;
             rebuild_derived_files(&target, &db)?;
             let _ = git::commit_all(&target, "chore: initialize colib-vault");
             println!("Initialized CoLib vault at {}", target.display());
@@ -160,8 +173,7 @@ async fn main() -> Result<()> {
         Commands::MigrateFlatWiki => {
             let db = Db::open(&config.db_path)?;
             let report = migrate_flat_wiki(&config.vault_dir)?;
-            let indexed = sync_wiki_index(&config.vault_dir, &db)?;
-            rebuild_derived_files(&config.vault_dir, &db)?;
+            let (_, indexed) = rebuild_vault(&config.vault_dir, &db)?;
             println!(
                 "Migrated {} pages (removed {} legacy files, {} source wrappers). Indexed {} wiki nodes.",
                 report.migrated_pages.len(),
@@ -173,6 +185,24 @@ async fn main() -> Result<()> {
         Commands::Member { action } => {
             let db = Db::open(&config.db_path)?;
             match action {
+                MemberAction::Invite { id, name } => {
+                    let link = colib::core::auth::invite_member(
+                        &db,
+                        &config.public_url,
+                        &id,
+                        name.as_deref(),
+                    )?;
+                    println!(
+                        "请将下方链接私发给 @{id}，24 小时内可激活一次。重新生成会使旧链接失效。"
+                    );
+                    println!("{link}");
+                }
+                MemberAction::Rotate { id } => {
+                    let token = colib::core::auth::generate_token(&id);
+                    db.rotate_token(&id, &colib::core::auth::hash_token(&token))?;
+                    println!("Member @{id} reactivated. Prior token invalidated.");
+                    println!("  bearer_token : {token}  (shown ONCE — save it now)");
+                }
                 MemberAction::Add {
                     id,
                     name,
@@ -180,8 +210,7 @@ async fn main() -> Result<()> {
                     admin,
                 } => {
                     let display = name.unwrap_or_else(|| id.clone());
-                    let (rec, token) =
-                        create_or_rotate_member(&db, &id, &display, admin, color.as_deref())?;
+                    let (rec, token) = create_member(&db, &id, &display, admin, color.as_deref())?;
                     if config.vault_dir.exists() {
                         let _ = rebuild_derived_files(&config.vault_dir, &db);
                     }
@@ -213,7 +242,7 @@ async fn main() -> Result<()> {
                         if config.vault_dir.exists() {
                             let _ = rebuild_derived_files(&config.vault_dir, &db);
                         }
-                        println!("Revoked token for member '{id}'.");
+                        println!("Revoked invitation or token for '{id}'.");
                     } else {
                         bail!("member '{id}' not found");
                     }
@@ -223,6 +252,13 @@ async fn main() -> Result<()> {
         Commands::Serve { port } => {
             if let Some(p) = port {
                 config.port = p;
+                if std::env::var("COLIB_PUBLIC_URL")
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty()
+                {
+                    config.public_url = format!("http://{}:{p}", config.host);
+                }
             }
             init_vault(&config.vault_dir)?;
             fs::create_dir_all(&config.pdf_dir)?;
@@ -300,8 +336,7 @@ async fn main() -> Result<()> {
         }
         Commands::Reindex { full: _ } => {
             let db = Db::open(&config.db_path)?;
-            let count = sync_wiki_index(&config.vault_dir, &db)?;
-            rebuild_derived_files(&config.vault_dir, &db)?;
+            let (_, count) = rebuild_vault(&config.vault_dir, &db)?;
             println!("Reindexed {count} wiki documents.");
         }
         Commands::Lint => {
@@ -314,20 +349,24 @@ async fn main() -> Result<()> {
         Commands::Revert { target, actor } => {
             let db = Db::open(&config.db_path)?;
             let service = CoreService::new(Arc::new(config), db, prompts);
-            let res = service.admin_revert(&cli_admin_actor(&actor), &target).await?;
+            let res = service
+                .admin_revert(&cli_admin_actor(&actor), &target)
+                .await?;
             println!("Reverted {} -> {}", res.reverted_commit, res.revert_commit);
         }
         Commands::BuildPages { out, template_only } => {
             fs::create_dir_all(&out)?;
             if template_only {
-                fs::write(out.join("pages-template.html"), render_github_pages_template())?;
+                fs::write(
+                    out.join("pages-template.html"),
+                    render_github_pages_template(),
+                )?;
                 println!(
                     "Wrote pages-template.html for GitHub Pages workflow in {}",
                     out.display()
                 );
             } else {
                 let db = Db::open(&config.db_path)?;
-                let _ = sync_wiki_index(&config.vault_dir, &db);
                 let dash = rebuild_derived_files(&config.vault_dir, &db)?;
                 let json_str = serde_json::to_string(&dash)?;
                 let html = render_github_pages_html(&json_str);
@@ -341,6 +380,14 @@ async fn main() -> Result<()> {
                     out.display()
                 );
             }
+        }
+        Commands::ExportKit { url, out } => {
+            let base = url.as_deref().unwrap_or(&config.public_url);
+            colib::adapters::client_kit::export_kit(&out, base, &prompts)?;
+            println!(
+                "Exported shared installer for Codex and Antigravity to {}",
+                out.display()
+            );
         }
         Commands::ExportClient {
             member,
@@ -376,7 +423,7 @@ async fn main() -> Result<()> {
                 local_spec.as_ref(),
             )?;
             println!(
-                "Exported onboarding pack & Antigravity plugin for @{member} to {}",
+                "Exported private onboarding pack for Codex and Antigravity for @{member} to {}",
                 out.display()
             );
         }

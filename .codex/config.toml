@@ -1,0 +1,5 @@
+# Development only. Run from the CoLib repository root, with web/components.json.
+[mcp_servers.shadcn]
+command = "npx"
+args = ["--yes", "shadcn@4.24.1", "mcp", "--cwd", "web"]
+startup_timeout_sec = 90

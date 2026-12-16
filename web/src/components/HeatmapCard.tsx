@@ -1,10 +1,9 @@
+import { memberInk } from "@/lib/memberColors";
+import { useHoverIntent } from "@/components/useHoverIntent";
 import { useEffect, useMemo, useRef } from "react";
+import { MemberFilter } from "./MemberFilter";
 import { HeatmapGrid } from "@/components/HeatmapGrid";
-import type {
-  ActivityItem,
-  DashboardMember,
-  HeatmapDay,
-} from "@/lib/types";
+import type { ActivityItem, DashboardMember, HeatmapDay } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface HeatmapCardProps {
@@ -43,129 +42,60 @@ export function HeatmapCard({
   onInspect,
 }: HeatmapCardProps) {
   const activeMember = hoveredMemberId ?? filterMemberId;
+  const feedRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const memberLeaveTimerRef = useRef<number | null>(null);
-  const feedLeaveTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (memberLeaveTimerRef.current) window.clearTimeout(memberLeaveTimerRef.current);
-      if (feedLeaveTimerRef.current) window.clearTimeout(feedLeaveTimerRef.current);
-    };
-  }, []);
-
-  const enterMember = (id: string | null) => {
-    if (memberLeaveTimerRef.current) {
-      window.clearTimeout(memberLeaveTimerRef.current);
-      memberLeaveTimerRef.current = null;
-    }
-    onHoverMember?.(id);
-  };
-
-  const leaveMember = () => {
-    if (memberLeaveTimerRef.current) window.clearTimeout(memberLeaveTimerRef.current);
-    memberLeaveTimerRef.current = window.setTimeout(() => {
-      onHoverMember?.(null);
-      memberLeaveTimerRef.current = null;
-    }, 100);
-  };
-
-  const enterFeedDate = (date: string) => {
-    if (feedLeaveTimerRef.current) {
-      window.clearTimeout(feedLeaveTimerRef.current);
-      feedLeaveTimerRef.current = null;
-    }
-    onHoverDate?.(date);
-  };
-
-  const leaveFeedDate = () => {
-    if (feedLeaveTimerRef.current) window.clearTimeout(feedLeaveTimerRef.current);
-    feedLeaveTimerRef.current = window.setTimeout(() => {
-      onHoverDate?.(null);
-      feedLeaveTimerRef.current = null;
-    }, 100);
-  };
+  const dateIntent = useHoverIntent(onHoverDate);
 
   const feedItems = useMemo<ActivityItem[]>(() => {
     const source: ActivityItem[] =
       activities.length > 0
         ? activities
-        : [...heatmap]
-            .reverse()
-            .flatMap((day) =>
-              day.entries.map((e) => ({
-                date: day.date,
-                member_id: e.member_id,
-                summary: e.summary,
-                target_path: null,
-              })),
-            );
-    return source.filter(
-      (item) => !activeMember || item.member_id === activeMember,
-    );
-  }, [activities, heatmap, activeMember]);
+        : [...heatmap].reverse().flatMap((day) =>
+            day.entries.map((e) => ({
+              date: day.date,
+              member_id: e.member_id,
+              summary: e.summary,
+              target_path: null,
+            })),
+          );
+    return source.filter((item) => !filterMemberId || item.member_id === filterMemberId);
+  }, [activities, heatmap, filterMemberId]);
 
   useEffect(() => {
     if (!selectedDate) return;
-    const matchEl = rowRefs.current[selectedDate];
-    if (matchEl) {
-      matchEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const row = rowRefs.current[selectedDate];
+    const feed = feedRef.current;
+    if (!row || !feed) return;
+    const top = row.offsetTop;
+    if (top < feed.scrollTop || top + row.offsetHeight > feed.scrollTop + feed.clientHeight) {
+      feed.scrollTop = top - 6;
     }
-  }, [selectedDate]);
+  }, [selectedDate, feedItems]);
 
   return (
     <section
       aria-label="共学热力图"
       className={cn(
-        "rounded-xl bg-card/55",
+        "panel-surface @container min-w-0 rounded-xl border",
         compact ? "space-y-2.5 p-3" : "space-y-3 p-4",
       )}
     >
-      <div
-        onMouseLeave={leaveMember}
-        className="flex flex-wrap items-center gap-1.5"
-      >
-        <button
-          type="button"
-          onClick={() => onFilterMember(null)}
-          onMouseEnter={() => enterMember(null)}
-          className={cn(
-            "inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors duration-200",
-            filterMemberId === null
-              ? "bg-primary text-primary-foreground"
-              : "bg-muted/75 text-muted-foreground hover:bg-muted hover:text-foreground",
-          )}
-        >
-          全部
-        </button>
-        {members.map((m) => {
-          const active = filterMemberId === m.id;
-          const col = isDark ? m.dark_color : m.light_color;
-          return (
-            <button
-              key={m.id}
-              type="button"
-              onClick={() => onFilterMember(active ? null : m.id)}
-              onMouseEnter={() => enterMember(m.id)}
-              onMouseLeave={leaveMember}
-              className={cn(
-                "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors duration-200",
-                active
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-muted/75 text-foreground/85 hover:bg-muted",
-              )}
-            >
-              <span
-                className="size-2 shrink-0 rounded-full"
-                style={{ background: col }}
-              />
-              <span>{m.display_name}</span>
-            </button>
-          );
-        })}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold">共学动态</h2>
+        <span className="font-mono text-[11px] text-muted-foreground">
+          {hoveredDate || selectedDate}
+        </span>
       </div>
+      <MemberFilter
+        allLabel="全部"
+        members={members}
+        selected={filterMemberId}
+        isDark={isDark}
+        onSelect={onFilterMember}
+        onPreview={onHoverMember}
+      />
 
-      <div className="pt-1">
+      <div className="min-w-0">
         <HeatmapGrid
           heatmap={heatmap}
           memberMap={memberMap}
@@ -180,8 +110,8 @@ export function HeatmapCard({
 
       {/* Fixed-height scrollable chronological activity window */}
       <div
-        onMouseLeave={leaveFeedDate}
-        className="h-[136px] overflow-y-auto rounded-lg bg-muted/40 p-1.5"
+        ref={feedRef}
+        className="relative h-[136px] overflow-y-auto rounded-lg bg-muted/40 p-1.5"
       >
         {feedItems.length === 0 ? (
           <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
@@ -191,15 +121,10 @@ export function HeatmapCard({
           <div className="space-y-0.5">
             {feedItems.map((item, idx) => {
               const m = memberMap[item.member_id];
-              const col = m
-                ? isDark
-                  ? m.dark_color
-                  : m.light_color
-                : "#888";
+              const col = memberInk(m, isDark);
               const isSelectedDay = item.date === selectedDate;
               const isHoveredDay = item.date === hoveredDate;
-              const isFirstForDate =
-                idx === 0 || feedItems[idx - 1]?.date !== item.date;
+              const isFirstForDate = idx === 0 || feedItems[idx - 1]?.date !== item.date;
 
               return (
                 <button
@@ -210,8 +135,9 @@ export function HeatmapCard({
                     }
                   }}
                   type="button"
-                  onMouseEnter={() => enterFeedDate(item.date)}
-                  onMouseLeave={leaveFeedDate}
+                  {...dateIntent.bind(item.date)}
+                  data-activity={item.target_path || undefined}
+                  title={item.summary}
                   onClick={() => {
                     onSelectDate(item.date);
                     if (item.target_path && onInspect) {
@@ -219,7 +145,8 @@ export function HeatmapCard({
                     }
                   }}
                   className={cn(
-                    "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors duration-200",
+                    "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left text-xs transition-[color,background-color,opacity] duration-200",
+                    hoveredMemberId && item.member_id !== hoveredMemberId && "opacity-55",
                     isSelectedDay
                       ? "bg-background/90 text-foreground"
                       : isHoveredDay
@@ -227,19 +154,14 @@ export function HeatmapCard({
                         : "text-muted-foreground hover:bg-background/50 hover:text-foreground",
                   )}
                 >
-                  <span
-                    className="size-2 shrink-0 rounded-full"
-                    style={{ background: col }}
-                  />
+                  <span className="size-2 shrink-0 rounded-full" style={{ background: col }} />
                   <span className="w-11 shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
                     {item.date.slice(5)}
                   </span>
                   <span className="shrink-0 text-[11px] font-medium text-foreground/90">
                     {m ? m.display_name : item.member_id}
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-[11px]">
-                    {item.summary}
-                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[11px]">{item.summary}</span>
                 </button>
               );
             })}

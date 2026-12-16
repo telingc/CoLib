@@ -1,12 +1,13 @@
 [package]
 name = "colib"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 description = "Collaborative Librarian: Zero-cloud-AI Markdown + Git team knowledge base with pure-logic SQLite graph engine, Remote MCP, and on-demand reader"
 
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "fs", "io-util"] }
 axum = { version = "0.8", features = ["multipart", "json"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tower-http = { version = "0.6", features = ["cors", "limit", "trace"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -25,6 +26,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dotenvy = "0.15"
 regex = "1"
 walkdir = "2"
+zip = { version = "2.6.1", default-features = false }
 base64 = "0.22"
 
 [dev-dependencies]

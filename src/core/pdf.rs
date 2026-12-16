@@ -3,6 +3,29 @@ use anyhow::{bail, Context, Result};
 use lopdf::{Document, Object, ObjectId};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, Weak};
+use tokio::sync::{Mutex, OwnedMutexGuard};
+
+/// Sequential page creation and replacement within a volume. Different books
+/// are independent. Keep locks only while there are active readers or writers.
+#[derive(Default)]
+pub(super) struct BookJobs(Mutex<HashMap<String, Weak<Mutex<()>>>>);
+
+impl BookJobs {
+    pub async fn lock(&self, slug: &str) -> OwnedMutexGuard<()> {
+        let book = {
+            let mut active = self.0.lock().await;
+            active.retain(|_, job| job.strong_count() != 0);
+            let entry = active.entry(slug.to_owned()).or_default();
+            entry.upgrade().unwrap_or_else(|| {
+                let lock = Arc::new(Mutex::new(()));
+                *entry = Arc::downgrade(&lock);
+                lock
+            })
+        };
+        book.lock_owned().await
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct PdfInspection {
@@ -12,8 +35,8 @@ pub struct PdfInspection {
 }
 
 pub fn inspect_pdf(path: &Path, fallback_title: &str) -> Result<PdfInspection> {
-    let doc = Document::load(path)
-        .with_context(|| format!("failed to load PDF {}", path.display()))?;
+    let doc =
+        Document::load(path).with_context(|| format!("failed to load PDF {}", path.display()))?;
     let pages = doc.get_pages();
     let page_count = pages.len() as u32;
     if page_count == 0 {
@@ -39,7 +62,7 @@ pub fn inspect_pdf(path: &Path, fallback_title: &str) -> Result<PdfInspection> {
     })
 }
 
-fn sanitize_catalog_text(s: &str) -> String {
+pub(super) fn sanitize_catalog_text(s: &str) -> String {
     s.replace('|', "/")
         .replace(['\r', '\n', '\t'], " ")
         .split_whitespace()
@@ -48,8 +71,8 @@ fn sanitize_catalog_text(s: &str) -> String {
 }
 
 pub fn slice_pdf_pages(path: &Path, start_page: u32, end_page: u32) -> Result<Vec<u8>> {
-    let mut doc = Document::load(path)
-        .with_context(|| format!("failed to load PDF {}", path.display()))?;
+    let mut doc =
+        Document::load(path).with_context(|| format!("failed to load PDF {}", path.display()))?;
     let total = doc.get_pages().len() as u32;
     if total == 0 || start_page == 0 || start_page > end_page || start_page > total {
         bail!("invalid page range {start_page}..={end_page} for PDF with {total} pages");
@@ -172,24 +195,20 @@ fn page_from_dest(
     id_to_page: &HashMap<ObjectId, u32>,
 ) -> Option<u32> {
     let arr = match dest {
-        Object::Array(a) => a.clone(),
-        Object::Reference(id) => doc.get_object(*id).ok()?.as_array().ok()?.clone(),
+        Object::Array(a) => a,
+        Object::Reference(id) => doc.get_object(*id).ok()?.as_array().ok()?,
         _ => return None,
     };
     let page_ref = arr.first()?.as_reference().ok()?;
     id_to_page.get(&page_ref).copied()
 }
 
-
-
 fn decode_pdf_text(obj: &Object) -> Option<String> {
     match obj {
         Object::String(bytes, _) => {
-            if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
-                let utf16: Vec<u16> = bytes[2..]
-                    .chunks_exact(2)
-                    .map(|c| u16::from_be_bytes([c[0], c[1]]))
-                    .collect();
+            if let Some(payload) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+                let (pairs, _) = payload.as_chunks::<2>();
+                let utf16: Vec<u16> = pairs.iter().copied().map(u16::from_be_bytes).collect();
                 Some(String::from_utf16_lossy(&utf16).trim().to_string())
             } else {
                 Some(String::from_utf8_lossy(bytes).trim().to_string())

@@ -1,9 +1,11 @@
 {
   "name": "colib-web",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
+    "demo:bounties": "node scripts/demo-bounties.mjs",
+    "test:ui": "node --test tests/panel.test.mjs",
     "typecheck": "tsc --noEmit",
     "build:panel": "vite build --config vite.panel.config.ts",
     "build:pages": "vite build --config vite.pages.config.ts",
@@ -32,6 +34,7 @@
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "playwright-core": "^1.62.1",
     "tailwindcss": "^4.1.3",
     "typescript": "^5.8.2",
     "vite": "^6.2.5",

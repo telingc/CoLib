@@ -3,13 +3,15 @@ use std::path::PathBuf;
 
 const DEFAULT_MCP_INSTRUCTIONS: &str = include_str!("mcp_instructions.md");
 
+const DEFAULT_AGENT_GUIDE: &str = include_str!("../../AGENT_GUIDE.md");
 const DEFAULT_SKILL_MD: &str = include_str!("skill/SKILL.md");
 const DEFAULT_SKILL_CONSTITUTION: &str = include_str!("skill/references/constitution.md");
 const DEFAULT_SKILL_INIT_WORKFLOW: &str = include_str!("skill/init-workflow.md");
 const DEFAULT_SKILL_UPLOAD_TRANSFORM: &str = include_str!("skill/upload-transform.md");
+const DEFAULT_SKILL_BOUNTY_REVIEW: &str = include_str!("skill/bounty-review.md");
 const DEFAULT_SKILL_QUERY_AND_CITE: &str = include_str!("skill/query-and-cite.md");
 
-/// Three-layer externalized prompt store with embedded defaults and optional runtime disk override.
+/// Externalized prompt store with embedded defaults and optional runtime disk override.
 #[derive(Debug, Clone, Default)]
 pub struct PromptStore {
     override_dir: Option<PathBuf>,
@@ -42,7 +44,12 @@ impl PromptStore {
         default_text.to_string()
     }
 
-    pub fn render(&self, rel_name: &str, default_text: &'static str, vars: &[(&str, &str)]) -> String {
+    pub fn render(
+        &self,
+        rel_name: &str,
+        default_text: &'static str,
+        vars: &[(&str, &str)],
+    ) -> String {
         let mut text = self.load_raw(rel_name, default_text);
         for (key, val) in vars {
             let placeholder = format!("{{{{{key}}}}}");
@@ -58,11 +65,22 @@ impl PromptStore {
     }
 
     pub fn render_skill_md(&self, member_id: &str) -> String {
-        self.render("skill/SKILL.md", DEFAULT_SKILL_MD, &[("member_id", member_id)])
+        self.render(
+            "skill/SKILL.md",
+            DEFAULT_SKILL_MD,
+            &[("member_id", member_id)],
+        )
+    }
+
+    pub fn agent_guide(&self) -> String {
+        self.load_raw("skill/references/agent-guide.md", DEFAULT_AGENT_GUIDE)
     }
 
     pub fn skill_constitution(&self) -> String {
-        self.load_raw("skill/references/constitution.md", DEFAULT_SKILL_CONSTITUTION)
+        self.load_raw(
+            "skill/references/constitution.md",
+            DEFAULT_SKILL_CONSTITUTION,
+        )
     }
 
     pub fn skill_init_workflow(&self) -> String {
@@ -71,6 +89,10 @@ impl PromptStore {
 
     pub fn skill_upload_transform(&self) -> String {
         self.load_raw("skill/upload-transform.md", DEFAULT_SKILL_UPLOAD_TRANSFORM)
+    }
+
+    pub fn skill_bounty_review(&self) -> String {
+        self.load_raw("skill/bounty-review.md", DEFAULT_SKILL_BOUNTY_REVIEW)
     }
 
     pub fn skill_query_and_cite(&self) -> String {

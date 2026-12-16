@@ -1,5 +1,5 @@
 use crate::core::db::{Db, MemberRecord};
-use anyhow::{bail, Result};
+use anyhow::{bail, ensure, Result};
 use chrono::Utc;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
@@ -42,7 +42,26 @@ pub fn generate_token(member_id: &str) -> String {
     format!("clb_{}_{}", member_id, hex::encode(bytes))
 }
 
-pub fn create_or_rotate_member(
+fn member_record(
+    id: String,
+    display_name: String,
+    token_hash: String,
+    index: usize,
+) -> MemberRecord {
+    let (light, dark) = DEFAULT_COLOR_PALETTE[index % DEFAULT_COLOR_PALETTE.len()];
+    MemberRecord {
+        id,
+        display_name,
+        token_hash,
+        role: "member".into(),
+        light_color: light.into(),
+        dark_color: dark.into(),
+        revoked: false,
+        created_at: Utc::now().to_rfc3339(),
+    }
+}
+
+pub fn create_member(
     db: &Db,
     id: &str,
     display_name: &str,
@@ -50,33 +69,65 @@ pub fn create_or_rotate_member(
     custom_light_color: Option<&str>,
 ) -> Result<(MemberRecord, String)> {
     validate_member_id(id)?;
-    let existing = db.list_members()?;
-    let idx = existing
-        .iter()
-        .position(|m| m.id == id)
-        .unwrap_or(existing.len());
-    let (default_light, default_dark) = DEFAULT_COLOR_PALETTE[idx % DEFAULT_COLOR_PALETTE.len()];
-
-    let light_color = custom_light_color.unwrap_or(default_light).to_string();
-    let dark_color = if custom_light_color.is_some() {
-        light_color.clone()
-    } else {
-        default_dark.to_string()
-    };
-
     let raw_token = generate_token(id);
-    let record = MemberRecord {
-        id: id.to_string(),
-        display_name: display_name.to_string(),
-        role: if is_admin { "admin" } else { "member" }.to_string(),
-        light_color,
-        dark_color,
-        token_hash: hash_token(&raw_token),
-        revoked: false,
-        created_at: Utc::now().to_rfc3339(),
-    };
-    db.upsert_member(&record)?;
+    let mut record = member_record(
+        id.into(),
+        display_name.into(),
+        hash_token(&raw_token),
+        db.list_members()?.len(),
+    );
+    if is_admin {
+        record.role = "admin".into();
+    }
+    if let Some(color) = custom_light_color {
+        record.light_color = color.into();
+        record.dark_color = color.into();
+    }
+    db.insert_member(&record)?;
     Ok((record, raw_token))
+}
+
+pub fn invite_member(db: &Db, public_url: &str, id: &str, name: Option<&str>) -> Result<String> {
+    validate_member_id(id)?;
+    let name = name.map(str::trim).filter(|v| !v.is_empty()).unwrap_or(id);
+    ensure!(
+        name.chars().count() <= 64 && !name.chars().any(char::is_control),
+        "显示名须为不超过 64 个字符的单行文本。"
+    );
+    let base = crate::core::config::setup_url(public_url)?;
+    let mut bytes = [0u8; 24];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    let invite = format!("clj_{id}_{}", hex::encode(bytes));
+    db.issue_invitation(
+        id,
+        name,
+        &hash_token(&invite),
+        Utc::now().timestamp() + 86400,
+    )?;
+    // The browser requests only /join. Keep the code out of query strings,
+    // server access logs, referrers and the unpersonalised installer.
+    Ok(format!("{base}/join#{invite}"))
+}
+
+pub fn invited_member(db: &Db, invite: &str) -> Result<Option<String>> {
+    if !invite.starts_with("clj_") || invite.len() > 85 {
+        return Ok(None);
+    }
+    db.pending_invitation(&hash_token(invite))
+}
+
+pub fn redeem_invitation(db: &Db, invite: &str, token_hash: &str) -> Result<Option<String>> {
+    if !invite.starts_with("clj_")
+        || invite.len() > 85
+        || token_hash.len() != 64
+        || !token_hash.as_bytes().iter().all(u8::is_ascii_hexdigit)
+    {
+        return Ok(None);
+    }
+    db.redeem_invitation(&hash_token(invite), |id, name, index| {
+        // Admin rights, name, ID and colours are never client supplied.
+        member_record(id, name, token_hash.to_ascii_lowercase(), index)
+    })
 }
 
 pub fn authenticate_bearer(db: &Db, auth_header: Option<&str>) -> Result<Option<MemberRecord>> {
@@ -92,19 +143,25 @@ pub fn authenticate_bearer(db: &Db, auth_header: Option<&str>) -> Result<Option<
         return Ok(None);
     };
 
-    let candidate_hash = hash_token(token);
-    let candidate_bytes = candidate_hash.as_bytes();
-    let members = db.list_members()?;
-    for member in members {
-        if member.revoked {
-            continue;
-        }
-        let target_bytes = member.token_hash.as_bytes();
-        if candidate_bytes.len() == target_bytes.len()
-            && bool::from(candidate_bytes.ct_eq(target_bytes))
-        {
-            return Ok(Some(member));
-        }
+    // The ID in an issued token is just an indexed lookup hint. The
+    // constant-time comparison still covers the entire secret and its ID.
+    let Some((id, secret)) = token.strip_prefix("clb_").and_then(|t| t.rsplit_once('_')) else {
+        return Ok(None);
+    };
+    if secret.len() != 40 || id.len() > 32 {
+        return Ok(None);
+    }
+    let Some(member) = db.get_member(id)? else {
+        return Ok(None);
+    };
+    if !member.revoked
+        && bool::from(
+            hash_token(token)
+                .as_bytes()
+                .ct_eq(member.token_hash.as_bytes()),
+        )
+    {
+        return Ok(Some(member));
     }
     Ok(None)
 }

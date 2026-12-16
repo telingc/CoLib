@@ -1,36 +1,46 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  App,
-  applyDocumentTheme,
-  applyHostStyleVariables,
-} from "@modelcontextprotocol/ext-apps";
-import { Compass, Flame, Moon, RotateCcw, Sun, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { version } from "../package.json";
+import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
+import { Moon, RotateCcw, Sun, X } from "lucide-react";
+import { AgentHandoff } from "@/components/AgentHandoff";
+import { DisplayModeButton, type HostDisplay } from "@/components/DisplayModeButton";
+import { BountyDetail } from "@/components/BountyDetail";
+import { useBountyUpdate } from "@/components/useBountyUpdate";
+import { GapBounties } from "@/components/GapBounties";
 import { BountiesCard } from "@/components/BountiesCard";
 import { BountiesFullView } from "@/components/BountiesFullView";
 import { HeatmapCard } from "@/components/HeatmapCard";
 import { KnowledgeGraphCard } from "@/components/KnowledgeGraphCard";
+import { LibraryFullView } from "@/components/LibraryFullView";
+import { useDashboardReturn } from "@/components/useDashboardReturn";
+import { MemberInvite } from "@/components/MemberInvite";
 import { LibraryCard } from "@/components/LibraryCard";
-import { NoteCompareView } from "@/components/NoteCompareView";
-import { PdfViewer } from "@/components/PdfViewer";
+import { InlineReader, type ReaderTarget } from "@/components/InlineReader";
 import { PixelWorldExplore } from "@/components/PixelWorldExplore";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useGraphLayout } from "@/components/useGraphLayout";
 import { FALLBACK_DASHBOARD } from "@/lib/sampleData";
 import {
-  countDistinctMembers,
   type BountyEntry,
   type DashboardData,
-  type DashboardGraphNode,
   type DashboardMember,
   type FocusSyncResponse,
   type InspectPayload,
+  type LatestReceipt,
   type PdfPageResponse,
   type PdfViewPayload,
+  type Reward,
   type RawNoteView,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type PanelMode = "overview" | "global" | "explore" | "note" | "bounties" | "pdf";
+type PanelMode = "overview" | "global" | "explore" | "reader" | "bounties" | "library";
+interface BoardReader {
+  target: ReaderTarget;
+  preloaded?: InspectPayload | PdfViewPayload;
+  visit?: number;
+}
 
 interface HostCaps {
   canSendMessage: boolean;
@@ -49,31 +59,86 @@ function isPdfPayload(sc: unknown): sc is PdfViewPayload {
   return (sc as { mode?: unknown }).mode === "pdf";
 }
 
-function findMatchingWikiNodeId(
-  bounty: BountyEntry | undefined,
-  nodes?: DashboardGraphNode[],
-): string | null {
-  if (!bounty || !Array.isArray(nodes)) return null;
-  const bSec = bounty.citation?.match(/§\s*(\d+(?:\.\d+)?)/)?.[1];
-  const bText = `${bounty.title} ${bounty.citation}`.toLowerCase();
-  const match = nodes.find((n) => {
-    if (n.kind !== "concept" && n.kind !== "gap") return false;
-    const slug = (n.slug ?? "").toLowerCase();
-    const slugSpaced = slug.replace(/-/g, " ");
-    if (slug && (bText.includes(slug) || bText.includes(slugSpaced))) return true;
-    if (bSec && n.citation && n.citation.includes(`§${bSec}`)) return true;
-    return false;
-  });
-  return match ? match.id : null;
+function ReceiptBar({
+  receipt,
+  onRevert,
+  inviteApp,
+}: {
+  inviteApp?: App | null;
+  receipt?: LatestReceipt | null;
+  onRevert?: (commit: string) => Promise<void>;
+}) {
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  return (
+    <footer
+      className={cn(
+        "flex flex-wrap items-center gap-2 py-2 text-[11px]",
+        receipt && "rounded-xl bg-muted/40 px-3",
+      )}
+    >
+      {receipt && (
+        <>
+          <Badge variant="secondary" title={receipt.commit_hash} className="font-mono text-[10px]">
+            {receipt.commit_hash.slice(0, 8)}
+          </Badge>
+          <span className="min-w-0 flex-1 text-muted-foreground [overflow-wrap:anywhere]">
+            {receipt.reverted ? "已回滚 · " : ""}@{receipt.member_id} · {receipt.text}
+          </span>
+          {onRevert &&
+            !receipt.reverted &&
+            (confirm ? (
+              <div className="flex items-center gap-1">
+                <Button variant="ghost" size="xs" disabled={busy} onClick={() => setConfirm(false)}>
+                  取消
+                </Button>
+                <Button
+                  variant="destructive"
+                  size="xs"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await onRevert(receipt.commit_hash);
+                    } finally {
+                      setBusy(false);
+                      setConfirm(false);
+                    }
+                  }}
+                >
+                  {busy ? "回滚中…" : "确认回滚"}
+                </Button>
+              </div>
+            ) : (
+              <Button
+                variant="ghost"
+                size="xs"
+                className="text-muted-foreground hover:text-destructive"
+                onClick={() => setConfirm(true)}
+              >
+                <RotateCcw />
+                回滚
+              </Button>
+            ))}
+        </>
+      )}
+      <div className="ml-auto flex items-center gap-2">
+        {inviteApp && <MemberInvite app={inviteApp} />}
+        <span className="text-xs font-semibold tracking-tight text-muted-foreground">CoLib</span>
+      </div>
+    </footer>
+  );
 }
 
 export function PanelApp() {
+  const [viewSession, setViewSession] = useState(0);
+  const [initialQuery, setInitialQuery] = useState<string>();
   const [activeMode, setActiveMode] = useState<PanelMode>("overview");
   const [dashData, setDashData] = useState<DashboardData | null>(null);
-  const [noteData, setNoteData] = useState<InspectPayload | null>(null);
-  const [pdfData, setPdfData] = useState<PdfViewPayload | null>(null);
-  const [globalInlineNote, setGlobalInlineNote] = useState<InspectPayload | null>(null);
-  const [globalInlinePdf, setGlobalInlinePdf] = useState<PdfViewPayload | null>(null);
+  const [reader, setReader] = useState<BoardReader | null>(null);
+  const leaveBoard = useDashboardReturn(
+    !reader && (activeMode === "global" || activeMode === "overview"),
+  );
   const [isDark, setIsDark] = useState(false);
 
   // Cross-module shared state matrix
@@ -83,26 +148,25 @@ export function PanelApp() {
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [activeBountyId, setActiveBountyId] = useState<string | null>(null);
-  const [exploreFocusSlug, setExploreFocusSlug] = useState<string | undefined>(undefined);
 
   // Gap -> bounty inline composer
   const [gapModalSlug, setGapModalSlug] = useState<string | null>(null);
-  const [gapTitle, setGapTitle] = useState<string>("");
-  const [gapCitation, setGapCitation] = useState<string>("");
-  const [gapSubmitting, setGapSubmitting] = useState<boolean>(false);
-
   const [hostCaps, setHostCaps] = useState<HostCaps>({
     canSendMessage: false,
     canUpdateModelContext: false,
     canOpenLink: false,
   });
+  const hostMode = useRef<HostDisplay["displayMode"]>(undefined);
+  const [hostDisplay, setHostDisplay] = useState<HostDisplay>({});
+  const [handoff, setHandoff] = useState<string>();
+  const posting = useRef(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== "undefined" ? window.innerWidth : 420,
-  );
+  const navigation = useRef(0);
+  const [opening, setOpening] = useState(false);
 
   const appRef = useRef<App | null>(null);
+  const updateBounty = useBountyUpdate(appRef, setDashData, navigation);
   const hasToolResultRef = useRef(false);
   const lastSyncedRevRef = useRef<number | null>(null);
   const homeModeRef = useRef<"overview" | "global">("overview");
@@ -110,6 +174,7 @@ export function PanelApp() {
   const standalone = typeof window !== "undefined" && window.parent === window;
 
   const flashNotice = useCallback((msg: string) => {
+    setStatusError(null);
     setStatusNotice(msg);
     if (noticeTimerRef.current) {
       window.clearTimeout(noticeTimerRef.current);
@@ -124,12 +189,10 @@ export function PanelApp() {
   }, [isDark]);
 
   useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    return () => {
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    };
   }, []);
-
-  const isWide = viewportWidth >= 640;
 
   const syncFocusRevNow = useCallback(async () => {
     const app = appRef.current;
@@ -142,7 +205,7 @@ export function PanelApp() {
       if (res.structuredContent) {
         const sc = res.structuredContent as unknown as FocusSyncResponse;
         if (typeof sc.rev === "number") {
-          lastSyncedRevRef.current = sc.rev;
+          lastSyncedRevRef.current = Math.max(lastSyncedRevRef.current ?? 0, sc.rev);
         }
       }
     } catch {
@@ -152,23 +215,65 @@ export function PanelApp() {
 
   const applyStructuredContent = useCallback((sc: unknown) => {
     if (!sc || typeof sc !== "object") return;
+    // Hosts may repeat a tool result for commit/locate in the same view.
+    // A receipt alone must never replace the current dashboard or its dialog.
+    if (
+      !isPdfPayload(sc) &&
+      !isNotePayload(sc) &&
+      (!("members" in sc) ||
+        !Array.isArray(sc.members) ||
+        !("heatmap" in sc) ||
+        !Array.isArray(sc.heatmap))
+    )
+      return;
+    navigation.current++;
+    setOpening(false);
+    setHandoff(undefined);
     hasToolResultRef.current = true;
     setStatusError(null);
-    if (isPdfPayload(sc)) {
-      setPdfData(sc);
-      setActiveMode("pdf");
-    } else if (isNotePayload(sc)) {
-      setNoteData(sc);
-      setActiveMode("note");
+    if (isPdfPayload(sc) || isNotePayload(sc)) {
+      setActiveBountyId(null);
+      setGapModalSlug(null);
+      const target: ReaderTarget = isPdfPayload(sc)
+        ? { view: "pdf", book_slug: sc.book_slug, page: sc.page }
+        : {
+            view: "note",
+            path: sc.polished?.path || sc.raw_sources?.[0]?.path || sc.raw_notes?.[0]?.path || "",
+          };
+      setReader({ target, preloaded: sc, visit: navigation.current });
+      setActiveMode("reader");
     } else {
       const dd = sc as DashboardData;
+      const collection = dd.mode === "library" || dd.mode === "bounties";
+      setActiveBountyId((id) =>
+        collection
+          ? dd.mode === "bounties" && dd.bounties?.some((b) => b.id === dd.focus_bounty_id)
+            ? (dd.focus_bounty_id ?? null)
+            : null
+          : id && !dd.focus_slug && dd.mode !== "explore" && dd.bounties?.some((b) => b.id === id)
+            ? id
+            : null,
+      );
+      setInitialQuery(collection ? dd.search_query : undefined);
       setDashData(dd);
-      if (dd.mode === "explore") {
-        setExploreFocusSlug(dd.focus_slug);
-        setActiveMode("explore");
-      } else if (dd.mode === "global") {
+      setReader(null);
+      setGapModalSlug(null);
+      const focus =
+        dd.focus_slug &&
+        dd.graph?.nodes.find(
+          (node) =>
+            node.slug === dd.focus_slug || node.id === dd.focus_slug || node.path === dd.focus_slug,
+        );
+      setSelectedNodeId(focus ? focus.id : null);
+      if (dd.mode === "library" || dd.mode === "bounties") {
+        setViewSession((session) => session + 1);
+        setActiveMode(dd.mode);
+      } else if (dd.mode === "explore") {
+        setViewSession((session) => session + 1);
         homeModeRef.current = "global";
-        setExploreFocusSlug(dd.focus_slug);
+        setActiveMode("explore");
+      } else if (dd.mode === "global" || hostMode.current === "fullscreen") {
+        homeModeRef.current = "global";
         setActiveMode("global");
       } else {
         homeModeRef.current = "overview";
@@ -185,7 +290,13 @@ export function PanelApp() {
       return;
     }
 
-    const app = new App({ name: "CoLib", version: "0.3.1" }, {});
+    let fallbackTimer: number | undefined;
+    const app = new App(
+      { name: "CoLib", version },
+      {
+        availableDisplayModes: ["inline", "fullscreen"],
+      },
+    );
     appRef.current = app;
 
     app.ontoolinput = () => {
@@ -199,8 +310,25 @@ export function PanelApp() {
       }
     };
 
-    app.onhostcontextchanged = (ctx) => {
+    function applyContext(ctx: NonNullable<ReturnType<App["getHostContext"]>>) {
       if (disposed) return;
+      if (ctx.displayMode || ctx.availableDisplayModes) {
+        setHostDisplay((old) => ({
+          displayMode: ctx.displayMode ?? old.displayMode,
+          availableDisplayModes: ctx.availableDisplayModes ?? old.availableDisplayModes,
+        }));
+        const wasFull = hostMode.current === "fullscreen";
+        if (ctx.displayMode) hostMode.current = ctx.displayMode;
+        // A host can leave fullscreen from its own controls. Keep a reader,
+        // map or catalogue open, and update where its Back button will go.
+        if (ctx.displayMode === "fullscreen" || (wasFull && ctx.displayMode === "inline")) {
+          const home = ctx.displayMode === "fullscreen" ? "global" : "overview";
+          homeModeRef.current = home;
+          setActiveMode((current) =>
+            current === "overview" || current === "global" ? home : current,
+          );
+        }
+      }
       if (ctx.theme) {
         setIsDark(ctx.theme === "dark");
         applyDocumentTheme(ctx.theme);
@@ -208,7 +336,8 @@ export function PanelApp() {
       if (ctx.styles?.variables) {
         applyHostStyleVariables(ctx.styles.variables);
       }
-    };
+    }
+    app.onhostcontextchanged = applyContext;
 
     void (async () => {
       try {
@@ -222,16 +351,9 @@ export function PanelApp() {
         });
 
         const ctx = app.getHostContext();
-        if (ctx?.theme) {
-          setIsDark(ctx.theme === "dark");
-          applyDocumentTheme(ctx.theme);
-        }
-        if (ctx?.styles?.variables) {
-          applyHostStyleVariables(ctx.styles.variables);
-        }
-
+        if (ctx) applyContext(ctx);
         const entryToolName = ctx?.toolInfo?.tool?.name;
-        setTimeout(() => {
+        fallbackTimer = window.setTimeout(() => {
           if (!disposed && !hasToolResultRef.current) {
             const fallbackCall =
               entryToolName === "explore"
@@ -242,12 +364,12 @@ export function PanelApp() {
                   });
             void fallbackCall
               .then((res) => {
-                if (!disposed && res.structuredContent) {
-                  applyStructuredContent(res.structuredContent);
-                }
+                if (disposed || hasToolResultRef.current) return;
+                if (res.structuredContent) applyStructuredContent(res.structuredContent);
+                else setStatusError("无法读取看板，请重新打开 CoLib。");
               })
-              .catch(() => {
-                // Ignore if host pushed toolresult concurrently
+              .catch((error) => {
+                if (!disposed && !hasToolResultRef.current) setStatusError(String(error));
               });
           }
         }, 250);
@@ -262,7 +384,9 @@ export function PanelApp() {
 
     return () => {
       disposed = true;
+      window.clearTimeout(fallbackTimer);
       appRef.current = null;
+      void app.close().catch(() => {});
     };
   }, [applyStructuredContent, syncFocusRevNow]);
 
@@ -285,20 +409,19 @@ export function PanelApp() {
     return activeData.today || heatmap[heatmap.length - 1]?.date || "";
   }, [selectedDate, heatmap, activeData.today]);
 
-  const todayCount = useMemo(() => {
-    const last = heatmap[heatmap.length - 1];
-    return last ? countDistinctMembers(last.entries) : 0;
-  }, [heatmap]);
-
   const callDashboard = useCallback(
     async (args: Record<string, unknown>) => {
       const app = appRef.current;
       if (!app) return;
+      const request = ++navigation.current;
+      setOpening(true);
+      setStatusError(null);
       try {
         const res = await app.callServerTool({
           name: "dashboard",
           arguments: args,
         });
+        if (navigation.current !== request) return;
         if (res.isError) {
           const msg =
             res.content?.[0] && "text" in res.content[0]
@@ -311,43 +434,71 @@ export function PanelApp() {
           applyStructuredContent(res.structuredContent);
         }
       } catch (e) {
-        setStatusError(e instanceof Error ? e.message : String(e));
+        if (navigation.current === request)
+          setStatusError(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (navigation.current === request) setOpening(false);
       }
     },
     [applyStructuredContent],
   );
 
-  // Follow chat `read`/`commit` ONLY when sitting on the companion `overview` sidebar
+  // Ignore stale polls once the user leaves the overview or starts navigating.
   useEffect(() => {
-    if (window.parent === window) return;
-    if (activeMode !== "overview") return;
-    const timer = window.setInterval(() => {
+    if (
+      standalone ||
+      activeMode !== "overview" ||
+      reader ||
+      opening ||
+      !dashData ||
+      gapModalSlug ||
+      activeBountyId
+    )
+      return;
+    let disposed = false;
+    let pending = false;
+    const timer = window.setInterval(async () => {
       const app = appRef.current;
-      if (!app || document.visibilityState !== "visible") return;
-      const sinceRev = lastSyncedRevRef.current ?? 0;
-      void app
-        .callServerTool({
+      const since = lastSyncedRevRef.current;
+      if (!app || document.hidden || pending) return;
+      pending = true;
+      try {
+        if (since === null) {
+          await syncFocusRevNow();
+          return;
+        }
+        const result = await app.callServerTool({
           name: "app_focus",
-          arguments: { since_rev: sinceRev },
-        })
-        .then((res) => {
-          if (!res.structuredContent) return;
-          const sc = res.structuredContent as unknown as FocusSyncResponse;
-          if (typeof sc.rev === "number" && sc.rev > sinceRev) {
-            lastSyncedRevRef.current = sc.rev;
-            if (sc.changed && sc.focus?.kind === "note" && sc.focus.target) {
-              void callDashboard({
-                view: "note",
-                target: sc.focus.target,
-                update_focus: false,
-              });
-            }
-          }
-        })
-        .catch(() => {});
+          arguments: { since_rev: since },
+        });
+        if (disposed || document.hidden) return;
+        const update = result.structuredContent as unknown as FocusSyncResponse | undefined;
+        if (!update || !(update.rev > (lastSyncedRevRef.current ?? 0))) return;
+        lastSyncedRevRef.current = update.rev;
+        if (update.changed && update.focus?.kind === "note" && update.focus.target) {
+          await callDashboard({ view: "note", target: update.focus.target, update_focus: false });
+        }
+      } catch {
+        // A transient connection failure is retried on the next visible tick.
+      } finally {
+        pending = false;
+      }
     }, 2500);
-    return () => window.clearInterval(timer);
-  }, [callDashboard, activeMode]);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    standalone,
+    activeMode,
+    reader,
+    opening,
+    dashData,
+    gapModalSlug,
+    activeBountyId,
+    callDashboard,
+    syncFocusRevNow,
+  ]);
 
   const fetchRawNote = useCallback(async (path: string): Promise<RawNoteView> => {
     const app = appRef.current;
@@ -385,6 +536,9 @@ export function PanelApp() {
       throw new Error(msg);
     }
     const sc = res.structuredContent as unknown as PdfPageResponse;
+    if ((sc.book_slug && sc.book_slug !== bookSlug) || sc.page !== page) {
+      throw new Error("返回的 PDF 页面与请求不符");
+    }
     if (!sc.pdf_base64) {
       throw new Error("服务端未返回 PDF 页面数据");
     }
@@ -408,33 +562,33 @@ export function PanelApp() {
   );
 
   const sendUserAction = useCallback(
-    async (text: string, fallbackNotice?: string) => {
+    async (text: string) => {
       const app = appRef.current;
-      if (!app || !hostCaps.canSendMessage) {
-        if (hostCaps.canUpdateModelContext && app) {
-          try {
-            await app.updateModelContext({
+      if (posting.current) return;
+      if (app && hostCaps.canSendMessage) {
+        posting.current = true;
+        try {
+          const res = await app.sendMessage(
+            {
+              role: "user",
               content: [{ type: "text", text }],
-            });
-            flashNotice(fallbackNotice ?? "已写入对话上下文，可在聊天框直接发送");
+            },
+            { timeout: 10000 },
+          );
+          if (app !== appRef.current) return;
+          if (!res.isError) {
+            flashNotice("已发给当前对话");
             return;
-          } catch {
-            // Fall through
           }
+        } catch {
+          // Never retry a chat turn automatically, even on timeout.
+        } finally {
+          posting.current = false;
         }
-        flashNotice(fallbackNotice ?? "当前全屏视图独立运行，请在右侧对话中发起该操作");
-        return;
       }
-      try {
-        await app.sendMessage({
-          role: "user",
-          content: [{ type: "text", text }],
-        });
-      } catch {
-        flashNotice(fallbackNotice ?? "消息投递未生效，请在对话中直接描述");
-      }
+      if (app === appRef.current) setHandoff(text);
     },
-    [hostCaps.canSendMessage, hostCaps.canUpdateModelContext, flashNotice],
+    [hostCaps.canSendMessage, flashNotice],
   );
 
   const attachModelContext = useCallback(
@@ -446,27 +600,29 @@ export function PanelApp() {
           content: [{ type: "text", text }],
         });
         flashNotice(`已将「${label}」加入对话上下文`);
-      } catch (e) {
-        setStatusError(e instanceof Error ? e.message : String(e));
+      } catch {
+        setHandoff(text);
       }
     },
     [hostCaps.canUpdateModelContext, flashNotice],
   );
 
   const handleOpenGapModal = useCallback((gapSlug: string) => {
+    setReader(null);
     setGapModalSlug(gapSlug);
-    setGapTitle(`补充概念页：${gapSlug}`);
-    setGapCitation("");
+    setActiveMode((mode) => (mode === "reader" ? homeModeRef.current : mode));
   }, []);
 
   const handleSubmitBountyDirect = useCallback(
-    async (gapSlug: string | undefined, title: string, citation?: string) => {
+    async (gapSlug: string | undefined, title: string, citation?: string, reward?: Reward) => {
       const app = appRef.current;
       if (!app) {
         const nextId = `Q-${String((activeData.bounties?.length ?? 0) + 1).padStart(3, "0")}`;
         const newBounty: BountyEntry = {
           id: nextId,
           status: "open",
+          gap_slug: gapSlug,
+          reward,
           author_id: activeData.members?.[0]?.id ?? "conway",
           solved_by: null,
           title,
@@ -477,6 +633,7 @@ export function PanelApp() {
           ...activeData,
           bounties: [newBounty, ...(activeData.bounties || [])],
         });
+        if (gapSlug) setGapModalSlug((current) => (current === gapSlug ? null : current));
         flashNotice(`已发起悬赏 ${nextId}`);
         return;
       }
@@ -487,6 +644,7 @@ export function PanelApp() {
           title,
           citation: citation || undefined,
           gap_slug: gapSlug || undefined,
+          ...(reward ? { reward } : {}),
         },
       });
       if (res.isError) {
@@ -494,7 +652,6 @@ export function PanelApp() {
           res.content?.[0] && "text" in res.content[0]
             ? String(res.content[0].text)
             : "发起悬赏失败";
-        setStatusError(msg);
         throw new Error(msg);
       }
       const sc = res.structuredContent as
@@ -503,74 +660,59 @@ export function PanelApp() {
       if (sc?.dashboard) {
         setDashData(sc.dashboard);
       }
+      if (gapSlug) setGapModalSlug((current) => (current === gapSlug ? null : current));
       flashNotice(`已发布悬赏 ${sc?.bounty_id ?? ""}`.trim());
     },
     [activeData, flashNotice],
   );
 
-  const loadNoteForDrawer = useCallback(
-    async (path: string): Promise<InspectPayload> => {
-      const app = appRef.current;
-      if (!app) {
-        throw new Error("请在 Antigravity / Codex 宿主环境中打开以查看完整笔记对照");
-      }
-      const res = await app.callServerTool({
-        name: "dashboard",
-        arguments: { view: "note", path, update_focus: false },
-      });
-      if (res.isError || !res.structuredContent) {
-        const msg =
-          res.content?.[0] && "text" in res.content[0]
-            ? String(res.content[0].text)
-            : "无法加载笔记";
-        throw new Error(msg);
-      }
-      return res.structuredContent as unknown as InspectPayload;
-    },
-    [],
-  );
+  const requestReader = useCallback(async (target: ReaderTarget) => {
+    const app = appRef.current;
+    if (!app) throw new Error("请在 CoLib 宿主中打开阅读器");
+    const res = await app.callServerTool({
+      name: "dashboard",
+      arguments: { ...target, update_focus: false },
+    });
+    const data = res.structuredContent;
+    if (!res.isError && (isNotePayload(data) || isPdfPayload(data))) return data;
+    throw new Error(
+      res.content?.[0] && "text" in res.content[0]
+        ? String(res.content[0].text)
+        : "无法加载阅读内容",
+    );
+  }, []);
 
-  const loadPdfForDrawer = useCallback(
-    async (bookSlug: string, page?: number): Promise<PdfViewPayload> => {
-      const app = appRef.current;
-      if (!app) {
-        throw new Error("请在 Antigravity / Codex 宿主环境中打开以在线预览 PDF");
+  // A note opened on the board and again on its island shares one request.
+  // Drop the cache with the dashboard, never cache errors or PDF page data.
+  const noteCache = useRef(
+    new Map<
+      string,
+      {
+        at: number;
+        request: ReturnType<typeof requestReader>;
       }
-      const args: Record<string, unknown> = { view: "pdf", book_slug: bookSlug };
-      if (page && page >= 1) args.page = page;
-      const res = await app.callServerTool({
-        name: "dashboard",
-        arguments: args,
+    >(),
+  ).current;
+  useLayoutEffect(() => {
+    noteCache.clear();
+  }, [noteCache, activeData]);
+  const loadReader = useCallback(
+    (target: ReaderTarget) => {
+      if (target.view !== "note") return requestReader(target);
+      const cached = noteCache.get(target.path);
+      const now = Date.now();
+      if (cached && now - cached.at < 30_000) return cached.request;
+      const request = requestReader(target);
+      noteCache.delete(target.path);
+      noteCache.set(target.path, { at: now, request });
+      if (noteCache.size > 6) noteCache.delete(noteCache.keys().next().value!);
+      void request.catch(() => {
+        if (noteCache.get(target.path)?.request === request) noteCache.delete(target.path);
       });
-      if (res.isError || !res.structuredContent) {
-        const msg =
-          res.content?.[0] && "text" in res.content[0]
-            ? String(res.content[0].text)
-            : "无法加载 PDF 视图";
-        throw new Error(msg);
-      }
-      return res.structuredContent as unknown as PdfViewPayload;
+      return request;
     },
-    [],
+    [requestReader, noteCache],
   );
-
-  const handleSubmitGapBounty = useCallback(async () => {
-    if (!gapModalSlug || !gapTitle.trim()) return;
-    setGapSubmitting(true);
-    setStatusError(null);
-    try {
-      await handleSubmitBountyDirect(
-        gapModalSlug,
-        gapTitle.trim(),
-        gapCitation.trim() || undefined,
-      );
-      setGapModalSlug(null);
-    } catch {
-      // Error surfaced via statusError
-    } finally {
-      setGapSubmitting(false);
-    }
-  }, [gapModalSlug, gapTitle, gapCitation, handleSubmitBountyDirect]);
 
   const handleDirectRevert = useCallback(
     async (commitHash: string) => {
@@ -586,72 +728,121 @@ export function PanelApp() {
         });
         if (res.isError) {
           const msg =
-            res.content?.[0] && "text" in res.content[0]
-              ? String(res.content[0].text)
-              : "回滚失败";
-          if (hostCaps.canSendMessage) {
-            void sendUserAction(`请回滚提交 \`${commitHash}\`。`, msg);
-          } else {
-            setStatusError(msg);
-          }
+            res.content?.[0] && "text" in res.content[0] ? String(res.content[0].text) : "回滚失败";
+          setStatusError(msg);
           return;
         }
         const sc = res.structuredContent as
           | { dashboard?: DashboardData; revert_commit?: string }
           | undefined;
         if (sc?.dashboard) {
+          setReader(null);
           setDashData(sc.dashboard);
         }
-        flashNotice(`已回滚至 ${sc?.revert_commit ?? "新提交"}`);
+        flashNotice(`已回滚 ${commitHash.slice(0, 8)}`);
       } catch (e) {
         setStatusError(e instanceof Error ? e.message : String(e));
       }
     },
-    [hostCaps.canSendMessage, sendUserAction, flashNotice],
+    [flashNotice],
+  );
+
+  const exploring = activeMode === "explore";
+  const isGlobal = (exploring ? homeModeRef.current : activeMode) === "global";
+  const { layout, viewport, compact } = useGraphLayout(activeData.graph);
+  const followPath = useCallback(
+    (path: string) => {
+      const point = layout.byPath.get(path.toLowerCase());
+      if (!point) return false;
+      setSelectedNodeId(point.node.id);
+      if (point.node.kind !== "gap") return false;
+      handleOpenGapModal(point.node.slug ?? point.node.label);
+      return true;
+    },
+    [layout, handleOpenGapModal],
+  );
+  const visitReader = useCallback(
+    (target: ReaderTarget, selector: string) => {
+      navigation.current++;
+      setOpening(false);
+      setGapModalSlug(null);
+      setStatusError(null);
+      leaveBoard(selector);
+      setReader({ target });
+      if (!isGlobal) setActiveMode("reader");
+    },
+    [isGlobal, leaveBoard],
   );
 
   const handleInspectPath = useCallback(
-    async (path: string) => {
-      if (activeMode === "global") {
-        try {
-          const payload = await loadNoteForDrawer(path);
-          setGlobalInlinePdf(null);
-          setGlobalInlineNote(payload);
-        } catch (e) {
-          setStatusError(e instanceof Error ? e.message : String(e));
-        }
-        return;
-      }
-      await callDashboard({ view: "note", path, update_focus: false });
-      void syncFocusRevNow();
+    (path: string) => {
+      if (followPath(path)) return;
+      const node = layout.byPath.get(path.toLowerCase())?.node;
+      const selector =
+        node && !document.activeElement?.hasAttribute("data-activity")
+          ? '[data-node-id="' + CSS.escape(node.id) + '"]'
+          : '[data-activity="' + CSS.escape(path) + '"]';
+      visitReader({ view: "note", path }, selector);
     },
-    [activeMode, loadNoteForDrawer, callDashboard, syncFocusRevNow],
+    [followPath, layout, visitReader],
+  );
+  const handleOpenPdf = useCallback(
+    (book_slug: string, page?: number) => {
+      visitReader(
+        { view: "pdf", book_slug, page },
+        '[data-volume="' + CSS.escape(book_slug) + '"]',
+      );
+    },
+    [visitReader],
   );
 
-  const handleOpenPdf = useCallback(
-    async (bookSlug: string, page?: number) => {
-      if (activeMode === "global") {
-        try {
-          const payload = await loadPdfForDrawer(bookSlug, page);
-          setGlobalInlineNote(null);
-          setGlobalInlinePdf(payload);
-        } catch (e) {
-          setStatusError(e instanceof Error ? e.message : String(e));
-        }
-        return;
-      }
-      const args: Record<string, unknown> = {
-        view: "pdf",
-        book_slug: bookSlug,
-      };
-      if (page && page >= 1) args.page = page;
-      void callDashboard(args);
+  const downloadBook = (id: string) =>
+    void sendUserAction(`请用 CoLib 下载脚本把书籍 \`${id}\` 下载到我本地。`);
+
+  const renderReader = (
+    initial: ReaderTarget,
+    {
+      onClose,
+      onFollow = followPath,
+      allowCompare,
+      board,
+      allowGaps = true,
+    }: {
+      onClose?: () => void;
+      onFollow?: (path: string) => boolean;
+      allowCompare?: boolean;
+      board?: BoardReader;
+      allowGaps?: boolean;
     },
-    [activeMode, loadPdfForDrawer, callDashboard],
+  ) => (
+    <InlineReader
+      layout={dashData ? layout : undefined}
+      books={dashData?.books ?? []}
+      onAttachContext={hostCaps.canUpdateModelContext ? attachModelContext : undefined}
+      allowGaps={allowGaps && !!dashData}
+      viewerId={activeData.viewer_id}
+      key={board?.visit ?? JSON.stringify(initial)}
+      preloaded={board?.preloaded}
+      escapeToBack={!!board && !exploring && !gapModalSlug}
+      initial={initial}
+      onFollow={dashData ? onFollow : undefined}
+      allowCompare={allowCompare}
+      isDark={isDark}
+      onClose={onClose}
+      load={loadReader}
+      fetchRaw={fetchRawNote}
+      fetchPage={fetchPdfPage}
+      onDownloadBook={downloadBook}
+      onOpenExternal={openExternalUrl}
+    />
   );
 
   const handleBackToHome = useCallback(() => {
-    void syncFocusRevNow();
+    navigation.current++;
+    setOpening(false);
+    setStatusError(null);
+    if (homeModeRef.current === "overview") void syncFocusRevNow();
+    setInitialQuery(undefined);
     const targetHome = homeModeRef.current;
     setActiveMode(targetHome);
     if (!dashData) {
@@ -659,531 +850,372 @@ export function PanelApp() {
     }
   }, [dashData, callDashboard, syncFocusRevNow]);
 
-  if (activeMode === "explore") {
+  if (!standalone && !dashData && !reader) {
     return (
-      <PixelWorldExplore
-        data={activeData}
-        memberMap={memberMap}
-        isDark={isDark}
-        focusSlug={exploreFocusSlug}
-        onExitExplore={handleBackToHome}
-        onLoadNote={appRef.current ? loadNoteForDrawer : undefined}
-        onFetchRaw={appRef.current ? fetchRawNote : undefined}
-        onLoadPdf={appRef.current ? loadPdfForDrawer : undefined}
-        onFetchPdfPage={appRef.current ? fetchPdfPage : undefined}
-        onDownloadBook={(bookId) =>
-          void sendUserAction(
-            `请用 CoLib 下载脚本把书籍 \`${bookId}\` 下载到我本地。`,
-          )
-        }
-        onOpenGapBounty={(gapSlug, title, citation) =>
-          handleSubmitBountyDirect(gapSlug, title, citation)
-        }
-        onClaimBounty={(bid) =>
-          void sendUserAction(
-            `请帮我调取悬赏 ${bid} 的关联资料，我想接榜解答。`,
-          )
-        }
-        onAttachContext={
-          hostCaps.canUpdateModelContext
-            ? (label, text) => void attachModelContext(label, text)
-            : undefined
-        }
-      />
+      <p role="status" className="p-4 text-xs text-muted-foreground">
+        {statusError || "正在读取共学看板…"}
+      </p>
+    );
+  }
+
+  const feedback = (
+    <>
+      {handoff && <AgentHandoff text={handoff} onDismiss={() => setHandoff(undefined)} />}
+      {statusError && (
+        <div
+          role="alert"
+          className="fixed left-1/2 top-3 z-50 flex w-max max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-lg border border-destructive/40 bg-background px-3 py-2 text-xs text-destructive shadow-md"
+        >
+          <span className="break-all">{statusError}</span>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="关闭错误提示"
+            onClick={() => setStatusError(null)}
+          >
+            <X />
+          </Button>
+        </div>
+      )}
+      {statusNotice && !statusError && (
+        <div
+          role="status"
+          className="pointer-events-none fixed left-1/2 top-3 z-50 w-max max-w-[92vw] -translate-x-1/2 rounded-lg bg-primary px-3.5 py-2 text-xs text-primary-foreground shadow-md"
+        >
+          {statusNotice}
+        </div>
+      )}
+    </>
+  );
+
+  const detail = activeBountyId && activeData.bounties?.find((b) => b.id === activeBountyId);
+  const bountyDetail = detail && (
+    <BountyDetail
+      key={JSON.stringify([activeData.viewer_id, detail.id])}
+      entry={detail}
+      data={activeData}
+      memberMap={memberMap}
+      isDark={isDark}
+      onClose={() => setActiveBountyId(null)}
+      onUpdate={activeData.can_manage_bounties && activeData.viewer_id ? updateBounty : undefined}
+      onReview={
+        activeData.can_manage_bounties
+          ? (entry) =>
+              void sendUserAction(
+                `请验收 CoLib 悬赏 ${entry.id}。用 locate(view="bounties", queries=["${entry.id}"]) 核对原题、参与人和当前状态，查阅相关 Wiki 与出处，逐项检查答案、推导和适用条件。证据不足就指出缺口并保持原状态。通过后先给我结论与证据，经我确认才调用 commit，把 bounty.action 设为 solve，填入 bounty_id、resolution（结论和出处）及可核验的 solution_slug（如有）。不要代领或兑现奖励。`,
+              )
+          : undefined
+      }
+      onDiscuss={!standalone ? (text) => void sendUserAction(text) : undefined}
+      onAttach={
+        hostCaps.canUpdateModelContext
+          ? (label, text) => void attachModelContext(label, text)
+          : undefined
+      }
+      renderReader={
+        standalone
+          ? undefined
+          : (target, close) =>
+              renderReader(target, { onClose: close, onFollow: () => false, allowGaps: false })
+      }
+      feedback={feedback}
+    />
+  );
+  if (activeMode === "library") {
+    return (
+      <>
+        {feedback}
+        <LibraryFullView
+          key={viewSession}
+          initialQuery={initialQuery}
+          viewerId={activeData.viewer_id}
+          books={activeData.books ?? []}
+          memberMap={memberMap}
+          onBack={handleBackToHome}
+          onDownloadBook={standalone ? undefined : downloadBook}
+          renderReader={
+            standalone
+              ? undefined
+              : (book_slug, page, close) =>
+                  renderReader({ view: "pdf", book_slug, page }, { onClose: close })
+          }
+        />
+      </>
     );
   }
 
   if (activeMode === "bounties") {
     return (
-      <BountiesFullView
-        bounties={activeData.bounties || []}
-        members={activeData.members || []}
-        memberMap={memberMap}
-        isDark={isDark}
-        canAttachContext={hostCaps.canUpdateModelContext}
-        onBack={handleBackToHome}
-        onClaim={(bid) =>
-          void sendUserAction(
-            `请帮我调取悬赏 ${bid} 的关联资料，我想接榜解答。`,
-          )
-        }
-        onOpenBounty={(title, citation) =>
-          handleSubmitBountyDirect(undefined, title, citation)
-        }
-        onAttachContext={(label, text) => void attachModelContext(label, text)}
-      />
-    );
-  }
-
-  if (activeMode === "pdf" && pdfData) {
-    return (
-      <div className="min-h-screen bg-background p-2.5 sm:p-4">
-        <div className="mx-auto w-full max-w-5xl space-y-2.5">
-          {statusError && (
-            <div className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {statusError}
-            </div>
-          )}
-          <PdfViewer
-            payload={pdfData}
-            fetchPage={fetchPdfPage}
-            canGoBack
-            onBack={handleBackToHome}
-            onDownloadBook={(bookId) =>
-              void sendUserAction(
-                `请用 CoLib 下载脚本把书籍 \`${bookId}\` 下载到我本地。`,
-              )
-            }
-          />
-        </div>
-      </div>
-    );
-  }
-
-  if (activeMode === "note" && noteData) {
-    return (
-      <div className="min-h-screen bg-background p-2.5 sm:p-4">
-        <div className="mx-auto w-full max-w-5xl space-y-2.5">
-          {statusError && (
-            <div className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {statusError}
-            </div>
-          )}
-          <NoteCompareView
-            payload={noteData}
-            isDark={isDark}
-            canGoBack
-            onBack={handleBackToHome}
-            onSelectRelated={(p) => void handleInspectPath(p)}
-            onOpenPdf={(slug, pg) => void handleOpenPdf(slug, pg)}
-            onFetchRaw={fetchRawNote}
-            onOpenExternal={(u) => void openExternalUrl(u)}
-          />
-        </div>
-      </div>
-    );
-  }
-
-  const FooterBar = (
-    <footer className="flex items-center justify-between gap-2 rounded-xl bg-card/45 px-3 py-2 text-[11px]">
-      <div className="flex min-w-0 flex-1 items-center gap-1.5">
-        {activeData.latest_receipt ? (
-          <>
-            <Badge
-              variant="secondary"
-              className="shrink-0 px-1.5 py-0 font-mono text-[10px]"
-            >
-              {activeData.latest_receipt.commit_hash}
-            </Badge>
-            <span className="truncate text-muted-foreground">
-              {activeData.latest_receipt.reverted ? "已回滚 · " : ""}
-              {activeData.latest_receipt.text}
-            </span>
-            {!activeData.latest_receipt.reverted && (
-              <Button
-                variant="ghost"
-                size="xs"
-                className="h-5 shrink-0 gap-1 px-1.5 text-[10px] text-destructive hover:text-destructive"
-                onClick={() =>
-                  void handleDirectRevert(
-                    activeData.latest_receipt!.commit_hash,
-                  )
-                }
-              >
-                <RotateCcw className="size-2.5" />
-                回滚
-              </Button>
-            )}
-          </>
-        ) : (
-          <span className="text-muted-foreground/80">回执：暂无</span>
-        )}
-      </div>
-      <span className="shrink-0 text-xs font-semibold tracking-tight text-muted-foreground/85 select-none">
-        CoLib
-      </span>
-    </footer>
-  );
-
-  // Full-Canvas Global Showcase Workspace (triggered from left sidebar plugin entry)
-  if (activeMode === "global") {
-    return (
-      <div className="min-h-screen bg-background p-4 text-foreground sm:p-6">
-        <div className="mx-auto w-full max-w-7xl space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-            <div className="flex items-center gap-2.5">
-              <Badge variant="secondary" className="gap-1.5 px-2.5 py-1 text-xs">
-                <Flame className="size-3.5" />
-                <span>今日 {todayCount} 人在学 · 连学 {activeData.streak || 0} 天</span>
-              </Badge>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <Button
-                variant="secondary"
-                size="xs"
-                className="h-7 gap-1.5 px-2.5 text-xs"
-                onClick={() => setActiveMode("explore")}
-              >
-                <Compass className="size-3.5" />
-                像素探索大陆
-              </Button>
-              {standalone && (
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label="Toggle theme"
-                  onClick={() => setIsDark((v) => !v)}
-                >
-                  {isDark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
-                </Button>
-              )}
-            </div>
-          </div>
-
-          {statusError && (
-            <div className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {statusError}
-            </div>
-          )}
-
-          {statusNotice && (
-            <div className="rounded-lg bg-card/85 px-3 py-1.5 text-xs text-foreground shadow-xs">
-              {statusNotice}
-            </div>
-          )}
-
-          <div className="grid items-start gap-4 lg:grid-cols-12">
-            {/* Left Canvas: Wiki 3-Column Graph + Locked Heatmap */}
-            <div className="space-y-4 lg:col-span-7">
-              <KnowledgeGraphCard
-                graph={activeData.graph}
-                memberMap={memberMap}
-                filterMemberId={filterMemberId}
-                hoveredMemberId={hoveredMemberId}
-                activeDate={hoveredDate || selectedDate || null}
-                selectedNodeId={selectedNodeId}
-                isDark={isDark}
-                compact={false}
-                canAttachContext={hostCaps.canUpdateModelContext}
-                onSelectNode={setSelectedNodeId}
-                onInspect={(p) => void handleInspectPath(p)}
-                onOpenGapBounty={handleOpenGapModal}
-                onAttachContext={(label, text) => void attachModelContext(label, text)}
-                onEnterExplore={(slug) => {
-                  setExploreFocusSlug(slug);
-                  setActiveMode("explore");
-                }}
-              />
-
-              <HeatmapCard
-                members={activeData.members || []}
-                memberMap={memberMap}
-                heatmap={heatmap}
-                activities={activeData.activities || []}
-                filterMemberId={filterMemberId}
-                hoveredMemberId={hoveredMemberId}
-                selectedDate={effectiveDate}
-                hoveredDate={hoveredDate}
-                isDark={isDark}
-                compact={false}
-                onFilterMember={setFilterMemberId}
-                onHoverMember={setHoveredMemberId}
-                onSelectDate={setSelectedDate}
-                onHoverDate={setHoveredDate}
-                onInspect={(p) => void handleInspectPath(p)}
-              />
-            </div>
-
-            {/* Right Workspace: Inline Note/PDF Reader OR 3+1 Bounties + Library */}
-            <div className="space-y-4 lg:col-span-5">
-              {gapModalSlug && (
-                <div className="space-y-2 rounded-xl bg-card/85 p-3 shadow-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold">
-                      从缺口 <span className="font-mono">{gapModalSlug}</span> 发起悬赏
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="关闭"
-                      onClick={() => setGapModalSlug(null)}
-                      className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground"
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    value={gapTitle}
-                    onChange={(e) => setGapTitle(e.target.value)}
-                    placeholder="悬赏问题描述"
-                    className="w-full rounded-lg bg-muted/60 px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-ring"
-                  />
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={gapCitation}
-                      onChange={(e) => setGapCitation(e.target.value)}
-                      placeholder="可选参考出处（如 《Griffiths 4e》§3.1）"
-                      className="min-w-0 flex-1 rounded-lg bg-muted/60 px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-ring"
-                    />
-                    <Button
-                      variant="default"
-                      size="xs"
-                      disabled={gapSubmitting || !gapTitle.trim()}
-                      className="h-7 px-3 text-xs"
-                      onClick={() => void handleSubmitGapBounty()}
-                    >
-                      {gapSubmitting ? "提交中…" : "发布悬赏"}
-                    </Button>
-                  </div>
-                </div>
-              )}
-
-              {globalInlineNote ? (
-                <NoteCompareView
-                  payload={globalInlineNote}
-                  isDark={isDark}
-                  canGoBack
-                  onBack={() => setGlobalInlineNote(null)}
-                  onSelectRelated={(p) => void handleInspectPath(p)}
-                  onOpenPdf={(slug, pg) => void handleOpenPdf(slug, pg)}
-                  onFetchRaw={fetchRawNote}
-                  onOpenExternal={(u) => void openExternalUrl(u)}
-                />
-              ) : globalInlinePdf ? (
-                <PdfViewer
-                  payload={globalInlinePdf}
-                  fetchPage={fetchPdfPage}
-                  canGoBack
-                  onBack={() => setGlobalInlinePdf(null)}
-                  onDownloadBook={(bookId) =>
-                    void sendUserAction(
-                      `请用 CoLib 下载脚本把书籍 \`${bookId}\` 下载到我本地。`,
-                    )
-                  }
-                />
-              ) : (
-                <>
-                  <BountiesCard
-                    bounties={activeData.bounties || []}
-                    memberMap={memberMap}
-                    filterMemberId={filterMemberId}
-                    hoveredMemberId={hoveredMemberId}
-                    activeBountyId={activeBountyId}
-                    isDark={isDark}
-                    compact={false}
-                    onSelectBounty={(bid) => {
-                      const nextActive = activeBountyId === bid ? null : bid;
-                      setActiveBountyId(nextActive);
-                      const bounty = (activeData.bounties || []).find((b) => b.id === bid);
-                      setSelectedNodeId(
-                        nextActive
-                          ? findMatchingWikiNodeId(bounty, activeData.graph?.nodes)
-                          : null,
-                      );
-                    }}
-                    onClaim={(bid) =>
-                      void sendUserAction(
-                        `请帮我调取悬赏 ${bid} 的关联资料，我想接榜解答。`,
-                      )
-                    }
-                    onOpenAllBounties={() => setActiveMode("bounties")}
-                  />
-
-                  <LibraryCard
-                    books={activeData.books || []}
-                    memberMap={memberMap}
-                    isDark={isDark}
-                    compact={false}
-                    onOpenBook={(bookId) => void handleOpenPdf(bookId)}
-                    onDownloadBook={(bookId) =>
-                      void sendUserAction(
-                        `请用 CoLib 下载脚本把书籍 \`${bookId}\` 下载到我本地。`,
-                      )
-                    }
-                  />
-                </>
-              )}
-            </div>
-          </div>
-
-          {FooterBar}
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="min-h-screen bg-background p-2.5 text-foreground sm:p-4">
-      <div className="mx-auto w-full max-w-6xl space-y-3">
-        {standalone && (
-          <div className="flex justify-end gap-1 px-1">
-            <Button
-              variant="ghost"
-              size="xs"
-              className="h-7 gap-1 px-2 text-xs"
-              onClick={() => {
-                homeModeRef.current = "global";
-                setActiveMode("global");
-              }}
-            >
-              全屏展台
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Toggle theme"
-              onClick={() => setIsDark((v) => !v)}
-            >
-              {isDark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
-            </Button>
-          </div>
-        )}
-
-        {statusError && (
-          <div className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
-            {statusError}
-          </div>
-        )}
-
-        {statusNotice && (
-          <div className="rounded-lg bg-card/85 px-3 py-1.5 text-xs text-foreground shadow-xs">
-            {statusNotice}
-          </div>
-        )}
-
-        <KnowledgeGraphCard
-          graph={activeData.graph}
-          memberMap={memberMap}
-          filterMemberId={filterMemberId}
-          hoveredMemberId={hoveredMemberId}
-          activeDate={hoveredDate || selectedDate || null}
-          selectedNodeId={selectedNodeId}
-          isDark={isDark}
-          compact={!isWide}
-          canAttachContext={hostCaps.canUpdateModelContext}
-          onSelectNode={setSelectedNodeId}
-          onInspect={(p) => void handleInspectPath(p)}
-          onOpenGapBounty={handleOpenGapModal}
-          onAttachContext={(label, text) => void attachModelContext(label, text)}
-          onEnterExplore={(slug) => {
-            setExploreFocusSlug(slug);
-            setActiveMode("explore");
-          }}
-        />
-
-        {gapModalSlug && (
-          <div className="space-y-2 rounded-xl bg-card/85 p-3 shadow-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold">
-                从缺口 <span className="font-mono">{gapModalSlug}</span> 发起悬赏
-              </span>
-              <button
-                type="button"
-                aria-label="关闭"
-                onClick={() => setGapModalSlug(null)}
-                className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground"
-              >
-                <X className="size-3.5" />
-              </button>
-            </div>
-            <input
-              type="text"
-              value={gapTitle}
-              onChange={(e) => setGapTitle(e.target.value)}
-              placeholder="悬赏问题描述"
-              className="w-full rounded-lg bg-muted/60 px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-ring"
-            />
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={gapCitation}
-                onChange={(e) => setGapCitation(e.target.value)}
-                placeholder="可选参考出处（如 《Griffiths 4e》§3.1）"
-                className="min-w-0 flex-1 rounded-lg bg-muted/60 px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-ring"
-              />
-              <Button
-                variant="default"
-                size="xs"
-                disabled={gapSubmitting || !gapTitle.trim()}
-                className="h-7 px-3 text-xs"
-                onClick={() => void handleSubmitGapBounty()}
-              >
-                {gapSubmitting ? "提交中…" : "发布悬赏"}
-              </Button>
-            </div>
-          </div>
-        )}
-
-        <HeatmapCard
+      <>
+        {bountyDetail || feedback}
+        <BountiesFullView
+          key={viewSession}
+          initialQuery={initialQuery}
+          bounties={activeData.bounties || []}
           members={activeData.members || []}
           memberMap={memberMap}
-          heatmap={heatmap}
-          activities={activeData.activities || []}
-          filterMemberId={filterMemberId}
-          hoveredMemberId={hoveredMemberId}
-          selectedDate={effectiveDate}
-          hoveredDate={hoveredDate}
           isDark={isDark}
-          compact={!isWide}
-          onFilterMember={setFilterMemberId}
-          onHoverMember={setHoveredMemberId}
-          onSelectDate={setSelectedDate}
-          onHoverDate={setHoveredDate}
-          onInspect={(p) => void handleInspectPath(p)}
+          onBack={handleBackToHome}
+          onSelectBounty={setActiveBountyId}
+          onOpenBounty={(title, citation, reward) =>
+            handleSubmitBountyDirect(undefined, title, citation, reward)
+          }
         />
+      </>
+    );
+  }
 
-        <div
-          className={cn(
-            isWide ? "grid items-start gap-3 lg:grid-cols-12" : "space-y-3",
-          )}
-        >
-          <div className={cn(isWide && "lg:col-span-7")}>
-            <BountiesCard
-              bounties={activeData.bounties || []}
-              memberMap={memberMap}
-              filterMemberId={filterMemberId}
-              hoveredMemberId={hoveredMemberId}
-              activeBountyId={activeBountyId}
-              isDark={isDark}
-              compact={!isWide}
-              onSelectBounty={(bid) => {
-                const nextActive = activeBountyId === bid ? null : bid;
-                setActiveBountyId(nextActive);
-                const bounty = (activeData.bounties || []).find((b) => b.id === bid);
-                setSelectedNodeId(
-                  nextActive
-                    ? findMatchingWikiNodeId(bounty, activeData.graph?.nodes)
-                    : null,
-                );
-              }}
-              onClaim={(bid) =>
-                void sendUserAction(
-                  `请帮我调取悬赏 ${bid} 的关联资料，我想接榜解答。`,
-                )
-              }
-              onOpenAllBounties={() => setActiveMode("bounties")}
-            />
-          </div>
-
-          <div className={cn(isWide && "lg:col-span-5")}>
-            <LibraryCard
-              books={activeData.books || []}
-              memberMap={memberMap}
-              isDark={isDark}
-              compact={!isWide}
-              onOpenBook={(bookId) => void handleOpenPdf(bookId)}
-              onDownloadBook={(bookId) =>
-                void sendUserAction(
-                  `请用 CoLib 下载脚本把书籍 \`${bookId}\` 下载到我本地。`,
-                )
-              }
-            />
-          </div>
+  const boardReader =
+    reader &&
+    renderReader(reader.target, {
+      board: reader,
+      onClose: () => {
+        setReader(null);
+        setSelectedNodeId(null);
+        if (activeMode === "reader") handleBackToHome();
+      },
+    });
+  if ((activeMode === "reader" || activeMode === "overview") && boardReader) {
+    return (
+      <div className="min-h-screen bg-background p-2.5 sm:p-4">
+        <div className="mx-auto w-full max-w-5xl space-y-2.5">
+          {feedback}
+          {boardReader}
         </div>
-
-        {FooterBar}
       </div>
+    );
+  }
+
+  const openExplore = () => {
+    navigation.current++;
+    setOpening(false);
+    setHoveredDate(null);
+    setHoveredMemberId(null);
+    setStatusError(null);
+    setActiveMode("explore");
+  };
+  const gapForm = gapModalSlug && (
+    <GapBounties
+      entries={activeData.bounties ?? []}
+      onSelect={setActiveBountyId}
+      key={gapModalSlug}
+      gapSlug={gapModalSlug}
+      gap={
+        layout.byPath.get(("wiki/" + gapModalSlug + ".md").toLowerCase())?.node.label ??
+        gapModalSlug
+      }
+      onCancel={() => {
+        setGapModalSlug(null);
+        setSelectedNodeId(null);
+      }}
+      onAttach={
+        hostCaps.canUpdateModelContext
+          ? () => void attachModelContext(gapModalSlug, "CoLib 知识缺口「" + gapModalSlug + "」")
+          : undefined
+      }
+      onPublish={(title, citation, reward) =>
+        handleSubmitBountyDirect(gapModalSlug, title, citation, reward)
+      }
+    />
+  );
+  const shared = {
+    viewport,
+    layout,
+    memberMap,
+    filterMemberId,
+    selectedNodeId,
+    onSelectNode: setSelectedNodeId,
+    isDark,
+  };
+  async function switchDisplay(requested?: "inline" | "fullscreen") {
+    const app = appRef.current;
+    let wide = !isGlobal;
+    if (requested && app) {
+      try {
+        const { mode } = await app.requestDisplayMode({ mode: requested }, { timeout: 5000 });
+        if (app !== appRef.current) return;
+        hostMode.current = mode;
+        setHostDisplay((old) => ({ ...old, displayMode: mode }));
+        if (mode !== requested) {
+          flashNotice("宿主保留了当前视图");
+          return;
+        }
+        wide = mode === "fullscreen";
+      } catch {
+        flashNotice("宿主未能切换，已保留当前视图");
+        return;
+      }
+    }
+    homeModeRef.current = wide ? "global" : "overview";
+    setActiveMode((current) =>
+      current === "global" || current === "overview" ? homeModeRef.current : current,
+    );
+  }
+
+  const previewControls = (
+    <>
+      <Button
+        variant="ghost"
+        size="xs"
+        onClick={() => {
+          homeModeRef.current = isGlobal ? "overview" : "global";
+          setActiveMode(homeModeRef.current);
+        }}
+      >
+        {isGlobal ? "侧栏预览" : "全屏展台"}
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label="切换主题"
+        onClick={() => setIsDark((v) => !v)}
+      >
+        {isDark ? <Sun /> : <Moon />}
+      </Button>
+    </>
+  );
+  const graph = (
+    <KnowledgeGraphCard
+      {...shared}
+      exploring={exploring}
+      hoveredMemberId={hoveredMemberId}
+      activeDate={hoveredDate || selectedDate || null}
+      compact={compact}
+      onInspect={standalone ? undefined : handleInspectPath}
+      onOpenGapBounty={handleOpenGapModal}
+      onEnterExplore={openExplore}
+      actions={
+        standalone ? (
+          previewControls
+        ) : (
+          <DisplayModeButton host={hostDisplay} wide={isGlobal} onSwitch={switchDisplay} />
+        )
+      }
+    />
+  );
+  const activity = (
+    <HeatmapCard
+      members={activeData.members || []}
+      memberMap={memberMap}
+      heatmap={heatmap}
+      activities={activeData.activities || []}
+      filterMemberId={filterMemberId}
+      hoveredMemberId={hoveredMemberId}
+      selectedDate={effectiveDate}
+      hoveredDate={hoveredDate}
+      isDark={isDark}
+      compact={compact}
+      onFilterMember={setFilterMemberId}
+      onHoverMember={setHoveredMemberId}
+      onSelectDate={setSelectedDate}
+      onHoverDate={setHoveredDate}
+      onInspect={standalone ? undefined : handleInspectPath}
+    />
+  );
+  const receipt = (
+    <ReceiptBar
+      key={activeData.latest_receipt?.commit_hash}
+      receipt={activeData.latest_receipt}
+      inviteApp={activeData.can_invite && !standalone ? appRef.current : undefined}
+      onRevert={activeData.can_revert ? handleDirectRevert : undefined}
+    />
+  );
+  const shelves = (
+    <div className={cn("grid min-w-0 items-start gap-4", !isGlobal && "lg:grid-cols-[7fr_5fr]")}>
+      <BountiesCard
+        bounties={activeData.bounties || []}
+        memberMap={memberMap}
+        filterMemberId={filterMemberId}
+        hoveredMemberId={hoveredMemberId}
+        isDark={isDark}
+        onSelectBounty={setActiveBountyId}
+        onOpenAllBounties={() => {
+          leaveBoard('[aria-label="更多悬赏"]');
+          setActiveMode("bounties");
+        }}
+      />
+
+      <LibraryCard
+        viewerId={activeData.viewer_id}
+        books={activeData.books || []}
+        memberMap={memberMap}
+        onBrowse={() => {
+          leaveBoard("[data-library-launcher]");
+          setActiveMode("library");
+        }}
+        onOpenBook={standalone ? undefined : handleOpenPdf}
+        onDownloadBook={standalone ? undefined : downloadBook}
+      />
     </div>
+  );
+
+  return (
+    <>
+      <div
+        inert={exploring}
+        aria-hidden={exploring || undefined}
+        className={cn(
+          "min-h-screen bg-background text-foreground",
+          isGlobal ? "global-shell p-3 sm:p-6" : "p-2.5 sm:p-4",
+        )}
+      >
+        <div className={cn("mx-auto w-full space-y-3", isGlobal ? "max-w-7xl" : "max-w-6xl")}>
+          {opening && (
+            <p role="status" className="text-xs text-muted-foreground">
+              正在打开…
+            </p>
+          )}
+          {isGlobal ? (
+            <div className="global-grid grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
+              <div className={cn("min-w-0 space-y-4", reader && "hidden lg:block")}>
+                {graph}
+                {activity}
+              </div>
+              <div
+                className={cn(
+                  "flex min-w-0 flex-col gap-4 self-stretch",
+                  gapModalSlug && "max-lg:order-first",
+                )}
+              >
+                {gapForm}
+                {boardReader || shelves}
+                <div className="mt-auto">{receipt}</div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {graph}
+              {gapForm}
+              {activity}
+              {shelves}
+              {receipt}
+            </>
+          )}
+        </div>
+      </div>
+      {exploring && (
+        <PixelWorldExplore
+          key={viewSession}
+          {...shared}
+          data={activeData}
+          onFilterMember={setFilterMemberId}
+          onExitExplore={handleBackToHome}
+          renderReader={
+            standalone
+              ? undefined
+              : (path, onFollow, expanded) =>
+                  renderReader({ view: "note", path }, { onFollow, allowCompare: expanded })
+          }
+          onSelectBounty={setActiveBountyId}
+          onOpenGapBounty={handleSubmitBountyDirect}
+          onAttachContext={
+            hostCaps.canUpdateModelContext
+              ? (label, text) => void attachModelContext(label, text)
+              : undefined
+          }
+        />
+      )}
+      {bountyDetail || feedback}
+    </>
   );
 }

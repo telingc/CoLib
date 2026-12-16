@@ -1,6 +1,7 @@
 use crate::prompts::PromptStore;
 use anyhow::Result;
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -11,7 +12,7 @@ pub struct LocalStdioSpec {
     pub http_port: Option<u16>,
 }
 
-const COLIB_LOGO_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none">
+pub(super) const COLIB_LOGO_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none">
   <style>
     .s { stroke: #18181B; }
     @media (prefers-color-scheme: dark) { .s { stroke: #FAFAFA; } }
@@ -22,6 +23,22 @@ const COLIB_LOGO_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox
   </g>
 </svg>
 "##;
+
+pub(super) fn antigravity_manifest() -> serde_json::Value {
+    json!({
+        "name": "colib",
+        "displayName": "CoLib",
+        "version": env!("CARGO_PKG_VERSION"),
+        "description": "Markdown + Git collaborative study knowledge base with pure-logic SQLite graph engine, Remote MCP, on-demand reader, and PDF library.",
+        "logo": "assets/logo.svg",
+        "suggestedPrompts": [
+            "带我认识 CoLib，讲讲哪些内容会与小组共享",
+            "打开 CoLib 看板并查看目前有哪些悬赏问题与藏书",
+            "最近组里谁在和我学一样的内容？整理相关笔记给我",
+            "帮我 init CoLib 本地笔记目录并整理提交一篇新笔记"
+        ]
+    })
+}
 
 pub fn export_client_pack(
     out_dir: &Path,
@@ -49,7 +66,6 @@ pub fn export_client_pack_with_options(
 ) -> Result<()> {
     let base_url = server_url.trim_end_matches('/');
     let mcp_url = format!("{base_url}/mcp");
-    let upload_url = format!("{base_url}/api/upload");
 
     let remote_mcp_cfg = json!({
         "mcpServers": {
@@ -103,18 +119,7 @@ pub fn export_client_pack_with_options(
     let assets_dir = plugin_dir.join("assets");
     fs::create_dir_all(&assets_dir)?;
 
-    let plugin_manifest = json!({
-        "name": "colib",
-        "displayName": "CoLib",
-        "version": "0.3.1",
-        "description": "Markdown + Git collaborative study knowledge base with pure-logic SQLite graph engine, Remote MCP, on-demand reader, and PDF library.",
-        "logo": "assets/logo.svg",
-        "suggestedPrompts": [
-            "打开 CoLib 看板并查看目前有哪些悬赏问题与藏书",
-            "最近组里谁在和我学一样的内容？整理相关笔记给我",
-            "帮我 init CoLib 本地笔记目录并整理提交一篇新笔记"
-        ]
-    });
+    let plugin_manifest = antigravity_manifest();
     fs::write(
         plugin_dir.join("plugin.json"),
         serde_json::to_string_pretty(&plugin_manifest)?,
@@ -175,42 +180,41 @@ pub fn export_client_pack_with_options(
     );
     fs::write(plugin_dir.join("README.md"), plugin_readme)?;
 
-    let win_cmd = format!(
-        "@echo off\r\n\
-         if \"%~1\"==\"\" (\r\n\
-           echo Drag a .md or .pdf file onto this script to upload to CoLib.\r\n\
-           pause\r\n\
-           exit /b 1\r\n\
-         )\r\n\
-         curl.exe --ssl-no-revoke -sS -X POST \"{upload_url}\" -H \"Authorization: Bearer {token}\" -F \"file=@%~1\"\r\n\
-         echo.\r\n\
-         pause\r\n"
-    );
-    fs::write(out_dir.join("Drop to CoLib.cmd"), win_cmd)?;
-
-    let mac_cmd = format!(
-        "#!/bin/bash\n\
-         if [ -z \"$1\" ]; then\n\
-           echo \"Usage: $0 <file.md|file.pdf>\"\n\
-           exit 1\n\
-         fi\n\
-         curl -sS -X POST \"{upload_url}\" -H \"Authorization: Bearer {token}\" -F \"file=@$1\"\n\
-         echo \"\"\n"
-    );
-    fs::write(out_dir.join("drop-to-colib.command"), mac_cmd)?;
+    fs::write(out_dir.join("Drop to CoLib.cmd"), r#"@echo off
+setlocal
+if "%~1"=="" (
+  echo Drop a Markdown file or PDF here.
+  pause
+  exit /b 1
+)
+set "COLIB_CREDENTIALS=%~dp0credentials.json"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0skills\colib-librarian\scripts\upload.ps1" -FilePath "%~f1"
+pause
+"#.replace('\n', "\r\n"))?;
+    fs::write(
+        out_dir.join("drop-to-colib.command"),
+        r#"#!/usr/bin/env bash
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+export COLIB_CREDENTIALS="$here/credentials.json"
+exec bash "$here/skills/colib-librarian/scripts/upload.sh" "$@"
+"#,
+    )?;
+    super::client_kit::write_setup(out_dir, base_url, prompts)?;
 
     let readme = format!(
         "# CoLib 成员接入说明（@{member_id}）\n\n\
          远端 MCP 入口：`{mcp_url}`\n\n\
-         ## 1. Google Antigravity（推荐：一键插件包）\n\
+         **首次接入** 解压后双击 `Install-CoLib.cmd`，macOS / Linux 执行 `sh install.sh`。详见 `START-HERE.md`。这份包带个人凭据，只能交给本人。更新可直接共用 `colib export-kit` 生成的无密钥包。\n\n\
+         ## 1. Google Antigravity（手动安装）\n\
          1. 将 `plugins/colib/` 整个目录复制到 `~/.gemini/config/plugins/colib/`。\n\
          2. 将 `credentials.json` 复制到 `~/.colib/credentials.json`（让流式上传脚本自动读取凭据，不把 Token 写入 Skill）。\n\
          3. 确认 `~/.gemini/config/mcp_config.json` 与 `~/.gemini/config/skills/` 中没有重复旧版 `colib` 配置。\n\n\
-         ## 2. OpenAI Codex（CLI / Desktop / VS Code 共用）\n\
+         ## 2. OpenAI Codex（手动安装，已有同名表时只更新该表）\n\
          将 `codex-config.toml` 追加到 `~/.codex/config.toml`（已采用静态 `http_headers` 避免桌面端 401，并带 `startup_timeout_sec = 5`），\n\
          并将 `skills/colib-librarian/` 复制到 `~/.codex/skills/colib-librarian/`，将 `credentials.json` 放到 `~/.colib/credentials.json`。\n\n\
          ## 3. 首次本地笔记库适配（纯 Skill `init` 工作流）\n\
-         在对话中直接说：**“帮我 init CoLib，我的笔记在 <目录路径>”**，Agent 会按 Skill 规范只读测绘你的本地笔记拓扑并生成 `~/.colib/profiles/<workspace>.json`，原文件一字节不改。\n\n\
+         在对话中直接说：**“帮我 init CoLib，我的笔记在 <目录路径>”**，Agent 会按 Skill 规范只读测绘你的本地笔记拓扑并生成 `~/.colib/profiles/<workspace>-<hash>.json`，原文件一字节不改。\n\n\
          ## 4. 个人交互风格定制（可选 `AGENTS.md`）\n\
          分发包自带团队默认宪章 `AGENTS.md`；如需微调问答口吻或确认粒度，可将其复制到 `~/.colib/AGENTS.md` 后按末尾示例追加个人偏好。\n"
     );
@@ -221,205 +225,61 @@ pub fn export_client_pack_with_options(
 }
 
 fn write_skill_bundle(skill_dir: &Path, member_id: &str, prompts: &PromptStore) -> Result<()> {
-    let refs_dir = skill_dir.join("references");
-    let scripts_dir = skill_dir.join("scripts");
-    fs::create_dir_all(&refs_dir)?;
-    fs::create_dir_all(&scripts_dir)?;
-
-    fs::write(skill_dir.join("SKILL.md"), prompts.render_skill_md(member_id))?;
-    fs::write(refs_dir.join("constitution.md"), prompts.skill_constitution())?;
-    fs::write(refs_dir.join("init-workflow.md"), prompts.skill_init_workflow())?;
-    fs::write(
-        refs_dir.join("upload-transform.md"),
-        prompts.skill_upload_transform(),
-    )?;
-    fs::write(
-        refs_dir.join("query-and-cite.md"),
-        prompts.skill_query_and_cite(),
-    )?;
-
-    let upload_ps1 = r#"param(
-  [Parameter(Mandatory=$true)][string]$FilePath,
-  [string]$Title = "",
-  [string]$Kind = ""
-)
-$ErrorActionPreference = "Stop"
-
-if (-not (Test-Path -LiteralPath $FilePath)) {
-  Write-Error "File not found: $FilePath"
-  exit 1
-}
-
-$url = $env:COLIB_URL
-$token = $env:COLIB_TOKEN
-
-$credPaths = @(
-  (Join-Path $HOME ".colib\credentials.json"),
-  (Join-Path $PSScriptRoot "..\..\..\credentials.json"),
-  (Join-Path $PSScriptRoot "..\..\..\..\..\credentials.json")
-)
-if ([string]::IsNullOrWhiteSpace($url) -or [string]::IsNullOrWhiteSpace($token)) {
-  foreach ($cp in $credPaths) {
-    if (Test-Path -LiteralPath $cp) {
-      $creds = Get-Content -LiteralPath $cp -Raw -Encoding UTF8 | ConvertFrom-Json
-      if ([string]::IsNullOrWhiteSpace($url) -and $creds.url) { $url = [string]$creds.url }
-      if ([string]::IsNullOrWhiteSpace($token) -and $creds.token) { $token = [string]$creds.token }
-      break
+    for (path, text) in skill_files(member_id, prompts) {
+        let target = skill_dir.join(path);
+        fs::create_dir_all(target.parent().expect("skill relative path"))?;
+        fs::write(target, text)?;
     }
-  }
-}
-
-if ([string]::IsNullOrWhiteSpace($url) -or [string]::IsNullOrWhiteSpace($token)) {
-  Write-Error "Missing CoLib credentials. Set COLIB_URL / COLIB_TOKEN or create $HOME\.colib\credentials.json"
-  exit 1
-}
-
-$endpoint = ($url.TrimEnd('/')) + "/api/upload"
-$resolved = (Resolve-Path -LiteralPath $FilePath).Path
-$curlArgs = @("--ssl-no-revoke", "-sS", "-X", "POST", $endpoint, "-H", "Authorization: Bearer $token", "-F", "file=@$resolved")
-if (-not [string]::IsNullOrWhiteSpace($Title)) { $curlArgs += @("-F", "title=$Title") }
-if (-not [string]::IsNullOrWhiteSpace($Kind)) { $curlArgs += @("-F", "kind=$Kind") }
-
-& curl.exe @curlArgs
-exit $LASTEXITCODE
-"#;
-    fs::write(scripts_dir.join("upload.ps1"), upload_ps1)?;
-
-    let upload_sh = r#"#!/usr/bin/env bash
-set -euo pipefail
-
-if [ $# -lt 1 ]; then
-  echo "Usage: $0 <file.md|file.pdf> [title] [kind]" >&2
-  exit 1
-fi
-
-FILE_PATH="$1"
-TITLE="${2:-}"
-KIND="${3:-}"
-
-if [ ! -f "$FILE_PATH" ]; then
-  echo "File not found: $FILE_PATH" >&2
-  exit 1
-fi
-
-URL="${COLIB_URL:-}"
-TOKEN="${COLIB_TOKEN:-}"
-CRED_FILE="${HOME}/.colib/credentials.json"
-
-if { [ -z "$URL" ] || [ -z "$TOKEN" ]; } && [ -f "$CRED_FILE" ]; then
-  if command -v python3 >/dev/null 2>&1; then
-    eval "$(python3 -c '
-import json, os, shlex
-with open(os.path.expanduser("~/.colib/credentials.json")) as f:
-    d = json.load(f)
-print("URL=" + shlex.quote(d.get("url", "")))
-print("TOKEN=" + shlex.quote(d.get("token", "")))
-')"
-  fi
-fi
-
-if [ -z "$URL" ] || [ -z "$TOKEN" ]; then
-  echo "Missing credentials. Set COLIB_URL/COLIB_TOKEN or create ~/.colib/credentials.json" >&2
-  exit 1
-fi
-
-ENDPOINT="${URL%/}/api/upload"
-ARGS=(-sS -X POST "$ENDPOINT" -H "Authorization: Bearer $TOKEN" -F "file=@$FILE_PATH")
-[ -n "$TITLE" ] && ARGS+=(-F "title=$TITLE")
-[ -n "$KIND" ] && ARGS+=(-F "kind=$KIND")
-
-curl "${ARGS[@]}"
-echo ""
-"#;
-    fs::write(scripts_dir.join("upload.sh"), upload_sh)?;
-
-    let download_ps1 = r#"param(
-  [Parameter(Mandatory=$true)][string]$BookSlug,
-  [string]$OutPath = ""
-)
-$ErrorActionPreference = "Stop"
-
-$url = $env:COLIB_URL
-$token = $env:COLIB_TOKEN
-
-$credPaths = @(
-  (Join-Path $HOME ".colib\credentials.json"),
-  (Join-Path $PSScriptRoot "..\..\..\credentials.json"),
-  (Join-Path $PSScriptRoot "..\..\..\..\..\credentials.json")
-)
-if ([string]::IsNullOrWhiteSpace($url) -or [string]::IsNullOrWhiteSpace($token)) {
-  foreach ($cp in $credPaths) {
-    if (Test-Path -LiteralPath $cp) {
-      $creds = Get-Content -LiteralPath $cp -Raw -Encoding UTF8 | ConvertFrom-Json
-      if ([string]::IsNullOrWhiteSpace($url) -and $creds.url) { $url = [string]$creds.url }
-      if ([string]::IsNullOrWhiteSpace($token) -and $creds.token) { $token = [string]$creds.token }
-      break
-    }
-  }
-}
-
-if ([string]::IsNullOrWhiteSpace($url) -or [string]::IsNullOrWhiteSpace($token)) {
-  Write-Error "Missing CoLib credentials. Set COLIB_URL / COLIB_TOKEN or create $HOME\.colib\credentials.json"
-  exit 1
-}
-
-$dest = if ([string]::IsNullOrWhiteSpace($OutPath)) {
-  Join-Path (Get-Location).Path "$BookSlug.pdf"
-} else {
-  $OutPath
-}
-$parent = Split-Path -Parent $dest
-if (-not [string]::IsNullOrWhiteSpace($parent) -and -not (Test-Path -LiteralPath $parent)) {
-  New-Item -ItemType Directory -Path $parent -Force | Out-Null
-}
-
-$endpoint = ($url.TrimEnd('/')) + "/api/books/$BookSlug/pdf"
-& curl.exe --ssl-no-revoke -fSL -H "Authorization: Bearer $token" $endpoint -o $dest
-if ($LASTEXITCODE -ne 0) {
-  exit $LASTEXITCODE
-}
-Write-Output $dest
-"#;
-    fs::write(scripts_dir.join("download.ps1"), download_ps1)?;
-
-    let download_sh = r#"#!/usr/bin/env bash
-set -euo pipefail
-
-if [ $# -lt 1 ]; then
-  echo "Usage: $0 <book_slug> [out_path]" >&2
-  exit 1
-fi
-
-BOOK_SLUG="$1"
-OUT_PATH="${2:-./${BOOK_SLUG}.pdf}"
-
-URL="${COLIB_URL:-}"
-TOKEN="${COLIB_TOKEN:-}"
-CRED_FILE="${HOME}/.colib/credentials.json"
-
-if { [ -z "$URL" ] || [ -z "$TOKEN" ]; } && [ -f "$CRED_FILE" ]; then
-  if command -v python3 >/dev/null 2>&1; then
-    eval "$(python3 -c '
-import json, os, shlex
-with open(os.path.expanduser("~/.colib/credentials.json")) as f:
-    d = json.load(f)
-print("URL=" + shlex.quote(d.get("url", "")))
-print("TOKEN=" + shlex.quote(d.get("token", "")))
-')"
-  fi
-fi
-
-if [ -z "$URL" ] || [ -z "$TOKEN" ]; then
-  echo "Missing credentials. Set COLIB_URL/COLIB_TOKEN or create ~/.colib/credentials.json" >&2
-  exit 1
-fi
-
-mkdir -p "$(dirname "$OUT_PATH")"
-ENDPOINT="${URL%/}/api/books/${BOOK_SLUG}/pdf"
-curl -fSL -H "Authorization: Bearer $TOKEN" "$ENDPOINT" -o "$OUT_PATH"
-echo "$OUT_PATH"
-"#;
-    fs::write(scripts_dir.join("download.sh"), download_sh)?;
-
     Ok(())
+}
+
+pub(super) fn skill_files(
+    member_id: &str,
+    prompts: &PromptStore,
+) -> BTreeMap<&'static str, String> {
+    let mut files = BTreeMap::from([
+        ("SKILL.md", prompts.render_skill_md(member_id)),
+        (
+            "scripts/inspect-notes.py",
+            include_str!("../client/inspect_notes.py").into(),
+        ),
+        ("references/agent-guide.md", prompts.agent_guide()),
+        ("references/constitution.md", prompts.skill_constitution()),
+        ("references/init-workflow.md", prompts.skill_init_workflow()),
+        (
+            "references/upload-transform.md",
+            prompts.skill_upload_transform(),
+        ),
+        (
+            "references/query-and-cite.md",
+            prompts.skill_query_and_cite(),
+        ),
+        ("references/bounty-review.md", prompts.skill_bounty_review()),
+        (
+            "scripts/upload.ps1",
+            include_str!("../client/transfer/upload.ps1").into(),
+        ),
+        (
+            "scripts/download.ps1",
+            include_str!("../client/transfer/download.ps1").into(),
+        ),
+        (
+            "scripts/connection.sh",
+            include_str!("../client/transfer/connection.sh").into(),
+        ),
+        (
+            "scripts/upload.sh",
+            include_str!("../client/transfer/upload.sh").into(),
+        ),
+        (
+            "scripts/download.sh",
+            include_str!("../client/transfer/download.sh").into(),
+        ),
+    ]);
+    for text in files.values_mut() {
+        if text.contains("\r\n") {
+            *text = text.replace("\r\n", "\n");
+        }
+    }
+    files
 }

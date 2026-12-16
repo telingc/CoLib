@@ -9,3 +9,5 @@
 /web/node_modules
 README*.md
 **/README*.md
+!/README.md
+__pycache__/

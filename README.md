@@ -1,0 +1,50 @@
+# CoLib · Collaborative Librarian
+
+CoLib 帮学习小组把个人推导整理成可追溯的中文 Wiki。读者可以从概念页回到同伴原稿，对照课本，沿知识图谱继续读，或邀请同伴共同解答问题。
+
+## 作为成员加入
+
+1. 向管理员索取私人邀请链接，确认站点后下载并完整解压。Windows 双击 `Install-CoLib.cmd`，macOS 或 Linux 运行 `sh install.sh`。
+2. 重启 Codex 或 Antigravity，试着说「带我认识 CoLib」或「打开 CoLib 看板」。只查资料不用初始化笔记目录。
+3. 后续从团队站点的 `/join` 下载通用包更新。私人邀请和带邀请的安装包只供本人使用。
+
+[安装与排查](src/client/START-HERE.md) · [Agent 使用手册](AGENT_GUIDE.md) · [界面与实现](DESIGN.md)
+
+## 可以这样用
+
+- 「帮我查电势零点，对比同学的推导，并标出各自的出处。」
+- 「带我在探索地图找到边界条件，看看还有什么缺口。」
+- 「找一本电磁学讲义，打开第 12 页。」
+- 「我的笔记由脚本生成，先辨认原始输入和输出，不上传任何文件。」
+- 「看看这份解答能否解决悬赏，列出还需验证的假设。」
+
+`locate` 查概念、书籍、悬赏、同伴和使用手册，`read` 核对正文和来源，`dashboard` 与 `explore` 打开交互视图。服务端用 Rust、SQLite FTS5 和 Git 维护索引、写入与版本，不调用大模型。推理、排版与悬赏验收由成员使用的 Agent 处理。选择客户端和模型时请考虑笔记隐私。
+
+`raw/` 保存成员原稿，只能追加。`wiki/` 保存扁平中文概念页，已有页更新需要最新 `base_sha`。`library/books/` 保存书目，PDF 原件单独存储，阅读时按需切片。代码仓库和学习资料仓库分开维护。
+
+## 自建服务
+
+准备 Rust stable、Git、Node.js 24 和 npm。在仓库根目录执行以下命令。Windows 编译请使用 MSVC x64 开发者终端。面板和 Pages 是嵌入二进制的单文件 HTML，修改前端后先构建它们。
+
+```sh
+npm --prefix web ci
+npm --prefix web run typecheck
+npm --prefix web run build
+cargo test --locked
+cargo build --release --locked
+```
+
+在首次启动的服务器上执行以下命令，替换示例管理员 ID。保存只显示一次的个人凭据，不要提交到仓库。使用 `.env` 或运行环境为公网服务设置 `COLIB_PUBLIC_URL`，填反向代理的 HTTPS 地址。默认地址 `http://127.0.0.1:3456` 仅供本机使用。
+
+```sh
+./target/release/colib init-vault
+./target/release/colib member add owner --admin
+./target/release/colib serve
+```
+
+管理员通过 `/join` 下载通用包，在安装器的隐藏输入框里使用自己的凭据。随后在看板右下角邀请新成员。也能在服务器的同一数据目录执行 `colib member invite <id>`。邀请 24 小时内有效，成功激活后失效。旧账号继续使用已有凭据。
+
+- `COLIB_DATA_DIR` 默认是 `./data`。请备份 SQLite、资料仓库和 PDF 原件，妥善保管密钥与备份。
+- 配置 `COLIB_GIT_REMOTE` 后默认向资料仓库的 `main` 分支同步，可用 `COLIB_GIT_BRANCH` 更改。`COLIB_GIT_AUTO_PUSH=false` 关闭自动推送。
+- [systemd 示例](deploy/colib.service) 和 [Caddy 示例](deploy/Caddyfile) 用于部署。`/health` 返回服务版本。`/mcp` 需要成员凭据。
+- `npm --prefix web run test:ui` 用 Chrome 验证交互。`npm --prefix web run demo:bounties` 在 `out/` 生成使用模拟数据的离线动画演示，不连接资料库。其余测试、配置和素材来源见 [DESIGN.md](DESIGN.md)。

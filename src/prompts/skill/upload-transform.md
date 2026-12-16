@@ -1,42 +1,72 @@
-# CoLib 笔记清洗、拓扑定位与提交 / PDF 网盘操作指南
+# 投稿、合并与 PDF 操作
 
-> 写作厚度、语言铁律（**`wiki/` 必须全中文**）、合并伦理与预览粒度严格遵循 [constitution.md](./constitution.md)。
+沿用 [团队宪章](./constitution.md)。用户只要求润色或检查时，停在本地草稿。严禁直接编辑原稿、远端仓库或 SQLite。
 
-## 1. 读取本地适配器与双轨准备
-1. 若 `~/.colib/profiles/` 有匹配当前笔记的 JSON：先校验 `exclude_globs` 与 `strip_tags`，命中即停并向用户确认；同时读取其 `topology.clusters`、`default_citation`、`seed_tags` 与 `local_hubs`。
-2. **在内存中做两份分离准备（不修改原文件）**：
-   - **`raw`（原稿归档）**：保留用户原语言，只剥离 Obsidian 私有块/草稿标签，将 `![[foo.png]]` 替换为 `[本地插图：foo.png]`，保留全部 LaTeX 公式。
-   - **`wiki_updates`（共享中文概念页）**：不论原稿是英文还是中英混写，提炼翻译为**纯中文正文**（遵循 `constitution.md` §1–§3），同时吸收 `seed_tags` + 本篇中英文核心别名作为检索 `tags`。
+## 1. 确认范围与隐私
 
-## 2. 拓扑引导的 2 步落点决策
-1. **定位**：提取笔记核心概念与邻近 `local_hubs` 词条，扩写中英文同义词调 `locate(queries=[...])`（关注命中的 `hits` 与 `gaps`）。
-2. **三选一决定落点**：
-   - **① 合并已有页**：命中同概念页 → 调 `read(targets=[slug], pin_to_panel=false)` 取全文、已有 `sources` 与 **`base_sha`**；在不删除同伴内容的前提下融入对应小节并尾注 `[@<member_id>]`。
-   - **② 填补缺口（`gap`）**：正好匹配现存 `gaps` 中的 `slug` → 直接以该完全一致的 `slug` 新建，闭合图谱断边。
-   - **③ 新建并挂边**：全新概念 → 取小写英文短横线 `slug`，根据 `topology` 里的 `local_hubs` / `cross_cluster_bridges` 与云端现有节点在 `links` 挂 1–3 条关联边。
-   - *批量提交同一目录/章节时，按 `sequence_hint` 先建枢纽页再提交分支概念页。*
+- 匹配 `~/.colib/profiles/` 下 `root_dir` 与当前文件的实际路径，优先最深的匹配根。缺配置按 [初始化流程](./init-workflow.md) 处理。先检查 `exclude_globs`，再在本地检查 `transform.strip_tags`、私有块、凭据、个人信息和未授权材料。命中时停下该文件，只说明原因。不要把敏感片段传给检索或共享库。
+- 对由程序维护的笔记库，先看匹配 profile 的 `workflow.sources`、`generated`、`ownership` 与引用规则。命中输出目录、聚合页、导航或缓存时，回溯到已确认的输入，不能把同一内容投稿两次。构建配置变化、一个输出对应多份原稿、只有 Notebook、TeX 或数据库且没有经用户确认的 Markdown 源时，先按[本地适配](./init-workflow.md)澄清边界。未经批准不运行程序、不自动转换或投稿。
+- 准备两份独立文本。`raw.content` 保留原语言、公式、脚注与完整演算；不默删、不翻译、不用摘要替代。若本地嵌图会泄漏路径或缺少附件，先列出问题，待用户明确选择分享副本或跳过。Wiki 可用中文描述已核实的图意，不能谎称附件已上传。
+- 主题簇的 `seed_tags`、`local_hubs`、`default_citation` 仅是候选提示。不要把目录名自动变成权威引证。
 
-## 3. `commit` 结构化 JSON 严苛契约
-调用 `commit(raw=..., wiki_updates=[...], bounty=..., log_summary=...)` 时注意：
-- **`wiki_updates` 每项字段**（YAML 与 `updated` 由服务端自动生成）：
-  - `slug`（必填）：扁平概念名，不含 `wiki/` 或 `.md`
-  - `tags`（必填，4–8 项）：中英文别名、简称与方程符号名
-  - `links`（可选）：关联概念 `slug` 数组（正文里的 `[[slug]]` 也会被自动收进边表）
-  - `sources`（可选）：已有 `raw/` 或 `library/` 路径（若本次同时传了 `raw`，服务端会自动追加新 `raw` 路径）
-  - `citations`（可选）：标准化教材/论文出处（可从 `default_citation` 补全）
-  - `markdown_body`（必填）：**纯中文 Markdown 正文，首行必须以 `# 中文标题` 开头；严禁在 `markdown_body` 顶部写 `---` YAML frontmatter**
-  - `base_sha`（更新旧页必填）：来自 `read` 返回值；新建页省略
-  - `allow_shrink`（默认 `false`）：旧页 >300 字时若非刻意精简，保持完整性防止触发防截断保护
-- **悬赏联动**：问句笔记（`kind="question"`）或遇到未解疑问可附 `bounty: { action: "open", title, citation }`；若解决了悬赏墙问题则附 `bounty: { action: "solve", bounty_id: "Q-NNN" }`。
+## 2. 决定落点
 
-## 4. 确认预览后提交
-按 [constitution.md](./constitution.md) §5 向用户展示预览清单（新建 3 行；合并额外附 3–5 行拟改小节摘要），用户确认后调用 `commit` 并附上返回的可点击 GitHub 原文与 Wiki 链接。
+1. 提取核心概念并调 `locate(queries=[...])`。检查 `hits` 的定义、入边、出边和 `gaps`。同一个概念优先合并，区分相同词名但适用域不同的概念。
+2. 已有页调 `read(targets=[slug], pin_to_panel=false)`，保存本轮 `items[].base_sha`、完整 `markdown`、`tags`、`links`、`citations` 和 `sources[].path`。将新证据放入对应小节，保留原有来源和合理分歧。提交的是整页。
+3. 现有缺口且语义吻合时沿用缺口 slug。全新页选择扁平小写英文短横线 slug。只连真实先修或相邻概念，正文可写 `[[electric-potential|电势]]`。刻意留缺口时，在正文用简短的中文术语作为显示别名，例如 `[[green-function|格林函数]]`。在预览中说明缺什么，保留原 slug 方便后续补页。禁止把原稿路径或教材名写成 Wiki 边。
+4. 一篇原稿可支持多个紧密相关的概念。每个 slug 在同一请求只出现一次。服务端会把本次原稿追加到每个目标页，无关稿件必须分开提交。批量按依赖顺序逐份核验回执，共用同一页时以后一次读取的新哈希为准。
 
-## 5. PDF 共享书架：流式上传与按需下载（0-Token 传输）
-**禁止把 PDF 读入模型上下文转 base64！** 执行前请基于**当前正在加载的 `colib-librarian` Skill 所在目录**定位 `scripts/` 下的脚本（Antigravity 通常位于 `~/.gemini/config/plugins/colib/skills/colib-librarian/scripts/`，Codex 通常位于 `~/.codex/skills/colib-librarian/scripts/`，不要写死跨客户端路径）：
-- **上传到网盘**：
-  - Windows：`& "<SKILL_DIR>\scripts\upload.ps1" -FilePath "<pdf_path>" -Title "<book_title>"`
-  - macOS / Linux：`bash "<SKILL_DIR>/scripts/upload.sh" "<pdf_path>" "<book_title>"`
-- **按需下载到本地阅读**（先用 `locate(view="books")` 查 `book_slug`；边栏轻预览用 `dashboard(view="pdf", book_slug=..., page=...)`）：
-  - Windows：`& "<SKILL_DIR>\scripts\download.ps1" -BookSlug "<book_slug>" -OutPath ".\<book_slug>.pdf"`
-  - macOS / Linux：`bash "<SKILL_DIR>/scripts/download.sh" "<book_slug>" "./<book_slug>.pdf"`
+## 3. 形成可提交的内容
+
+原稿只传 `title`、`content` 和可选 `kind`（`note`、`question`、`insight`）。身份、UTC 日期、目录及重名后缀由服务端确定。`kind="question"` 本身不会发布悬赏。
+
+每项 `wiki_updates` 均检查以下内容。
+
+- `slug` 不带 `wiki/` 和 `.md`。`tags` 提供 4–8 个去重的中英别名、缩写或检索词。`links` 为相关 slug 数组。`sources` 填已有原稿或馆藏相对路径，沿用已有来源，不预填本次尚未生成的文件名。
+- `citations` 只填已核实教材或论文出处。`markdown_body` 从 `# 中文标题` 开始，写完整中文 Markdown。不要拼接 YAML、`title`、`updated` 或 `contributors`。首段给物理图像与适用前提，核心小节给符号、公式和关键推导，随后给自检、边界或反例。按实际需要删去空节。
+- 本次同时提交 `raw` 且工具描述支持 `{{colib:raw-citation}}` 时，将这个完整标记放在相应论断之后。服务端会替换为 `[@成员, YYYY-MM-DD · raw/...]`。已有同伴引证照原路径保留。旧服务端未声明此能力时，先用已核实的来源或明确标注本次原稿见 sources，禁止猜路径。仅更新 Wiki 时不得使用这个标记。
+- 已有页必须附本轮 `base_sha`。新建页省略。默认 `allow_shrink=false`。旧正文超过 300 个字符且新文少于原长度的 65% 时会被拒绝，先排查截断。只有用户明确批准该精简方案才可开启例外。
+
+以下是新建示意，示例无已核实教材，不填虚构出处。实际提交需替换为本次用户原文与经过核验的推导。
+
+```json
+{
+  "raw": {
+    "title": "电势零点",
+    "kind": "note",
+    "content": "Adding a constant to the potential leaves its gradient unchanged."
+  },
+  "wiki_updates": [{
+    "slug": "potential-reference",
+    "tags": ["电势零点", "参考电势", "potential reference", "electric potential"],
+    "links": ["electric-potential"],
+    "sources": [],
+    "citations": [],
+    "markdown_body": "# 电势零点\n\n静电场中，改变零点会给整个区域的[[electric-potential|电势]]加上同一常数，不改变电场。{{colib:raw-citation}}\n\n## 验证\n\n令 $V'=V+C$，其中 $C$ 与位置无关，则 $-\\nabla V'=-\\nabla V$。两点电势之差也保持不变。"
+  }],
+  "log_summary": "补充电势零点的选取与梯度验证"
+}
+```
+
+## 4. 确认、提交与异常恢复
+
+1. 按 [宪章 §5](./constitution.md) 汇总本次范围。若涉及悬赏，按 [悬赏与本地验收](./bounty-review.md) 单独查题、核实当前权限、说明奖励或验收依据。解答投稿不自动结题。经确认后同交解答时提供 `resolution` 与对应的 `solution_slug`。
+2. 用户确认后调用 `commit` 一次。检查 `isError`、`member_id`、`raw_path`、`wiki_pages[].path`、`bounty_id` 与 `commit_hash`。按实际回执给链接和未完成项。仅有本地回执时，不宣称远端已更新。
+3. `conflict` 时重读最新整页，对照旧稿与拟稿逐节合并，用新 `base_sha`。禁止只换哈希强行覆盖。出现新分歧或实质变更，重新展示差异。缺来源先核对路径，不能删掉有效溯源来绕过校验。
+4. 断线、超时或 Git 同步报错时，先核对目标页、原稿链接、悬赏和回执。若无法确认是否已落盘，明确报告状态未知，禁止盲目重试产生重复投稿。
+
+## 5. PDF 传输与预览
+
+从正在加载的 Skill 定位 `scripts/`。不要回显凭据、输出含令牌的命令、转录整本 PDF 或把文件转为 base64。先核对共享授权、书名与版次。上传前用 `locate(view="books", queries=["书名关键词"])` 检查重名。相同书名或文件名生成的编号可能相同，换版时先确认是替换原书还是另存新版本。多门课程的同名讲义在标题中写清课程、学期和讲次。上传后用实际回执的编号查 `locate(view="books", queries=["实际编号"])` 核对 `id`、类型与页数。下载前选择未占用的目标路径，核实脚本成功且文件可读。页预览用 `dashboard(view="pdf", book_slug=..., page=...)`，页号从 1 起算。
+
+明确资料类别时填写 `kind`。教材或专著用 `book`，讲义或课件用 `lecture`，论文用 `paper`，其他资料用 `other`。如果无法确定，省略这个参数。每个请求只传一份文件，多份书目可一次性确认清单，按清单逐份核实回执，跳过结果未知的重复项。下面是讲义的示例。
+
+```powershell
+& "<SKILL_DIR>\scripts\upload.ps1" -FilePath "<pdf_path>" -Title "<book_title>" -Kind lecture
+& "<SKILL_DIR>\scripts\download.ps1" -BookSlug "<book_slug>" -OutPath ".\<book_slug>.pdf"
+```
+
+```bash
+bash "<SKILL_DIR>/scripts/upload.sh" "<pdf_path>" "<book_title>" lecture
+bash "<SKILL_DIR>/scripts/download.sh" "<book_slug>" "./<book_slug>.pdf"
+```

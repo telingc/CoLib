@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; frame-src 'self' about:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+  />
+  <title>CoLib · 悬赏演示</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      display: flex;
+      height: 100vh;
+      height: 100dvh;
+      flex-direction: column;
+      color: #243b40;
+      background: #f8faf9;
+      font:
+        14px system-ui,
+        sans-serif;
+    }
+    header {
+      display: flex;
+      padding: 14px 20px;
+      gap: 10px;
+      align-items: center;
+      box-shadow: 0 1px 10px #15252b12;
+      z-index: 1;
+    }
+    b {
+      color: #14634f;
+      font-size: 15px;
+    }
+    #status {
+      flex: 1;
+      font-size: 13px;
+      color: #506063;
+    }
+    button {
+      white-space: nowrap;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      border: 1px solid #788c903d;
+      border-radius: 10px;
+      padding: 7px 13px;
+      cursor: pointer;
+    }
+    button:hover {
+      background: #778e9120;
+    }
+    button[aria-pressed="true"] {
+      background: #183a39;
+      color: #fff;
+    }
+    iframe {
+      flex: 1;
+      width: 100%;
+      min-height: 0;
+      border: 0;
+    }
+    @media (max-width: 800px) {
+      header {
+        padding: 10px;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      b {
+        margin-right: auto;
+        font-size: 13px;
+      }
+      #status {
+        order: 5;
+        min-width: 100%;
+        font-size: 12px;
+      }
+      button {
+        font-size: 12px;
+        padding: 6px 8px;
+        border-radius: 8px;
+      }
+    }
+    @media (max-width: 380px) {
+      button {
+        padding: 6px 5px;
+      }
+      header {
+        gap: 4px;
+        padding: 8px;
+      }
+    }
+    body.dark {
+      background: #18232a;
+      color: #f5f6f9;
+    }
+    body.dark #status,
+    body.dark b {
+      color: #b4c8c5;
+    }
+    body.dark button[aria-pressed="true"] {
+      background: #96dece;
+      color: #102021;
+    }
+  </style>
+  <header>
+    <b>离线演示</b>
+    <span id="status" role="status">所有操作均使用模拟数据</span>
+    <button data-play="claim">接榜</button>
+    <button data-play="solve">完成</button>
+    <button data-play="both">连续播放</button>
+    <button id="theme">深色</button>
+  </header>
+  <iframe title="悬赏详情演示" sandbox="allow-scripts"></iframe>
+  <script>
+    const panel = "__PANEL__";
+    const frame = document.querySelector("iframe");
+    const statusLine = document.querySelector("#status");
+    const theme = document.querySelector("#theme");
+    const buttons = [...document.querySelectorAll("[data-play]")];
+    let dark = false;
+    let active = "both";
+    let timer;
+    let entry;
+    let stage = 0;
+    const send = (message) => frame.contentWindow.postMessage({ jsonrpc: "2.0", ...message }, "*");
+    const members = [
+      ["conway", "#16a34a", "#4ade80"],
+      ["xavier", "#2563eb", "#60a5fa"],
+      ["yukawa", "#ea580c", "#fb923c"],
+      ["zermelo", "#7c3aed", "#a78bfa"],
+    ].map(([id, light_color, dark_color]) => ({
+      id,
+      display_name: id[0].toUpperCase() + id.slice(1),
+      light_color,
+      dark_color,
+      role: "member",
+    }));
+    const dashboard = () => ({
+      schema_version: 3,
+      mode: "bounties",
+      focus_bounty_id: entry.id,
+      viewer_id: "conway",
+      can_manage_bounties: true,
+      members,
+      today: "2026-12-16",
+      heatmap: [],
+      graph: { nodes: [], edges: [] },
+      activities: [],
+      books: [],
+      bounties: [
+        entry,
+        {
+          id: "Q-003",
+          title: "偶极矩在什么条件下与原点的选取无关？",
+          author_id: "zermelo",
+          created_at: "2026-12-14",
+          status: "open",
+          reward: "dessert",
+        },
+        {
+          id: "Q-001",
+          title: "无限长带电直线的电势如何选取参考点？",
+          author_id: "xavier",
+          created_at: "2026-12-13",
+          status: "open",
+          reward: "milk_tea",
+        },
+      ],
+    });
+    const overview = () =>
+      send({
+        method: "ui/notifications/tool-result",
+        params: { structuredContent: dashboard(), content: [] },
+      });
+    function schedule(fn, ms) {
+      clearTimeout(timer);
+      timer = setTimeout(fn, ms);
+    }
+    function solve() {
+      if (entry.status === "solved") return;
+      entry = {
+        ...entry,
+        status: "solved",
+        solved_by: "conway",
+        solved_at: "2026-12-16T10:32:00+08:00",
+        resolution:
+          "镜像电荷使接地面上的电势处处为零。结合远处边界条件，由唯一性定理可知上半空间的解唯一。见《电动力学讲义》§3。",
+      };
+      stage = 3;
+      statusLine.textContent = "02　模拟验收通过，悬赏完成";
+      overview();
+    }
+    function play(kind) {
+      clearTimeout(timer);
+      active = kind;
+      stage = 0;
+      entry = {
+        id: "Q-002",
+        title: "镜像法为什么能唯一确定接地平面上方的电势？",
+        author_id: "yukawa",
+        created_at: "2026-12-15",
+        status: "claimed",
+        claimants: kind === "solve" ? ["xavier", "conway"] : ["xavier"],
+        reward: "coffee",
+        citation: "《电动力学讲义》§3，镜像法与唯一性定理",
+      };
+      statusLine.textContent = kind === "solve" ? "02　等待模拟验收回执" : "01　加入同伴，一起解答";
+      buttons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.play === kind)));
+      // Control only this local frame. Keep the production action and receipt path.
+      frame.srcdoc = panel.replace(
+        "</body>",
+        () =>
+          '<script>addEventListener("message",e=>{if(e.source===parent && e.data?.demoClaim) [...document.querySelectorAll("dialog button")].find(b=>b.textContent.trim()==="一起接榜")?.click()});<\/script></body>',
+      );
+    }
+    addEventListener("message", ({ source, data }) => {
+      if (source !== frame.contentWindow || !data?.method) return;
+      const { id, method, params } = data;
+      const ok = (result) => send({ id, result });
+      const reply = (structuredContent) => ok({ content: [], structuredContent });
+      if (method === "ui/initialize")
+        return ok({
+          protocolVersion: params.protocolVersion,
+          hostInfo: { name: "CoLib 离线演示", version: "1" },
+          hostCapabilities: { serverTools: {}, message: {} },
+          hostContext: { theme: dark ? "dark" : "light" },
+        });
+      if (method === "ui/notifications/initialized") return overview();
+      if (method === "ui/message") {
+        if (params?.content?.[0]?.text?.includes("请验收")) schedule(solve, 650);
+        return ok({});
+      }
+      if (method !== "tools/call") return;
+      const { name, arguments: args } = params;
+      if (name === "dashboard") return reply(dashboard());
+      if (name === "app_focus") return reply({ rev: 0, changed: false });
+      if (name !== "app_bounty" || args.bounty_id !== entry.id)
+        return ok({ isError: true, content: [{ type: "text", text: "本演示仅模拟 Q-002。" }] });
+      if (args.action === "status") {
+        reply({ bounty: entry });
+        if (!stage) {
+          stage = 1;
+          schedule(
+            active === "solve"
+              ? solve
+              : () => frame.contentWindow.postMessage({ demoClaim: true }, "*"),
+            740,
+          );
+        }
+      } else if (args.action === "claim") {
+        clearTimeout(timer);
+        entry.claimants = ["xavier", "conway"];
+        stage = 2;
+        reply({ bounty: entry });
+        statusLine.textContent = "01　接榜成功，已加入解答";
+        if (active === "both") schedule(solve, 1850);
+      } else if (args.action === "release") {
+        clearTimeout(timer);
+        entry.claimants = ["xavier"];
+        statusLine.textContent = "已退出模拟接榜，可以重新加入";
+        reply({ bounty: entry });
+      }
+    });
+    buttons.forEach((b) => (b.onclick = () => play(b.dataset.play)));
+    theme.onclick = () => {
+      dark = !dark;
+      theme.textContent = dark ? "浅色" : "深色";
+      document.body.classList.toggle("dark", dark);
+      send({
+        method: "ui/notifications/host-context-changed",
+        params: { theme: dark ? "dark" : "light" },
+      });
+    };
+    play(["claim", "solve"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "both");
+  </script>
+</html>

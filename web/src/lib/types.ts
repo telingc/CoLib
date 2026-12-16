@@ -1,3 +1,4 @@
+import { memberInk } from "./memberColors";
 export interface DashboardMember {
   id: string;
   display_name: string;
@@ -16,11 +17,19 @@ export interface HeatmapDay {
   entries: HeatmapEntry[];
 }
 
+export type Reward = "coffee" | "milk_tea" | "dessert" | "meal";
+
 export interface BountyEntry {
   id: string;
-  status: "open" | "solved" | string;
+  status: "open" | "claimed" | "solved";
   author_id: string;
   solved_by?: string | null;
+  claimants?: string[];
+  reward?: Reward | null;
+  resolution?: string | null;
+  solved_at?: string | null;
+  solution_slug?: string | null;
+  gap_slug?: string | null;
   title: string;
   citation: string;
   created_at: string;
@@ -35,6 +44,7 @@ export interface CatalogChapter {
 }
 
 export interface BookSummary {
+  updated?: string;
   id: string;
   title: string;
   uploader_id: string;
@@ -86,14 +96,19 @@ export interface DashboardData {
   schema_version?: number;
   mode?: "overview" | "global" | "explore" | string;
   focus_slug?: string;
+  search_query?: string;
+  focus_bounty_id?: string;
   today: string;
-  streak: number;
   members: DashboardMember[];
   heatmap: HeatmapDay[];
   activities?: ActivityItem[];
   bounties: BountyEntry[];
   books: BookSummary[];
   latest_receipt?: LatestReceipt | null;
+  can_revert?: boolean;
+  can_invite?: boolean;
+  viewer_id?: string;
+  can_manage_bounties?: boolean;
   graph?: DashboardGraph;
 }
 
@@ -152,8 +167,10 @@ export interface FocusSyncResponse {
 }
 
 export interface PdfViewPayload {
+  viewer_id?: string;
   mode: "pdf";
   book_slug: string;
+  updated?: string;
   title: string;
   page: number;
   total_pages: number;
@@ -169,14 +186,6 @@ export interface PdfPageResponse {
   byte_len: number;
 }
 
-export function countDistinctMembers(entries: HeatmapEntry[]): number {
-  const seen = new Set<string>();
-  for (const e of entries) {
-    if (e.member_id) seen.add(e.member_id);
-  }
-  return seen.size;
-}
-
 export function buildCellBackground(
   memberIds: string[],
   memberMap: Record<string, DashboardMember>,
@@ -187,7 +196,7 @@ export function buildCellBackground(
   for (const id of memberIds) {
     const m = memberMap[id];
     if (!m) continue;
-    const c = isDark ? m.dark_color : m.light_color;
+    const c = memberInk(m, isDark);
     if (!colors.includes(c)) colors.push(c);
   }
   if (!colors.length) return "var(--heatmap-empty)";
@@ -197,4 +206,12 @@ export function buildCellBackground(
       `${c} ${((i / colors.length) * 100).toFixed(2)}% ${(((i + 1) / colors.length) * 100).toFixed(2)}%`,
   );
   return `linear-gradient(135deg, ${stops.join(", ")})`;
+}
+
+export function sortBounties(bounties: BountyEntry[]): BountyEntry[] {
+  const order = { open: 0, claimed: 1, solved: 2 };
+  return [...bounties].sort(
+    (a, b) =>
+      order[a.status] - order[b.status] || (b.created_at || "").localeCompare(a.created_at || ""),
+  );
 }

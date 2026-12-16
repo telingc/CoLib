@@ -1,3 +1,4 @@
+pub use crate::core::bounty::{next_bounty_id, parse_open_questions, BountyEntry};
 use crate::core::db::{Db, MemberRecord, WikiNodeInput};
 use anyhow::{bail, Context, Result};
 use chrono::{Duration, NaiveDate, Utc};
@@ -6,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -32,21 +35,7 @@ pub struct DocFrontmatter {
     pub contributors: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ScannedWikiPage {
-    pub slug: String,
-    pub path: String,
-    pub title: String,
-    pub tags: Vec<String>,
-    pub links: Vec<String>,
-    pub sources: Vec<String>,
-    pub citations: Vec<String>,
-    pub contributors: Vec<String>,
-    pub updated: String,
-    pub body: String,
-    pub raw_text: String,
-    pub content_hash: String,
-}
+pub type ScannedWikiPage = WikiNodeInput;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MigrateReport {
@@ -72,19 +61,6 @@ pub struct GraphData {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BountyEntry {
-    pub id: String,
-    pub status: String,
-    pub author_id: String,
-    pub solved_by: Option<String>,
-    pub title: String,
-    pub citation: String,
-    pub created_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogChapter {
     pub num: u32,
     pub title: String,
@@ -97,6 +73,8 @@ pub struct BookSummary {
     pub id: String,
     pub title: String,
     pub uploader_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub updated: String,
     pub pages: u32,
     pub kind: String,
     pub readers: Vec<String>,
@@ -183,7 +161,6 @@ pub struct DashboardData {
     #[serde(default)]
     pub schema_version: u32,
     pub today: String,
-    pub streak: usize,
     pub members: Vec<DashboardMember>,
     pub heatmap: Vec<HeatmapDay>,
     #[serde(default)]
@@ -247,6 +224,8 @@ pub struct PdfViewPayload {
     pub mode: String,
     pub book_slug: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub updated: String,
     pub page: u32,
     pub total_pages: u32,
     pub chapters: Vec<CatalogChapter>,
@@ -260,11 +239,11 @@ pub const DEFAULT_SCHEMA_MD: &str = r#"# CoLib 知识库结构规范（SCHEMA.md
 ## 1. 目录与不变性原则
 - `raw/<member>/YYYY/YYYY-MM-DD-<slug>.md`：成员投递的原始笔记与讲义存档，**绝对只读**，严禁覆写或删除。
 - `wiki/<slug>.md`：扁平共享概念页（不再拆分 concepts/topics/sources 子目录），由各成员的本地 Agent 检索定位并在用户确认后通过 `commit` 工具写入或合并。
-- `library/books/<book_slug>/`：PDF 馆藏目录与章节进度。
+- `library/books/<book_slug>/`：PDF 馆藏编目，按需下载或按页预览。
 
 ## 2. 极简 5 字段 YAML Frontmatter（`wiki/<slug>.md`）
 仅保留以下 5 个字段（`title` 由正文首行 `# H1` 决定，`contributors` 由 `sources` 自动推导）：
-- `tags`: 中英文关键词与别名列表（用于精确检索）
+- `tags`: 至少 4 个不同的检索词，建议 4–8 个中英文关键词与别名（用于精确检索）
 - `links`: 关联概念页 slug 列表（用于图谱连边与缺口识别）
 - `sources`: 溯源路径列表（指向 `raw/<member>/...` 或 `library/...`）
 - `citations`: 教材/论文权威出处列表（例如 `"《Griffiths 4e》§2.3, pp.78-84"`）
@@ -276,7 +255,8 @@ pub const DEFAULT_SCHEMA_MD: &str = r#"# CoLib 知识库结构规范（SCHEMA.md
 
 ## 4. 悬赏墙（OPEN_QUESTIONS.md）
 - 成员投递的问题可通过 `commit(bounty={action:"open", ...})` 编号为 `Q-NNN` 上墙。
-- 解决问题时可通过 `commit(bounty={action:"solve", bounty_id:"Q-NNN"})` 标明揭榜成员。
+- 查看详情不会接榜。使用 `claim` 接榜，`release` 放弃。多人可以同时接榜，每次退出只影响自己。发榜可附咖啡、奶茶、甜点或请吃饭，奖励由成员线下约定。
+- 由发榜人或接榜人的本地 Agent 对照题面、推导和出处验收，确认结论后提交 `bounty={action:"solve", bounty_id:"Q-NNN", resolution:"结论与依据", solution_slug:"可选的解答页"}`。
 "#;
 
 pub fn normalize_rel_path(p: &Path) -> String {
@@ -289,6 +269,21 @@ pub fn normalize_rel_path(p: &Path) -> String {
         .join("/")
 }
 
+// Readers of a shared vault must see a complete old or new file during a
+// refresh. Use a sibling so the rename is on the same filesystem.
+pub(super) fn replace_file(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> Result<()> {
+    let path = path.as_ref();
+    let tmp = path.with_file_name(format!(".colib-{:016x}.tmp", rand::random::<u64>()));
+    let mut file = fs::File::create_new(&tmp)?;
+    let result = file.write_all(contents.as_ref());
+    drop(file);
+    if let Err(error) = result.and_then(|_| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 pub fn safe_vault_path(vault_dir: &Path, rel: &str) -> Result<PathBuf> {
     let trimmed = rel.trim().trim_start_matches(['/', '\\']);
     if trimmed.is_empty() {
@@ -298,7 +293,15 @@ pub fn safe_vault_path(vault_dir: &Path, rel: &str) -> Result<PathBuf> {
     let mut clean = PathBuf::new();
     for comp in rel_path.components() {
         match comp {
-            Component::Normal(s) => clean.push(s),
+            Component::Normal(s) => {
+                if s.to_string_lossy().eq_ignore_ascii_case(".git") {
+                    bail!("repository metadata is not a vault document");
+                }
+                clean.push(s);
+                if vault_dir.join(&clean).is_symlink() {
+                    bail!("vault documents cannot follow symbolic links");
+                }
+            }
             Component::CurDir => {}
             _ => bail!("invalid path component in '{rel}'"),
         }
@@ -376,7 +379,14 @@ pub fn is_ignored_wiki_target(target: &str) -> bool {
     let lower = target.trim().trim_start_matches('/').to_lowercase();
     matches!(
         lower.as_str(),
-        "" | "index" | "index.md" | "log" | "log.md" | "schema" | "schema.md" | "open_questions" | "open_questions.md"
+        "" | "index"
+            | "index.md"
+            | "log"
+            | "log.md"
+            | "schema"
+            | "schema.md"
+            | "open_questions"
+            | "open_questions.md"
     ) || lower.starts_with("wiki/sources/")
         || lower.starts_with("library/")
         || lower.starts_with("raw/")
@@ -394,8 +404,12 @@ pub fn resolve_github_blob_url(
     }
     let repo_web = if let Some(rest) = remote.strip_prefix("git@github.com:") {
         format!("https://github.com/{}", rest.trim_end_matches(".git"))
-    } else if remote.starts_with("https://github.com/") || remote.starts_with("http://github.com/") {
-        remote.trim_end_matches(".git").trim_end_matches('/').to_string()
+    } else if remote.starts_with("https://github.com/") || remote.starts_with("http://github.com/")
+    {
+        remote
+            .trim_end_matches(".git")
+            .trim_end_matches('/')
+            .to_string()
     } else {
         return None;
     };
@@ -427,8 +441,7 @@ pub fn resolve_github_blob_url(
 fn percent_encode_segment(seg: &str) -> String {
     let mut out = String::with_capacity(seg.len());
     for b in seg.as_bytes() {
-        let is_unreserved =
-            b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_' | b'.' | b'~');
+        let is_unreserved = b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_' | b'.' | b'~');
         if is_unreserved {
             out.push(*b as char);
         } else {
@@ -450,7 +463,10 @@ pub fn init_vault(vault_dir: &Path) -> Result<()> {
     }
 
     write_if_missing(&vault_dir.join("SCHEMA.md"), DEFAULT_SCHEMA_MD)?;
-    write_if_missing(&vault_dir.join("INDEX.md"), "# CoLib 知识库总目录\n\n_暂无概念页。_\n")?;
+    write_if_missing(
+        &vault_dir.join("INDEX.md"),
+        "# CoLib 知识库总目录\n\n_暂无概念页。_\n",
+    )?;
     write_if_missing(&vault_dir.join("LOG.md"), "# CoLib 变更日志\n\n")?;
     write_if_missing(
         &vault_dir.join("library").join("SHELF.md"),
@@ -458,7 +474,7 @@ pub fn init_vault(vault_dir: &Path) -> Result<()> {
     )?;
     write_if_missing(
         &vault_dir.join("wiki").join("OPEN_QUESTIONS.md"),
-        "# 悬赏墙 Open Questions\n\n## 待解\n\n## 已解决\n",
+        "# 悬赏墙 Open Questions\n\n## 待解\n\n## 解答中\n\n## 已解决\n",
     )?;
     write_if_missing(
         &vault_dir.join("graph.json"),
@@ -466,7 +482,7 @@ pub fn init_vault(vault_dir: &Path) -> Result<()> {
     )?;
     write_if_missing(
         &vault_dir.join("dashboard-data.json"),
-        "{\n  \"today\": \"\",\n  \"streak\": 0,\n  \"members\": [],\n  \"heatmap\": [],\n  \"bounties\": [],\n  \"books\": [],\n  \"latest_receipt\": null\n}\n",
+        "{\n  \"today\": \"\",\n  \"members\": [],\n  \"heatmap\": [],\n  \"bounties\": [],\n  \"books\": [],\n  \"latest_receipt\": null\n}\n",
     )?;
     Ok(())
 }
@@ -495,6 +511,20 @@ pub fn parse_frontmatter(raw: &str) -> (DocFrontmatter, &str) {
         }
     }
     (DocFrontmatter::default(), normalized)
+}
+
+/// A single blank line separates our metadata from the archive. Do not
+/// trim the author's code indentation or Markdown hard breaks.
+pub(super) fn parse_raw_markdown(raw: &str) -> (DocFrontmatter, &str) {
+    let (fm, body) = parse_frontmatter(raw);
+    let body = if body.len() < raw.trim_start_matches('\u{feff}').len() {
+        body.strip_prefix("\r\n")
+            .or_else(|| body.strip_prefix('\n'))
+            .unwrap_or(body)
+    } else {
+        body
+    };
+    (fm, body)
 }
 
 pub fn render_wiki_markdown(fm: &DocFrontmatter, body: &str) -> Result<String> {
@@ -531,22 +561,16 @@ pub fn render_raw_markdown(
     updated: &str,
     body: &str,
 ) -> String {
-    let trimmed_body = body.trim();
-    let has_h1 = trimmed_body
-        .lines()
-        .any(|l| l.trim_start().starts_with("# "));
-    let content_block = if has_h1 {
-        trimmed_body.to_string()
+    // Preserve the submitted text verbatim, including Markdown indentation
+    // and hard line breaks. The archive supplies metadata and a missing H1.
+    let header = if body.lines().any(|line| line.trim_start().starts_with("# ")) {
+        String::new()
     } else {
-        format!("# {}\n\n{}", title.trim(), trimmed_body)
+        format!("# {}\n\n", title.trim())
     };
-    format!(
-        "---\ntags: [\"{}\"]\ncontributors: [\"{}\"]\nupdated: \"{}\"\n---\n\n{}\n",
-        kind.replace('"', "\\\""),
-        member_id.replace('"', "\\\""),
-        updated,
-        content_block
-    )
+    let kind = serde_json::to_string(kind).expect("string serialization");
+    let owner = serde_json::to_string(member_id).expect("string serialization");
+    format!("---\ntags: [{kind}]\ncontributors: [{owner}]\nupdated: \"{updated}\"\n---\n\n{header}{body}")
 }
 
 pub fn extract_title(fm: &DocFrontmatter, body: &str, fallback_path: &str) -> String {
@@ -591,10 +615,36 @@ pub fn derive_contributors(sources: &[String], legacy: &[String]) -> Vec<String>
     out
 }
 
+static WIKILINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|([^\]]+))?\]\]").unwrap());
+
+// Only explicit Chinese aliases are display candidates. Never invent a
+// translation, expose a paragraph as a label, or rewrite the actual link.
+fn wiki_gap_labels(body: &str) -> HashMap<String, &str> {
+    let mut labels = HashMap::new();
+    if !body.contains('|') {
+        return labels;
+    }
+    for cap in WIKILINK.captures_iter(body) {
+        let Some(alias) = cap.get(2).map(|m| m.as_str().trim()) else {
+            continue;
+        };
+        if alias.contains(['\r', '\n', '<', '>', '['])
+            || alias.chars().take(49).count() > 48
+            || !alias
+                .chars()
+                .any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+        {
+            continue;
+        }
+        labels.entry(normalize_wiki_slug(&cap[1])).or_insert(alias);
+    }
+    labels
+}
+
 pub fn extract_wikilinks(text: &str) -> Vec<String> {
-    let re = Regex::new(r"\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]").unwrap();
     let mut seen = BTreeSet::new();
-    for cap in re.captures_iter(text) {
+    for cap in WIKILINK.captures_iter(text) {
         let target = cap[1].trim().to_string();
         if !target.is_empty() {
             seen.insert(target);
@@ -636,8 +686,9 @@ fn dedupe_preserving_order(items: &[String]) -> Vec<String> {
 
 fn extract_citations_from_body(body: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let bracket_re = Regex::new(r"\[(《[^\]\r\n]+》[^\]]*)\]").unwrap();
-    for cap in bracket_re.captures_iter(body) {
+    static BRACKET_CITATION: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\[(《[^\]\r\n]+》[^\]]*)\]").unwrap());
+    for cap in BRACKET_CITATION.captures_iter(body) {
         let c = cap[1].trim().to_string();
         if !c.is_empty() && !out.contains(&c) {
             out.push(c);
@@ -734,7 +785,6 @@ pub fn scan_wiki_pages(vault_dir: &Path) -> Vec<ScannedWikiPage> {
             contributors,
             updated,
             body: body_raw.trim().to_string(),
-            raw_text,
             content_hash: hash,
         };
 
@@ -746,7 +796,46 @@ pub fn scan_wiki_pages(vault_dir: &Path) -> Vec<ScannedWikiPage> {
         }
     }
 
-    by_slug.into_values().map(|(_, p)| p).collect()
+    let mut pages: Vec<_> = by_slug.into_values().map(|(_, p)| p).collect();
+    resolve_graph_links(&mut pages);
+    pages
+}
+
+// Resolve once on the in-memory snapshot. SQLite, backlinks and both visual
+// views then agree on exactly which targets exist. The source files stay intact.
+fn resolve_graph_links(pages: &mut [ScannedWikiPage]) {
+    let mut slugs = HashMap::with_capacity(pages.len());
+    let mut titles = HashMap::with_capacity(pages.len());
+    for page in pages.iter() {
+        slugs.insert(page.slug.to_lowercase(), page.slug.clone());
+        titles
+            .entry(page.title.to_lowercase())
+            .and_modify(|value| *value = None) // An ambiguous title cannot identify a page.
+            .or_insert_with(|| Some(page.slug.clone()));
+    }
+    for page in pages {
+        let mut seen = HashSet::new();
+        page.links.retain_mut(|link| {
+            let key = link.to_lowercase();
+            let resolved = slugs
+                .get(&key)
+                .or_else(|| titles.get(&key).and_then(Option::as_ref))
+                .or_else(|| key.rsplit_once('/').and_then(|(_, tail)| slugs.get(tail)));
+            let Some(slug) = resolved else {
+                return !matches!(
+                    key.as_str(),
+                    "" | "index" | "open_questions" | "schema" | "log" | "shelf" | "catalog"
+                );
+            };
+            if *slug == page.slug || !seen.insert(slug) {
+                return false;
+            }
+            if slug != link {
+                link.clone_from(slug);
+            }
+            true
+        });
+    }
 }
 
 pub fn migrate_flat_wiki(vault_dir: &Path) -> Result<MigrateReport> {
@@ -758,7 +847,10 @@ pub fn migrate_flat_wiki(vault_dir: &Path) -> Result<MigrateReport> {
     let mut source_wrappers_to_remove: Vec<PathBuf> = Vec::new();
     let sources_dir = wiki_dir.join("sources");
     if sources_dir.exists() {
-        for entry in WalkDir::new(&sources_dir).into_iter().filter_map(|e| e.ok()) {
+        for entry in WalkDir::new(&sources_dir)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
             let p = entry.path();
             if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("md") {
                 let rel = normalize_rel_path(p.strip_prefix(vault_dir).unwrap_or(p));
@@ -857,7 +949,12 @@ pub fn migrate_flat_wiki(vault_dir: &Path) -> Result<MigrateReport> {
             let mut tags = dedupe_preserving_order(
                 &fm.tags
                     .iter()
-                    .filter(|t| !matches!(t.trim().to_lowercase().as_str(), "note" | "concept" | "topic"))
+                    .filter(|t| {
+                        !matches!(
+                            t.trim().to_lowercase().as_str(),
+                            "note" | "concept" | "topic"
+                        )
+                    })
                     .cloned()
                     .collect::<Vec<_>>(),
             );
@@ -873,9 +970,7 @@ pub fn migrate_flat_wiki(vault_dir: &Path) -> Result<MigrateReport> {
             };
 
             let mut clean_body = body.trim().to_string();
-            let has_h1 = clean_body
-                .lines()
-                .any(|l| l.trim_start().starts_with("# "));
+            let has_h1 = clean_body.lines().any(|l| l.trim_start().starts_with("# "));
             if !has_h1 {
                 clean_body = format!("# {title}\n\n{clean_body}");
             }
@@ -944,159 +1039,8 @@ pub fn append_log_entry(
     existing.push_str(&format!(
         "- `{timestamp}` **@{member_id}** (`{ref_id}`): {summary}\n"
     ));
-    fs::write(log_path, existing)?;
+    replace_file(log_path, existing)?;
     Ok(())
-}
-
-pub fn parse_open_questions(vault_dir: &Path) -> Result<Vec<BountyEntry>> {
-    let path = vault_dir.join("wiki").join("OPEN_QUESTIONS.md");
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let text = fs::read_to_string(path)?;
-    let line_re = Regex::new(r"^- \[( |x|X)\] \*\*(Q-\d+)\*\* \| (.+)$").unwrap();
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(cap) = line_re.captures(trimmed) {
-            let checked = &cap[1] != " ";
-            let id = cap[2].to_string();
-            let parts: Vec<&str> = cap[3].split('|').map(str::trim).collect();
-            if parts.len() >= 4 {
-                let author_id = parts[0].trim_start_matches('@').to_string();
-                let created_at = parts[1].to_string();
-                let mut solved_by = None;
-                let (citation, tail_parts) =
-                    if checked && parts.len() >= 5 && parts[2].starts_with("solved:") {
-                        solved_by = Some(
-                            parts[2]
-                                .trim_start_matches("solved:")
-                                .trim_start_matches('@')
-                                .to_string(),
-                        );
-                        (parts[3].to_string(), &parts[4..])
-                    } else {
-                        (parts[2].to_string(), &parts[3..])
-                    };
-                let (title, image) = if let Some((last, rest)) = tail_parts.split_last() {
-                    if let Some(img_val) = last.strip_prefix("img:") {
-                        let clean_img = img_val.trim();
-                        let img_opt = if clean_img.is_empty() {
-                            None
-                        } else {
-                            Some(clean_img.to_string())
-                        };
-                        (rest.join(" | "), img_opt)
-                    } else {
-                        (tail_parts.join(" | "), None)
-                    }
-                } else {
-                    (String::new(), None)
-                };
-                out.push(BountyEntry {
-                    id,
-                    status: if checked { "solved" } else { "open" }.to_string(),
-                    author_id,
-                    solved_by,
-                    title,
-                    citation,
-                    created_at,
-                    image,
-                });
-            }
-        }
-    }
-    Ok(out)
-}
-
-pub fn next_bounty_id(bounties: &[BountyEntry]) -> String {
-    let max_num = bounties
-        .iter()
-        .filter_map(|b| b.id.strip_prefix("Q-")?.parse::<u32>().ok())
-        .max()
-        .unwrap_or(0);
-    format!("Q-{:03}", max_num + 1)
-}
-
-pub fn write_open_questions(vault_dir: &Path, bounties: &[BountyEntry]) -> Result<()> {
-    let mut open_lines = Vec::new();
-    let mut solved_lines = Vec::new();
-    for b in bounties {
-        let img_suffix = b
-            .image
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| format!(" | img:{s}"))
-            .unwrap_or_default();
-        if b.status == "solved" {
-            let solver = b.solved_by.as_deref().unwrap_or(&b.author_id);
-            solved_lines.push(format!(
-                "- [x] **{}** | @{} | {} | solved:@{} | {} | {}{}",
-                b.id, b.author_id, b.created_at, solver, b.citation, b.title, img_suffix
-            ));
-        } else {
-            open_lines.push(format!(
-                "- [ ] **{}** | @{} | {} | {} | {}{}",
-                b.id, b.author_id, b.created_at, b.citation, b.title, img_suffix
-            ));
-        }
-    }
-
-    let mut content = String::from("# 悬赏墙 Open Questions\n\n## 待解\n\n");
-    for l in &open_lines {
-        content.push_str(l);
-        content.push('\n');
-    }
-    content.push_str("\n## 已解决\n\n");
-    for l in &solved_lines {
-        content.push_str(l);
-        content.push('\n');
-    }
-    fs::write(vault_dir.join("wiki").join("OPEN_QUESTIONS.md"), content)?;
-    Ok(())
-}
-
-pub fn add_bounty(
-    vault_dir: &Path,
-    author_id: &str,
-    title: &str,
-    citation: &str,
-) -> Result<BountyEntry> {
-    let mut all = parse_open_questions(vault_dir)?;
-    let entry = BountyEntry {
-        id: next_bounty_id(&all),
-        status: "open".to_string(),
-        author_id: author_id.to_string(),
-        solved_by: None,
-        title: title.replace('\n', " ").trim().to_string(),
-        citation: if citation.trim().is_empty() {
-            "待关联出处".to_string()
-        } else {
-            citation.trim().to_string()
-        },
-        created_at: Utc::now().format("%Y-%m-%d").to_string(),
-        image: None,
-    };
-    all.insert(0, entry.clone());
-    write_open_questions(vault_dir, &all)?;
-    Ok(entry)
-}
-
-pub fn solve_bounty(vault_dir: &Path, bounty_id: &str, solver_id: &str) -> Result<bool> {
-    let mut all = parse_open_questions(vault_dir)?;
-    let mut changed = false;
-    for b in &mut all {
-        if b.id.eq_ignore_ascii_case(bounty_id) && b.status != "solved" {
-            b.status = "solved".to_string();
-            b.solved_by = Some(solver_id.to_string());
-            changed = true;
-        }
-    }
-    if changed {
-        write_open_questions(vault_dir, &all)?;
-    }
-    Ok(changed)
 }
 
 pub fn write_book_catalog(
@@ -1112,12 +1056,12 @@ pub fn write_book_catalog(
     fs::create_dir_all(&book_dir)?;
 
     let mut md = format!(
-        "---\ntitle: \"{}\"\ntype: book_catalog\nuploader: \"{}\"\npages: {}\nkind: \"{}\"\nupdated: \"{}\"\n---\n\n# {}\n\n- 上传者：@{}\n- 总页数：{}\n- 类型：{}\n",
-        title.replace('"', "\\\""),
-        uploader_id,
+        "---\ntitle: {}\ntype: book_catalog\nuploader: {}\npages: {}\nkind: {}\nupdated: \"{}\"\n---\n\n# {}\n\n- 上传者：@{}\n- 总页数：{}\n- 类型：{}\n",
+        serde_json::to_string(title)?,
+        serde_json::to_string(uploader_id)?,
         pages,
-        kind,
-        Utc::now().format("%Y-%m-%d"),
+        serde_json::to_string(kind)?,
+        Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         title,
         uploader_id,
         pages,
@@ -1136,7 +1080,7 @@ pub fn write_book_catalog(
         }
     }
     let catalog_path = book_dir.join("CATALOG.md");
-    fs::write(&catalog_path, md)?;
+    replace_file(&catalog_path, md)?;
     Ok(catalog_path)
 }
 
@@ -1145,7 +1089,11 @@ pub fn parse_book_catalog(catalog_path: &Path) -> Result<Option<BookSummary>> {
         return Ok(None);
     }
     let text = fs::read_to_string(catalog_path)?;
-    let (fm, body) = parse_frontmatter(&text);
+    Ok(Some(book_metadata(catalog_path, &text)))
+}
+
+fn book_metadata(catalog_path: &Path, text: &str) -> BookSummary {
+    let (fm, body) = parse_frontmatter(text);
     let slug = catalog_path
         .parent()
         .and_then(|p| p.file_name())
@@ -1155,14 +1103,19 @@ pub fn parse_book_catalog(catalog_path: &Path) -> Result<Option<BookSummary>> {
     let mut uploader_id = fm.contributors.first().cloned().unwrap_or_default();
     let mut pages = 0u32;
     let mut kind = "pdf".to_string();
-    for line in text.lines() {
+    // Metadata precedes the first heading. Bookmarks and body examples cannot override it.
+    for line in text
+        .lines()
+        .take_while(|line| !line.trim_start().starts_with("# "))
+    {
         let t = line.trim();
         if let Some(v) = t.strip_prefix("uploader:") {
             uploader_id = v.trim().trim_matches('"').to_string();
         } else if let Some(v) = t.strip_prefix("pages:") {
             pages = v.trim().parse().unwrap_or(0);
         } else if let Some(v) = t.strip_prefix("kind:") {
-            kind = v.trim().trim_matches('"').to_string();
+            kind = serde_json::from_str(v.trim())
+                .unwrap_or_else(|_| v.trim().trim_matches('"').to_string());
         }
     }
 
@@ -1176,67 +1129,108 @@ pub fn parse_book_catalog(catalog_path: &Path) -> Result<Option<BookSummary>> {
         }
     }
 
-    Ok(Some(BookSummary {
+    BookSummary {
         id: slug.clone(),
         title: extract_title(&fm, body, &slug),
         uploader_id,
+        updated: fm.updated,
         pages,
         kind,
         readers,
         download_url: None,
-    }))
+    }
 }
 
-pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData> {
-    let scanned = scan_wiki_pages(vault_dir);
-
-    // Sync SQLite pure-logic graph index in the same pass
-    let inputs: Vec<WikiNodeInput> = scanned
-        .iter()
-        .map(|p| WikiNodeInput {
-            slug: p.slug.clone(),
-            path: p.path.clone(),
-            title: p.title.clone(),
-            tags: p.tags.clone(),
-            links: p.links.clone(),
-            sources: p.sources.clone(),
-            citations: p.citations.clone(),
-            contributors: p.contributors.clone(),
-            updated: p.updated.clone(),
-            body: p.body.clone(),
-            content_hash: p.content_hash.clone(),
-        })
-        .collect();
-    let _ = db.replace_wiki_graph_index(&inputs);
-
-    // Build graph backlinks
-    let mut slug_to_path: HashMap<String, String> = HashMap::new();
-    let mut title_to_path: HashMap<String, String> = HashMap::new();
-    for p in &scanned {
-        slug_to_path.insert(p.slug.to_lowercase(), p.path.clone());
-        title_to_path.insert(p.title.to_lowercase(), p.path.clone());
-    }
-
-    let mut backlinks_map: HashMap<String, BTreeSet<String>> = HashMap::new();
-    for p in &scanned {
-        for target in &p.links {
-            let key = target.to_lowercase();
-            let resolved = slug_to_path
-                .get(&key)
-                .or_else(|| title_to_path.get(&key))
-                .or_else(|| {
-                    let tail = key.rsplit('/').next().unwrap_or(&key);
-                    slug_to_path.get(tail)
-                });
-            if let Some(target_path) = resolved {
-                backlinks_map
-                    .entry(target_path.clone())
-                    .or_default()
-                    .insert(p.path.clone());
+pub(super) fn list_book_catalogs(vault_dir: &Path) -> Result<Vec<BookSummary>> {
+    // Scan library/books/*/CATALOG.md -> rebuild SHELF.md
+    let books_dir = vault_dir.join("library").join("books");
+    let mut books = Vec::new();
+    if books_dir.exists() {
+        for entry in fs::read_dir(&books_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(book) = parse_book_catalog(&path.join("CATALOG.md"))? {
+                    books.push(book);
+                }
             }
         }
     }
+    books.sort_by(|a, b| a.title.cmp(&b.title).then(a.id.cmp(&b.id)));
 
+    Ok(books)
+}
+
+fn write_shelf(vault_dir: &Path, books: &[BookSummary]) -> Result<()> {
+    let mut shelf_md = String::from("# CoLib 图书馆书架\n\n");
+    if books.is_empty() {
+        shelf_md.push_str("_暂无馆藏教材或讲义。_\n");
+    } else {
+        for b in books {
+            shelf_md.push_str(&format!(
+                "- [[library/books/{}/CATALOG.md|{}]] · {} 页 · 上传者 @{}\n",
+                b.id, b.title, b.pages, b.uploader_id
+            ));
+        }
+    }
+    let library = safe_vault_path(vault_dir, "library")?;
+    fs::create_dir_all(&library)?;
+    replace_file(library.join("SHELF.md"), shelf_md)?;
+
+    Ok(())
+}
+
+fn dashboard_members(db: &Db) -> Vec<DashboardMember> {
+    let db_members = db.list_members().unwrap_or_default();
+    db_members
+        .into_iter()
+        .filter(|m| !m.revoked)
+        .map(|m| DashboardMember {
+            id: m.id,
+            display_name: m.display_name,
+            role: m.role,
+            light_color: m.light_color,
+            dark_color: m.dark_color,
+        })
+        .collect()
+}
+
+/// A PDF has no Wiki edges. Replace one catalogue row and leave the graph,
+/// search index, and raw activity scan untouched for bulk library imports.
+pub(super) fn refresh_book_snapshot(vault_dir: &Path, db: &Db, catalog: &Path) -> Result<()> {
+    let book = parse_book_catalog(catalog)?.context("new catalogue missing")?;
+    let mut dash = load_or_build_dashboard(vault_dir, db)?;
+    dash.books.retain(|b| b.id != book.id);
+    dash.books.push(book);
+    dash.books
+        .sort_by(|a, b| a.title.cmp(&b.title).then(a.id.cmp(&b.id)));
+    write_shelf(vault_dir, &dash.books)?;
+    save_dashboard_snapshot(vault_dir, db, &mut dash)
+}
+
+pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData> {
+    rebuild_vault(vault_dir, db).map(|(dashboard, _)| dashboard)
+}
+
+/// Update the index and all derived files from the same Markdown snapshot.
+pub fn rebuild_vault(vault_dir: &Path, db: &Db) -> Result<(DashboardData, usize)> {
+    rebuild_scanned(vault_dir, db, &scan_wiki_pages(vault_dir))
+}
+
+pub(super) fn rebuild_scanned(
+    vault_dir: &Path,
+    db: &Db,
+    scanned: &[ScannedWikiPage],
+) -> Result<(DashboardData, usize)> {
+    fs::create_dir_all(vault_dir)?;
+    let indexed = db.replace_wiki_graph_index(scanned)?;
+
+    let mut backlinks_map: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+    for page in scanned {
+        for target in &page.links {
+            backlinks_map.entry(target).or_default().insert(&page.path);
+        }
+    }
     let nodes: Vec<GraphNode> = scanned
         .iter()
         .map(|p| GraphNode {
@@ -1246,9 +1240,11 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
             doc_type: "concept".to_string(),
             links: p.links.clone(),
             backlinks: backlinks_map
-                .get(&p.path)
-                .map(|s| s.iter().cloned().collect())
-                .unwrap_or_default(),
+                .remove(p.slug.as_str())
+                .unwrap_or_default()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
         })
         .collect();
 
@@ -1256,7 +1252,7 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
         generated_at: Utc::now().to_rfc3339(),
         nodes,
     };
-    fs::write(
+    replace_file(
         vault_dir.join("graph.json"),
         serde_json::to_string_pretty(&graph)?,
     )?;
@@ -1266,11 +1262,19 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
     if scanned.is_empty() {
         index_md.push_str("_暂无概念页。_\n\n");
     } else {
-        for p in &scanned {
+        for p in scanned {
             let tags_str = if p.tags.is_empty() {
                 String::new()
             } else {
-                format!("`{}`", p.tags.iter().take(4).cloned().collect::<Vec<_>>().join(" · "))
+                format!(
+                    "`{}`",
+                    p.tags
+                        .iter()
+                        .take(4)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                )
             };
             let contribs = if p.contributors.is_empty() {
                 String::new()
@@ -1292,61 +1296,23 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
         }
         index_md.push('\n');
     }
-    fs::write(vault_dir.join("INDEX.md"), index_md)?;
+    replace_file(vault_dir.join("INDEX.md"), index_md)?;
 
-    // Scan library/books/*/CATALOG.md -> rebuild SHELF.md
-    let books_dir = vault_dir.join("library").join("books");
-    let mut books = Vec::new();
-    if books_dir.exists() {
-        for entry in fs::read_dir(&books_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.is_dir() {
-                if let Some(book) = parse_book_catalog(&path.join("CATALOG.md"))? {
-                    books.push(book);
-                }
-            }
-        }
-    }
-    books.sort_by(|a, b| a.title.cmp(&b.title));
-
-    let mut shelf_md = String::from("# CoLib 图书馆书架\n\n");
-    if books.is_empty() {
-        shelf_md.push_str("_暂无馆藏教材或讲义。_\n");
-    } else {
-        for b in &books {
-            shelf_md.push_str(&format!(
-                "- [[library/books/{}/CATALOG.md|{}]] · {} 页 · 上传者 @{}\n",
-                b.id, b.title, b.pages, b.uploader_id
-            ));
-        }
-    }
-    fs::write(vault_dir.join("library").join("SHELF.md"), shelf_md)?;
-
-    // Build sanitized dashboard-data.json
+    let books = list_book_catalogs(vault_dir)?;
+    write_shelf(vault_dir, &books)?;
     let bounties = parse_open_questions(vault_dir)?;
-    let db_members = db.list_members().unwrap_or_default();
-    let members: Vec<DashboardMember> = db_members
-        .iter()
-        .filter(|m| !m.revoked)
-        .map(|m| DashboardMember {
-            id: m.id.clone(),
-            display_name: m.display_name.clone(),
-            role: m.role.clone(),
-            light_color: m.light_color.clone(),
-            dark_color: m.dark_color.clone(),
-        })
-        .collect();
+    let members = dashboard_members(db);
 
     let mut raw_to_wiki: HashMap<String, String> = HashMap::new();
-    for p in &scanned {
+    for p in scanned {
         for src in &p.sources {
-            raw_to_wiki.entry(src.clone()).or_insert_with(|| p.path.clone());
+            raw_to_wiki
+                .entry(src.clone())
+                .or_insert_with(|| p.path.clone());
         }
     }
 
     let today_date = Utc::now().date_naive();
-    let start_date = today_date - Duration::days(251);
 
     let mut day_map: BTreeMap<String, Vec<HeatmapEntry>> = BTreeMap::new();
     let mut activities: Vec<ActivityItem> = Vec::new();
@@ -1358,161 +1324,42 @@ pub fn rebuild_derived_files(vault_dir: &Path, db: &Db) -> Result<DashboardData>
                 continue;
             }
             let rel = normalize_rel_path(p.strip_prefix(vault_dir).unwrap_or(p));
-            let parts: Vec<&str> = rel.split('/').collect();
-            if parts.len() >= 3 {
-                let member_id = parts[1].to_string();
-                let fname = parts.last().copied().unwrap_or("");
-                if fname.len() >= 10 {
-                    let candidate_date = &fname[..10];
-                    if NaiveDate::parse_from_str(candidate_date, "%Y-%m-%d").is_ok() {
-                        let short_label = fname[10..]
-                            .trim_start_matches('-')
-                            .trim_end_matches(".md")
-                            .replace('-', " ");
-                        let summary = if short_label.is_empty() {
-                            "投递学习笔记".to_string()
-                        } else {
-                            short_label
-                        };
-                        let entries = day_map.entry(candidate_date.to_string()).or_default();
-                        if !entries
-                            .iter()
-                            .any(|e| e.member_id == member_id && e.summary == summary)
-                        {
-                            entries.push(HeatmapEntry {
-                                member_id: member_id.clone(),
-                                summary: summary.clone(),
-                            });
-                            let target_path = raw_to_wiki.get(&rel).cloned().or_else(|| Some(rel.clone()));
-                            activities.push(ActivityItem {
-                                date: candidate_date.to_string(),
-                                member_id,
-                                summary,
-                                target_path,
-                            });
-                        }
-                    }
-                }
+            if let Some(item) = raw_activity(&rel, raw_to_wiki.get(&rel)) {
+                add_activity(
+                    day_map.entry(item.date.clone()).or_default(),
+                    &mut activities,
+                    item,
+                    None,
+                );
             }
         }
     }
-
-    for b in &bounties {
-        let entries = day_map.entry(b.created_at.clone()).or_default();
-        let sum = format!("悬赏 {}", b.id);
-        if !entries
-            .iter()
-            .any(|e| e.member_id == b.author_id && e.summary == sum)
-        {
-            entries.push(HeatmapEntry {
-                member_id: b.author_id.clone(),
-                summary: sum.clone(),
-            });
-            if NaiveDate::parse_from_str(&b.created_at, "%Y-%m-%d").is_ok() {
-                activities.push(ActivityItem {
-                    date: b.created_at.clone(),
-                    member_id: b.author_id.clone(),
-                    summary: format!("{} · {}", sum, b.title),
-                    target_path: None,
-                });
-            }
-        }
+    for entry in &bounties {
+        let (item, label) = bounty_activity(entry);
+        add_activity(
+            day_map.entry(item.date.clone()).or_default(),
+            &mut activities,
+            item,
+            Some(label),
+        );
     }
-
-    let recent_jobs = db.list_recent_jobs(20).unwrap_or_default();
-    for j in &recent_jobs {
-        if j.status == "done" {
-            let dt = j.updated_at.get(..10).unwrap_or("").to_string();
-            if NaiveDate::parse_from_str(&dt, "%Y-%m-%d").is_ok() {
-                let entries = day_map.entry(dt.clone()).or_default();
-                let label = match j.kind.as_str() {
-                    "ingest_pdf" | "catalog_pdf" => "上传讲义 PDF",
-                    "commit" => "更新共享 Wiki",
-                    "lint" => "知识库巡检",
-                    _ => "投递笔记",
-                };
-                if !entries.iter().any(|e| e.member_id == j.member_id) {
-                    entries.push(HeatmapEntry {
-                        member_id: j.member_id.clone(),
-                        summary: label.to_string(),
-                    });
-                    activities.push(ActivityItem {
-                        date: dt,
-                        member_id: j.member_id.clone(),
-                        summary: label.to_string(),
-                        target_path: None,
-                    });
-                }
-            }
-        }
-    }
-
-    activities.sort_by(|a, b| {
-        b.date
-            .cmp(&a.date)
-            .then_with(|| a.member_id.cmp(&b.member_id))
-            .then_with(|| a.summary.cmp(&b.summary))
-    });
-    activities.truncate(120);
-
-    let mut heatmap = Vec::with_capacity(252);
-    for offset in 0..252 {
-        let d = (start_date + Duration::days(offset))
-            .format("%Y-%m-%d")
-            .to_string();
-        let entries = day_map.remove(&d).unwrap_or_default();
-        heatmap.push(HeatmapDay { date: d, entries });
-    }
-
-    let mut streak = 0usize;
-    for day in heatmap.iter().rev() {
-        if !day.entries.is_empty() {
-            streak += 1;
-        } else {
-            break;
-        }
-    }
-
-    let latest_receipt = recent_jobs
-        .into_iter()
-        .find(|j| (j.status == "done" || j.status == "reverted") && j.commit_hash.is_some())
-        .map(|j| {
-            let text = match j.kind.as_str() {
-                "ingest_pdf" | "catalog_pdf" => "PDF 编目入库".to_string(),
-                "commit" => "共享 Wiki 提交".to_string(),
-                "lint" => "知识库巡检".to_string(),
-                _ => "归档原始笔记".to_string(),
-            };
-            LatestReceipt {
-                commit_hash: j.commit_hash.unwrap_or_default(),
-                member_id: j.member_id,
-                text,
-                reverted: j.status == "reverted",
-            }
-        });
 
     let today_str = today_date.format("%Y-%m-%d").to_string();
-    let dash_graph = build_dashboard_graph(&scanned, &graph.nodes);
+    let dash_graph = build_dashboard_graph(scanned);
 
-    let dashboard = DashboardData {
+    let mut dashboard = DashboardData {
         schema_version: 3,
         today: today_str,
-        streak,
         members,
-        heatmap,
+        heatmap: rolling_heatmap(today_date, day_map),
         activities,
         bounties,
         books,
-        latest_receipt,
+        latest_receipt: None,
         graph: dash_graph,
     };
-
-    fs::write(
-        vault_dir.join("dashboard-data.json"),
-        serde_json::to_string_pretty(&dashboard)?,
-    )?;
-
-    Ok(dashboard)
+    save_dashboard_snapshot(vault_dir, db, &mut dashboard)?;
+    Ok((dashboard, indexed))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1530,6 +1377,57 @@ impl From<&MemberRecord> for MemberRecordView {
     }
 }
 
+fn raw_activity(path: &str, target: Option<&String>) -> Option<ActivityItem> {
+    let member = path.strip_prefix("raw/")?.split_once('/')?.0;
+    let file = path.rsplit('/').next()?.strip_suffix(".md")?;
+    let date = file.get(..10)?;
+    NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    let label = file[10..].trim_start_matches('-').replace('-', " ");
+    Some(ActivityItem {
+        date: date.into(),
+        member_id: member.into(),
+        summary: if label.is_empty() {
+            "投递学习笔记".into()
+        } else {
+            label
+        },
+        target_path: Some(target.map(String::as_str).unwrap_or(path).into()),
+    })
+}
+
+fn bounty_activity(b: &BountyEntry) -> (ActivityItem, String) {
+    let label = format!("悬赏 {}", b.id);
+    (
+        ActivityItem {
+            date: b.created_at.clone(),
+            member_id: b.author_id.clone(),
+            summary: format!("{label} · {}", b.title),
+            target_path: None,
+        },
+        label,
+    )
+}
+
+fn add_activity(
+    entries: &mut Vec<HeatmapEntry>,
+    activities: &mut Vec<ActivityItem>,
+    item: ActivityItem,
+    short: Option<String>,
+) {
+    let summary = short.unwrap_or_else(|| item.summary.clone());
+    if entries
+        .iter()
+        .any(|e| e.member_id == item.member_id && e.summary == summary)
+    {
+        return;
+    }
+    entries.push(HeatmapEntry {
+        member_id: item.member_id.clone(),
+        summary,
+    });
+    activities.push(item);
+}
+
 pub fn count_distinct_members(entries: &[HeatmapEntry]) -> usize {
     let mut ids: HashSet<&str> = HashSet::new();
     for e in entries {
@@ -1538,13 +1436,156 @@ pub fn count_distinct_members(entries: &[HeatmapEntry]) -> usize {
     ids.len()
 }
 
+fn rolling_heatmap(
+    today: NaiveDate,
+    mut entries: BTreeMap<String, Vec<HeatmapEntry>>,
+) -> Vec<HeatmapDay> {
+    (0..252)
+        .rev()
+        .map(|days_ago| {
+            let date = (today - Duration::days(days_ago)).to_string();
+            HeatmapDay {
+                entries: entries.remove(&date).unwrap_or_default(),
+                date,
+            }
+        })
+        .collect()
+}
+
+// Git determines the commit hash after dashboard-data.json has been staged.
+// Overlay receipts on live reads without rewriting the vault or rebuilding the graph.
+pub fn refresh_dashboard_activity(dashboard: &mut DashboardData, db: &Db) -> Result<()> {
+    // Joining or revoking an account is a DB-only operation. Keep it out of
+    // Git history until the next normal snapshot and show it on live reads.
+    dashboard.members = dashboard_members(db);
+    advance_calendar(dashboard);
+    overlay_jobs(dashboard, db)
+}
+
+fn advance_calendar(dashboard: &mut DashboardData) {
+    let today = Utc::now().date_naive();
+    if dashboard.today != today.to_string() {
+        let old = std::mem::take(&mut dashboard.heatmap)
+            .into_iter()
+            .map(|day| (day.date, day.entries))
+            .collect();
+        dashboard.heatmap = rolling_heatmap(today, old);
+        dashboard.today = today.to_string();
+    }
+}
+
+fn overlay_jobs(dashboard: &mut DashboardData, db: &Db) -> Result<()> {
+    let recent_jobs = db.list_recent_jobs(20)?;
+    for job in recent_jobs.iter().filter(|job| job.status == "done") {
+        let Some(date) = job.updated_at.get(..10) else {
+            continue;
+        };
+        let Ok(index) = dashboard
+            .heatmap
+            .binary_search_by(|day| day.date.as_str().cmp(date))
+        else {
+            continue;
+        };
+        let entries = &mut dashboard.heatmap[index].entries;
+        if entries.iter().any(|entry| entry.member_id == job.member_id) {
+            continue;
+        }
+        let label = match job.kind.as_str() {
+            "ingest_pdf" | "catalog_pdf" => "上传讲义 PDF",
+            "commit" => "更新共享 Wiki",
+            "bounty" => "悬赏更新",
+            "lint" => "知识库巡检",
+            _ => "投递笔记",
+        };
+        entries.push(HeatmapEntry {
+            member_id: job.member_id.clone(),
+            summary: label.to_string(),
+        });
+        dashboard.activities.push(ActivityItem {
+            date: date.to_string(),
+            member_id: job.member_id.clone(),
+            summary: label.to_string(),
+            target_path: None,
+        });
+    }
+    dashboard.activities.sort_by(|a, b| {
+        b.date
+            .cmp(&a.date)
+            .then_with(|| a.member_id.cmp(&b.member_id))
+            .then_with(|| a.summary.cmp(&b.summary))
+    });
+    dashboard.activities.truncate(120);
+
+    dashboard.latest_receipt = recent_jobs
+        .into_iter()
+        .find(|j| (j.status == "done" || j.status == "reverted") && j.commit_hash.is_some())
+        .map(|j| {
+            let text = match j.kind.as_str() {
+                "ingest_pdf" | "catalog_pdf" => "PDF 编目入库".to_string(),
+                "commit" => "共享 Wiki 提交".to_string(),
+                "bounty" => "悬赏更新".to_string(),
+                "lint" => "知识库巡检".to_string(),
+                _ => "归档原始笔记".to_string(),
+            };
+            LatestReceipt {
+                commit_hash: j.commit_hash.unwrap_or_default(),
+                member_id: j.member_id,
+                text,
+                reverted: j.status == "reverted",
+            }
+        });
+
+    Ok(())
+}
+
+/// Neither a new immutable original nor a ticket changes the Wiki graph.
+/// Reuse the same activity helpers as a full rebuild, including UTC rollover.
+pub(super) fn refresh_activity_snapshot(
+    vault_dir: &Path,
+    db: &Db,
+    raw: Option<&str>,
+    bounty: Option<&BountyEntry>,
+) -> Result<()> {
+    let mut dash = load_or_build_dashboard(vault_dir, db)?;
+    advance_calendar(&mut dash);
+    let mut items = Vec::with_capacity(2);
+    if let Some(item) = raw.and_then(|path| raw_activity(path, None)) {
+        items.push((item, None));
+    }
+    if let Some(entry) = bounty {
+        dash.bounties = parse_open_questions(vault_dir)?;
+        let (item, label) = bounty_activity(entry);
+        items.push((item, Some(label)));
+    }
+    for (item, summary) in items {
+        if let Ok(i) = dash.heatmap.binary_search_by(|d| d.date.cmp(&item.date)) {
+            add_activity(
+                &mut dash.heatmap[i].entries,
+                &mut dash.activities,
+                item,
+                summary,
+            );
+        }
+    }
+    save_dashboard_snapshot(vault_dir, db, &mut dash)
+}
+
+fn save_dashboard_snapshot(vault_dir: &Path, db: &Db, dash: &mut DashboardData) -> Result<()> {
+    refresh_dashboard_activity(dash, db)?;
+    replace_file(
+        vault_dir.join("dashboard-data.json"),
+        serde_json::to_vec_pretty(dash)?,
+    )?;
+    Ok(())
+}
+
 pub fn load_or_build_dashboard(vault_dir: &Path, db: &Db) -> Result<DashboardData> {
     let path = vault_dir.join("dashboard-data.json");
     if path.is_file() {
         if let Ok(raw) = fs::read_to_string(&path) {
             if let Ok(parsed) = serde_json::from_str::<DashboardData>(&raw) {
                 if parsed.schema_version >= 3
-                    && (!parsed.graph.nodes.is_empty() || !vault_dir.join("graph.json").is_file())
+                    && (!parsed.graph.nodes.is_empty() || !db.has_wiki_nodes()?)
                 {
                     return Ok(parsed);
                 }
@@ -1555,8 +1596,9 @@ pub fn load_or_build_dashboard(vault_dir: &Path, db: &Db) -> Result<DashboardDat
 }
 
 fn extract_citation_from_body(body: &str) -> Option<String> {
-    let cite_re = Regex::new(r"(?m)^-\s*\[([^\]]+)\]").unwrap();
-    for cap in cite_re.captures_iter(body) {
+    static LIST_CITATION: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^-\s*\[([^\]]+)\]").unwrap());
+    for cap in LIST_CITATION.captures_iter(body) {
         let cand = cap[1].trim();
         if !cand.is_empty() && !cand.starts_with('@') && !cand.starts_with('_') {
             return Some(cand.to_string());
@@ -1566,8 +1608,23 @@ fn extract_citation_from_body(body: &str) -> Option<String> {
 }
 
 fn extract_section_key(text: &str) -> Option<String> {
-    let sec_re = Regex::new(r"§\s*(\d+(?:\.\d+)?)").unwrap();
-    sec_re.captures(text).map(|c| format!("§{}", &c[1]))
+    // A section number alone is not a shared reference: two textbooks can
+    // both have §1.4.2, and §1.4.2 and §1.4.3 name different subsections.
+    static NUMBER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*(\d+(?:\.\d+)*[a-zA-Z]?)").unwrap());
+    let (prefix, rest) = text.split_once('§')?;
+    let book = match prefix.rsplit_once('《') {
+        Some((_, title)) => title.split_once('》')?.0,
+        None => prefix.trim_matches(|c: char| {
+            c.is_whitespace() || matches!(c, '[' | ',' | '，' | ':' | '：')
+        }),
+    };
+    let title = book.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() {
+        return None;
+    }
+    let section = NUMBER.captures(rest)?;
+    Some(format!("{}§{}", title.to_lowercase(), &section[1]))
 }
 
 fn is_valid_iso_date(s: &str) -> bool {
@@ -1577,8 +1634,7 @@ fn is_valid_iso_date(s: &str) -> bool {
 
 fn extract_date_from_raw_path(rel_path: &str) -> Option<String> {
     let fname = rel_path.rsplit('/').next().unwrap_or(rel_path);
-    if fname.len() >= 10 {
-        let cand = &fname[..10];
+    if let Some(cand) = fname.get(..10) {
         if is_valid_iso_date(cand) {
             return Some(cand.to_string());
         }
@@ -1586,10 +1642,7 @@ fn extract_date_from_raw_path(rel_path: &str) -> Option<String> {
     None
 }
 
-fn build_dashboard_graph(
-    scanned: &[ScannedWikiPage],
-    graph_nodes: &[GraphNode],
-) -> DashboardGraph {
+fn build_dashboard_graph(scanned: &[ScannedWikiPage]) -> DashboardGraph {
     let mut nodes: Vec<DashboardGraphNode> = Vec::new();
     let mut edges: Vec<DashboardGraphEdge> = Vec::new();
     let mut seen_edges: HashSet<(String, String, String)> = HashSet::new();
@@ -1617,13 +1670,8 @@ fn build_dashboard_graph(
         }
     };
 
-    let mut concept_paths: HashSet<String> = HashSet::new();
-    let mut slug_to_concept: HashMap<String, String> = HashMap::new();
-    let mut title_to_concept: HashMap<String, String> = HashMap::new();
+    let mut slug_to_concept = HashMap::with_capacity(scanned.len());
     let mut section_buckets: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut concept_meta_by_id: HashMap<String, (Option<String>, Vec<String>, Vec<String>)> =
-        HashMap::new();
-
     for p in scanned {
         let cid = format!("concept:{}", p.path);
         let citation = p
@@ -1631,10 +1679,8 @@ fn build_dashboard_graph(
             .first()
             .cloned()
             .or_else(|| extract_citation_from_body(&p.body));
-        concept_paths.insert(p.path.clone());
 
-        slug_to_concept.insert(p.slug.to_lowercase(), cid.clone());
-        title_to_concept.insert(p.title.to_lowercase(), cid.clone());
+        slug_to_concept.insert(p.slug.as_str(), nodes.len());
 
         let mut dates_set: BTreeSet<String> = BTreeSet::new();
         for src in &p.sources {
@@ -1646,27 +1692,18 @@ fn build_dashboard_graph(
             dates_set.insert(p.updated.trim().to_string());
         }
         let active_dates: Vec<String> = dates_set.into_iter().collect();
-        let created_at = active_dates
-            .first()
-            .cloned()
-            .or_else(|| is_valid_iso_date(&p.updated).then(|| p.updated.trim().to_string()));
+        let created_at = active_dates.first().cloned();
 
-        concept_meta_by_id.insert(
-            cid.clone(),
-            (created_at.clone(), active_dates.clone(), p.contributors.clone()),
-        );
-
-        for cstr in &p.citations {
-            if let Some(sec) = extract_section_key(cstr) {
-                section_buckets.entry(sec).or_default().push(cid.clone());
-            }
-        }
-        if p.citations.is_empty() {
-            if let Some(ref cstr) = citation {
-                if let Some(sec) = extract_section_key(cstr) {
-                    section_buckets.entry(sec).or_default().push(cid.clone());
-                }
-            }
+        let citations = if p.citations.is_empty() {
+            citation.as_slice()
+        } else {
+            &p.citations
+        };
+        for section in citations.iter().filter_map(|s| extract_section_key(s)) {
+            section_buckets
+                .entry(section)
+                .or_default()
+                .push(cid.clone());
         }
 
         nodes.push(DashboardGraphNode {
@@ -1684,56 +1721,42 @@ fn build_dashboard_graph(
     }
 
     struct GapAcc {
+        label: Option<String>,
         referencing_cids: Vec<String>,
         contributors: Vec<String>,
         active_dates: BTreeSet<String>,
     }
     let mut gap_map: BTreeMap<String, GapAcc> = BTreeMap::new();
 
-    for gn in graph_nodes {
-        if !concept_paths.contains(&gn.path) {
-            continue;
-        }
-        let src = format!("concept:{}", gn.path);
-        for l in &gn.links {
-            let key = normalize_wiki_slug(l).to_lowercase();
-            let tail = key.rsplit('/').next().unwrap_or(&key);
-            if let Some(dst) = slug_to_concept
-                .get(&key)
-                .or_else(|| title_to_concept.get(&key))
-                .or_else(|| slug_to_concept.get(tail))
-            {
-                add_edge(src.clone(), dst.clone(), "wikilink");
+    // Concept nodes follow the same slug-sorted order as the scanned pages.
+    // The first usable alias wins deterministically across different authors.
+    for (page, concept) in scanned.iter().zip(&nodes) {
+        let src = &concept.id;
+        let mut labels = None;
+        for gap_slug in &page.links {
+            if let Some(&index) = slug_to_concept.get(gap_slug.as_str()) {
+                add_edge(src.clone(), nodes[index].id.clone(), "wikilink");
             } else {
-                let gap_slug = normalize_wiki_slug(l);
-                if gap_slug.is_empty()
-                    || gap_slug.eq_ignore_ascii_case("OPEN_QUESTIONS")
-                    || gap_slug.eq_ignore_ascii_case("INDEX")
-                    || gap_slug.eq_ignore_ascii_case("SCHEMA")
-                    || gap_slug.eq_ignore_ascii_case("LOG")
-                    || gap_slug.eq_ignore_ascii_case("SHELF")
-                    || gap_slug.eq_ignore_ascii_case("CATALOG")
-                {
-                    continue;
-                }
-                let acc = gap_map.entry(gap_slug).or_insert_with(|| GapAcc {
+                let acc = gap_map.entry(gap_slug.clone()).or_insert_with(|| GapAcc {
+                    label: None,
                     referencing_cids: Vec::new(),
                     contributors: Vec::new(),
                     active_dates: BTreeSet::new(),
                 });
-                if !acc.referencing_cids.contains(&src) {
-                    acc.referencing_cids.push(src.clone());
+                if acc.label.is_none() {
+                    acc.label = labels
+                        .get_or_insert_with(|| wiki_gap_labels(&page.body))
+                        .get(gap_slug)
+                        .map(|s| (*s).to_string());
                 }
-                if let Some((_created, c_dates, c_contribs)) = concept_meta_by_id.get(&src) {
-                    for c in c_contribs {
-                        if !acc.contributors.contains(c) {
-                            acc.contributors.push(c.clone());
-                        }
-                    }
-                    for d in c_dates {
-                        acc.active_dates.insert(d.clone());
+                acc.referencing_cids.push(src.clone());
+                for c in &concept.contributors {
+                    if !acc.contributors.contains(c) {
+                        acc.contributors.push(c.clone());
                     }
                 }
+                acc.active_dates
+                    .extend(concept.active_dates.iter().cloned());
             }
         }
     }
@@ -1748,7 +1771,7 @@ fn build_dashboard_graph(
         nodes.push(DashboardGraphNode {
             id: gap_id,
             kind: "gap".to_string(),
-            label: gap_slug.clone(),
+            label: acc.label.unwrap_or_else(|| gap_slug.clone()),
             slug: Some(gap_slug),
             path: None,
             contributors: acc.contributors,
@@ -1771,9 +1794,10 @@ fn build_dashboard_graph(
 }
 
 fn extract_raw_paths_from_source(source_md: &str) -> Vec<String> {
-    let re = Regex::new(r"`?((?:raw|library)/[^`\r\n\s)]+\.md)`?").unwrap();
+    static SOURCE_PATH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"`?((?:raw|library)/[^`\r\n\s)]+\.md)`?").unwrap());
     let mut out = Vec::new();
-    for cap in re.captures_iter(source_md) {
+    for cap in SOURCE_PATH.captures_iter(source_md) {
         let p = cap[1].trim().to_string();
         if !out.contains(&p) {
             out.push(p);
@@ -1796,6 +1820,32 @@ pub fn member_from_raw_path(rel_path: &str, fallback_contributors: &[String]) ->
         .unwrap_or_else(|| "unknown".to_string())
 }
 
+// Most archives begin with a short frontmatter block and an H1. Read
+// complete UTF-8 lines through that heading, not the entire derivation.
+// Legacy files without a heading still use the normal title fallback.
+fn source_header(full: &Path) -> std::io::Result<String> {
+    let mut reader = BufReader::new(fs::File::open(full)?);
+    let mut header = String::new();
+    let mut in_yaml = false;
+    loop {
+        let start = header.len();
+        if reader.read_line(&mut header)? == 0 {
+            break;
+        }
+        let line = header[start..].trim_start_matches('\u{feff}').trim_end();
+        if start == 0 && line == "---" {
+            in_yaml = true;
+        } else if in_yaml {
+            if line == "---" {
+                in_yaml = false;
+            }
+        } else if line.trim_start().starts_with("# ") {
+            break;
+        }
+    }
+    Ok(header)
+}
+
 pub fn read_raw_source_meta(
     vault_dir: &Path,
     rel_path: &str,
@@ -1803,30 +1853,18 @@ pub fn read_raw_source_meta(
     git_branch: &str,
 ) -> RawSourceMeta {
     let norm = normalize_rel_path(Path::new(rel_path.trim().trim_start_matches('/')));
-    let mut title = Path::new(&norm)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| norm.clone());
-    let mut updated = String::new();
-    let mut member_id = member_from_raw_path(&norm, &[]);
-
-    if let Ok(full) = safe_vault_path(vault_dir, &norm) {
-        if full.is_file() {
-            if let Ok(txt) = fs::read_to_string(&full) {
-                let (fm, body) = parse_frontmatter(&txt);
-                title = extract_title(&fm, body, &norm);
-                updated = fm.updated.trim().to_string();
-                member_id = member_from_raw_path(&norm, &fm.contributors);
-            }
-        }
-    }
-
+    let header = safe_vault_path(vault_dir, &norm)
+        .ok()
+        .filter(|path| path.is_file())
+        .and_then(|path| source_header(&path).ok())
+        .unwrap_or_default();
+    let (fm, body) = parse_frontmatter(&header);
     RawSourceMeta {
         url: resolve_github_blob_url(git_remote, git_branch, &norm),
+        title: extract_title(&fm, body, &norm),
+        member_id: member_from_raw_path(&norm, &fm.contributors),
         path: norm,
-        member_id,
-        title,
-        updated,
+        updated: fm.updated.trim().to_string(),
     }
 }
 
@@ -1837,7 +1875,7 @@ pub fn read_raw_note_on_demand(
     git_branch: &str,
 ) -> Result<RawNoteView> {
     let norm = normalize_rel_path(Path::new(rel_path.trim().trim_start_matches('/')));
-    if !norm.starts_with("raw/") && !norm.starts_with("library/") {
+    if !norm.ends_with(".md") || (!norm.starts_with("raw/") && !norm.starts_with("library/")) {
         bail!("only raw/ or library/ paths can be fetched via app_raw_note");
     }
     let full = safe_vault_path(vault_dir, &norm)?;
@@ -1845,7 +1883,7 @@ pub fn read_raw_note_on_demand(
         bail!("raw source '{norm}' not found");
     }
     let raw_txt = fs::read_to_string(&full)?;
-    let (fm, body) = parse_frontmatter(&raw_txt);
+    let (fm, body) = parse_raw_markdown(&raw_txt);
     let title = extract_title(&fm, body, &norm);
     let member_id = member_from_raw_path(&norm, &fm.contributors);
     Ok(RawNoteView {
@@ -1854,7 +1892,7 @@ pub fn read_raw_note_on_demand(
         member_id,
         title,
         updated: fm.updated,
-        markdown: body.trim().to_string(),
+        markdown: body.to_string(),
     })
 }
 
@@ -1878,9 +1916,10 @@ pub fn resolve_wiki_file_path(vault_dir: &Path, target: &str) -> Option<(String,
     None
 }
 
-pub fn inspect_note_on_demand(
+pub(super) fn inspect_note_on_demand(
     vault_dir: &Path,
     db: &Db,
+    snapshot: &super::snapshot::Snapshot,
     git_remote: Option<&str>,
     git_branch: &str,
     target_path: &str,
@@ -1891,24 +1930,21 @@ pub fn inspect_note_on_demand(
 
     if clean_target.starts_with("raw/") || clean_target.starts_with("library/") {
         source_paths.push(clean_target.clone());
-        if let Ok(slugs) = db.find_wiki_slugs_for_raw(&clean_target) {
-            if let Some(first_slug) = slugs.first() {
-                resolved_wiki = resolve_wiki_file_path(vault_dir, first_slug);
-            }
+        if let Some(first) = db.find_wiki_slugs_for_raw(&clean_target)?.first() {
+            resolved_wiki = resolve_wiki_file_path(vault_dir, first);
         }
-        if resolved_wiki.is_none() {
-            for p in scan_wiki_pages(vault_dir) {
-                if p.sources.iter().any(|s| s == &clean_target) {
-                    if let Ok(full) = safe_vault_path(vault_dir, &p.path) {
-                        resolved_wiki = Some((p.path, full));
-                        break;
-                    }
-                }
-            }
+        if !clean_target.ends_with(".md") || !safe_vault_path(vault_dir, &clean_target)?.is_file() {
+            bail!("source '{clean_target}' is not a Markdown document");
         }
     } else {
         resolved_wiki = resolve_wiki_file_path(vault_dir, &clean_target);
         if resolved_wiki.is_none() {
+            if !matches!(
+                clean_target.as_str(),
+                "SCHEMA.md" | "INDEX.md" | "LOG.md" | "wiki/OPEN_QUESTIONS.md"
+            ) {
+                bail!("page '{clean_target}' not found");
+            }
             let full = safe_vault_path(vault_dir, &clean_target)?;
             if !full.is_file() {
                 bail!("page '{clean_target}' not found");
@@ -1962,45 +1998,30 @@ pub fn inspect_note_on_demand(
         .map(|s| read_raw_source_meta(vault_dir, s, git_remote, git_branch))
         .collect();
 
-    let dash = load_or_build_dashboard(vault_dir, db)?;
-    let focus_id = wiki_rel_for_graph
-        .as_ref()
-        .map(|p| format!("concept:{p}"))
+    let related = wiki_rel_for_graph
+        .map(|path| snapshot.related(&format!("concept:{path}")))
         .unwrap_or_default();
-    let mut neighbor_ids: HashSet<String> = HashSet::new();
-    for edge in &dash.graph.edges {
-        if edge.source == focus_id {
-            neighbor_ids.insert(edge.target.clone());
-        } else if edge.target == focus_id {
-            neighbor_ids.insert(edge.source.clone());
-        }
-    }
-    let related = dash
-        .graph
-        .nodes
-        .into_iter()
-        .filter(|n| neighbor_ids.contains(&n.id))
-        .collect();
-
     Ok(InspectPayload {
         mode: "note".to_string(),
         polished,
         raw_sources,
         related,
-        members: dash.members,
+        members: dashboard_members(db),
     })
 }
 
 pub fn parse_catalog_chapters(catalog_path: &Path) -> Result<Vec<CatalogChapter>> {
-    let text = fs::read_to_string(catalog_path)?;
+    Ok(catalog_chapters(&fs::read_to_string(catalog_path)?))
+}
+
+fn catalog_chapters(text: &str) -> Vec<CatalogChapter> {
     // Matches both the 3-column jump table and legacy 5-column chapter table
-    let row_re = Regex::new(
-        r"^\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|\s*pp\.\s*(\d+)-(\d+)\s*\|",
-    )
-    .unwrap();
+    static CHAPTER_ROW: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|\s*pp\.\s*(\d+)-(\d+)\s*\|").unwrap()
+    });
     let mut chapters = Vec::new();
     for line in text.lines() {
-        if let Some(cap) = row_re.captures(line.trim()) {
+        if let Some(cap) = CHAPTER_ROW.captures(line.trim()) {
             chapters.push(CatalogChapter {
                 num: cap[1].parse().unwrap_or(1),
                 title: cap[2].trim().to_string(),
@@ -2009,7 +2030,19 @@ pub fn parse_catalog_chapters(catalog_path: &Path) -> Result<Vec<CatalogChapter>
             });
         }
     }
-    Ok(chapters)
+    chapters
+}
+
+pub(super) fn validate_book_slug(book_slug: &str) -> Result<()> {
+    if book_slug.is_empty()
+        || book_slug == "."
+        || book_slug.contains("..")
+        || book_slug.contains(['/', '\\', ':'])
+        || book_slug.chars().any(char::is_control)
+    {
+        bail!("invalid book_slug '{book_slug}'");
+    }
+    Ok(())
 }
 
 pub fn build_pdf_view(
@@ -2020,21 +2053,16 @@ pub fn build_pdf_view(
     requested_chapter: Option<u32>,
     download_url: Option<String>,
 ) -> Result<PdfViewPayload> {
-    if book_slug.is_empty()
-        || book_slug.contains("..")
-        || book_slug.contains('/')
-        || book_slug.contains('\\')
-    {
-        bail!("invalid book_slug '{book_slug}'");
-    }
+    validate_book_slug(book_slug)?;
     let catalog_path = vault_dir
         .join("library")
         .join("books")
         .join(book_slug)
         .join("CATALOG.md");
-    let book = parse_book_catalog(&catalog_path)?
+    let raw = fs::read_to_string(&catalog_path)
         .with_context(|| format!("book '{book_slug}' not found in library"))?;
-    let chapters = parse_catalog_chapters(&catalog_path)?;
+    let book = book_metadata(&catalog_path, &raw);
+    let chapters = catalog_chapters(&raw);
 
     let mut page = requested_page.unwrap_or(1);
     if let Some(ch_num) = requested_chapter {
@@ -2045,16 +2073,16 @@ pub fn build_pdf_view(
     let total_pages = book.pages.max(1);
     page = page.clamp(1, total_pages);
 
-    let dash = load_or_build_dashboard(vault_dir, db)?;
     Ok(PdfViewPayload {
         mode: "pdf".to_string(),
         book_slug: book.id,
         title: book.title,
+        updated: book.updated,
         page,
         total_pages,
         chapters,
         download_url,
-        members: dash.members,
+        members: dashboard_members(db),
     })
 }
 

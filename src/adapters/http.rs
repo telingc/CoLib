@@ -1,30 +1,47 @@
-use crate::adapters::mcp::{handle_rpc_value, RpcDispatchOutcome};
+use crate::adapters::mcp::{handle_rpc_value, panel_reply_parts, RpcDispatchOutcome};
 use crate::core::db::MemberRecord;
 use crate::core::service::CoreService;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
+use axum::extract::FromRequestParts;
 use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, State};
+use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::Utc;
+use futures_util::stream;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower_http::cors::CorsLayer;
 
 pub fn build_router(service: CoreService) -> Router {
-    let max_upload = service.config.max_pdf_bytes + (2 * 1024 * 1024);
+    let max_upload = service
+        .config
+        .max_pdf_bytes
+        .max(service.config.max_md_bytes)
+        .saturating_add(2 * 1024 * 1024);
     Router::new()
         .route("/health", get(health_handler))
-        .route("/mcp", post(mcp_handler).get(mcp_get_handler).delete(mcp_delete_handler))
-        .route("/mcp/", post(mcp_handler).get(mcp_get_handler).delete(mcp_delete_handler))
+        .route(
+            "/mcp",
+            post(mcp_handler)
+                .get(mcp_get_handler)
+                .delete(mcp_delete_handler),
+        )
+        .route(
+            "/mcp/",
+            post(mcp_handler)
+                .get(mcp_get_handler)
+                .delete(mcp_delete_handler),
+        )
         .route("/api/upload", post(upload_handler))
         .route("/api/dashboard", get(dashboard_handler))
         .route("/api/books/{book_id}/pdf", get(download_book_pdf_handler))
         .layer(DefaultBodyLimit::max(max_upload))
         .layer(CorsLayer::permissive())
+        .merge(super::join::routes(&service.config.public_url))
         .with_state(service)
 }
 
@@ -36,12 +53,21 @@ async fn health_handler() -> impl IntoResponse {
     }))
 }
 
-fn require_member(service: &CoreService, headers: &HeaderMap) -> Result<MemberRecord, Response> {
-    let auth_header = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok());
-    match service.authenticate_bearer(auth_header) {
-        Ok(Some(m)) => Ok(m),
+/// Authenticate before Axum buffers or parses a potentially large request.
+struct Authenticated(MemberRecord);
+
+impl FromRequestParts<CoreService> for Authenticated {
+    type Rejection = Response;
+    async fn from_request_parts(
+        parts: &mut Parts,
+        service: &CoreService,
+    ) -> Result<Self, Response> {
+        let auth_header = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok());
+        match service.authenticate_bearer(auth_header) {
+        Ok(Some(m)) => Ok(Self(m)),
         Ok(None) => Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({
@@ -57,6 +83,7 @@ fn require_member(service: &CoreService, headers: &HeaderMap) -> Result<MemberRe
         )
             .into_response()),
     }
+    }
 }
 
 async fn mcp_get_handler() -> Response {
@@ -70,14 +97,8 @@ async fn mcp_get_handler() -> Response {
     resp
 }
 
-async fn mcp_delete_handler(
-    State(service): State<CoreService>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = require_member(&service, &headers) {
-        return resp;
-    }
-    StatusCode::NO_CONTENT.into_response()
+async fn mcp_delete_handler(_member: Authenticated) -> StatusCode {
+    StatusCode::NO_CONTENT
 }
 
 fn attach_session_header(resp: &mut Response, headers: &HeaderMap, member_id: &str) {
@@ -97,12 +118,23 @@ fn attach_session_header(resp: &mut Response, headers: &HeaderMap, member_id: &s
 async fn mcp_handler(
     State(service): State<CoreService>,
     headers: HeaderMap,
+    Authenticated(member): Authenticated,
     Json(body): Json<Value>,
 ) -> Response {
-    let member = match require_member(&service, &headers) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
+    if let Some((prefix, suffix)) = panel_reply_parts(&body) {
+        let length = prefix.len() + suffix.len();
+        let parts = [Bytes::from(prefix), Bytes::from_static(suffix)];
+        let stream = stream::iter(parts.into_iter().map(Ok::<_, std::convert::Infallible>));
+        let mut resp = Body::from_stream(stream).into_response();
+        resp.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        resp.headers_mut()
+            .insert(header::CONTENT_LENGTH, length.into());
+        attach_session_header(&mut resp, &headers, &member.id);
+        return resp;
+    }
 
     match handle_rpc_value(&service, &member, body).await {
         RpcDispatchOutcome::BadRequest(err_val) => {
@@ -121,13 +153,7 @@ async fn mcp_handler(
     }
 }
 
-async fn dashboard_handler(
-    State(service): State<CoreService>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = require_member(&service, &headers) {
-        return resp;
-    }
+async fn dashboard_handler(State(service): State<CoreService>, _member: Authenticated) -> Response {
     match service.dashboard_overview() {
         Ok(dash) => (StatusCode::OK, Json(dash)).into_response(),
         Err(e) => (
@@ -140,18 +166,29 @@ async fn dashboard_handler(
 
 async fn download_book_pdf_handler(
     State(service): State<CoreService>,
-    headers: HeaderMap,
+    _member: Authenticated,
     AxumPath(book_id): AxumPath<String>,
 ) -> Response {
-    if let Err(resp) = require_member(&service, &headers) {
-        return resp;
-    }
-    match service.read_pdf_bytes(&book_id).await {
-        Ok(Some(bytes)) => Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "application/pdf")
-            .body(Body::from(bytes))
-            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+    match service.open_pdf(&book_id).await {
+        Ok(Some(file)) => {
+            let Ok(metadata) = file.metadata().await else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
+            // Use the same open handle for the length and the transfer. The next
+            // 64 KiB is read only as the client consumes the response.
+            let chunks = stream::try_unfold(file, |mut file| async move {
+                let mut bytes = Vec::with_capacity(64 * 1024);
+                let n = file.read_buf(&mut bytes).await?;
+                Ok::<_, std::io::Error>((n > 0).then_some((bytes, file)))
+            });
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/pdf")
+                .header(header::CONTENT_LENGTH, metadata.len())
+                .header(header::CACHE_CONTROL, "private, no-store")
+                .body(Body::from_stream(chunks))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }
         Ok(None) => (StatusCode::NOT_FOUND, "PDF not found").into_response(),
         Err(e) => {
             let msg = e.to_string();
@@ -165,181 +202,153 @@ async fn download_book_pdf_handler(
     }
 }
 
-/// True streaming multipart upload for `.md` and `.pdf` files.
+/// The staging file belongs to one request. Clean it on malformed fields,
+/// disconnects, and cancellation. Successful PDF ingest moves it into storage.
+struct StagedUpload(PathBuf);
+impl Drop for StagedUpload {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn submission_error(error: anyhow::Error, fallback: StatusCode) -> Response {
+    let status = if error.is::<crate::core::service::SubmissionLimit>() {
+        StatusCode::TOO_MANY_REQUESTS
+    } else {
+        fallback
+    };
+    upload_error(status, error)
+}
+
+fn upload_error(status: StatusCode, problem: impl ToString) -> Response {
+    (status, Json(json!({"error":problem.to_string()}))).into_response()
+}
+
 /// Writes uploaded chunks straight to disk with constant memory usage, then delegates to `CoreService`.
 async fn upload_handler(
     State(service): State<CoreService>,
-    headers: HeaderMap,
+    Authenticated(member): Authenticated,
     mut multipart: Multipart,
 ) -> Response {
-    let member = match require_member(&service, &headers) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
-
-    match service.check_rate_limit(&member.id) {
-        Ok(true) => {}
-        Ok(false) => {
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(json!({ "error": "hourly upload limit reached" })),
-            )
-                .into_response();
-        }
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-                .into_response();
-        }
-    }
-
-    let mut title_opt: Option<String> = None;
-    let mut kind_opt: Option<String> = None;
-    let mut uploaded_ext: Option<String> = None;
-    let mut uploaded_orig_name: Option<String> = None;
-    let mut temp_path: Option<PathBuf> = None;
-    let mut total_bytes = 0usize;
-
+    let mut title_opt = None;
+    let mut kind_opt = None;
+    let mut upload = None;
     let tmp_dir = service.config.data_dir.join("tmp");
-    if let Err(e) = fs::create_dir_all(&tmp_dir) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response();
+    if let Err(e) = tokio::fs::create_dir_all(&tmp_dir).await {
+        return upload_error(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
 
-    while let Ok(Some(mut field)) = multipart.next_field().await {
-        let field_name = field.name().unwrap_or("").to_string();
+    loop {
+        let mut field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(e) => return upload_error(e.status(), e),
+        };
+        let field_name = field.name().unwrap_or("").to_owned();
         if field_name == "file" {
-            let fname = field.file_name().unwrap_or("upload.md").to_string();
-            let ext = std::path::Path::new(&fname)
+            if upload.is_some() {
+                return upload_error(StatusCode::BAD_REQUEST, "one file per request");
+            }
+            let name = field.file_name().unwrap_or("upload.md").to_owned();
+            let path = std::path::Path::new(&name);
+            let ext = path
                 .extension()
                 .and_then(|s| s.to_str())
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-            if ext != "md" && ext != "markdown" && ext != "pdf" {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": "only .md and .pdf files are supported" })),
-                )
-                    .into_response();
-            }
-            let max_allowed = if ext == "pdf" {
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_pdf = match ext.as_str() {
+                "md" | "markdown" => false,
+                "pdf" => true,
+                _ => {
+                    return upload_error(
+                        StatusCode::BAD_REQUEST,
+                        "only .md and .pdf files are supported",
+                    )
+                }
+            };
+            let limit = if is_pdf {
                 service.config.max_pdf_bytes
             } else {
                 service.config.max_md_bytes
             };
-
-            let tmp_file_path = tmp_dir.join(format!(
-                "upload-{}-{}.{}",
-                member.id,
-                Utc::now().timestamp_nanos_opt().unwrap_or(0),
-                if ext == "pdf" { "pdf" } else { "md" }
-            ));
-
-            let mut file = match tokio::fs::File::create(&tmp_file_path).await {
+            let staged = tmp_dir.join(format!("upload-{:032x}.{ext}", rand::random::<u128>()));
+            let file = match tokio::fs::File::create_new(&staged).await {
                 Ok(f) => f,
-                Err(e) => {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({ "error": e.to_string() })),
-                    )
-                        .into_response();
-                }
+                Err(e) => return upload_error(StatusCode::INTERNAL_SERVER_ERROR, e),
             };
-
+            let pending = StagedUpload(staged);
+            let mut file = tokio::io::BufWriter::with_capacity(64 * 1024, file);
+            let mut size = 0;
             loop {
-                match field.chunk().await {
-                    Ok(Some(chunk)) => {
-                        total_bytes += chunk.len();
-                        if total_bytes > max_allowed {
-                            drop(file);
-                            let _ = tokio::fs::remove_file(&tmp_file_path).await;
-                            return (
-                                StatusCode::PAYLOAD_TOO_LARGE,
-                                Json(json!({ "error": format!("file exceeds {max_allowed} bytes limit") })),
-                            )
-                                .into_response();
-                        }
-                        if let Err(e) = file.write_all(&chunk).await {
-                            drop(file);
-                            let _ = tokio::fs::remove_file(&tmp_file_path).await;
-                            return (
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                Json(json!({ "error": e.to_string() })),
-                            )
-                                .into_response();
-                        }
-                    }
+                let chunk = match field.chunk().await {
+                    Ok(Some(data)) => data,
                     Ok(None) => break,
-                    Err(e) => {
-                        drop(file);
-                        let _ = tokio::fs::remove_file(&tmp_file_path).await;
-                        return (
-                            StatusCode::BAD_REQUEST,
-                            Json(json!({ "error": e.to_string() })),
-                        )
-                            .into_response();
-                    }
+                    Err(e) => return upload_error(e.status(), e),
+                };
+                size += chunk.len();
+                if size > limit {
+                    return upload_error(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        format!("file exceeds {limit} bytes limit"),
+                    );
+                }
+                if let Err(e) = file.write_all(&chunk).await {
+                    return upload_error(StatusCode::INTERNAL_SERVER_ERROR, e);
                 }
             }
-            let _ = file.flush().await;
-            uploaded_ext = Some(if ext == "pdf" { "pdf" } else { "md" }.to_string());
-            uploaded_orig_name = Some(fname);
-            temp_path = Some(tmp_file_path);
-        } else {
-            let val = field.text().await.unwrap_or_default();
-            match field_name.as_str() {
-                "title" => {
-                    if !val.trim().is_empty() {
-                        title_opt = Some(val.trim().to_string());
-                    }
+            if let Err(e) = file.flush().await {
+                return upload_error(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            let fallback = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or(name);
+            upload = Some((pending, is_pdf, fallback));
+        } else if matches!(field_name.as_str(), "title" | "kind") {
+            let mut bytes = Vec::new();
+            loop {
+                let chunk = match field.chunk().await {
+                    Ok(Some(data)) => data,
+                    Ok(None) => break,
+                    Err(e) => return upload_error(e.status(), e),
+                };
+                if bytes.len() + chunk.len() > 8192 {
+                    return upload_error(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "catalog field exceeds 8 KiB",
+                    );
                 }
-                "kind" => {
-                    if !val.trim().is_empty() {
-                        kind_opt = Some(val.trim().to_string());
-                    }
+                bytes.extend_from_slice(&chunk);
+            }
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                return upload_error(StatusCode::BAD_REQUEST, "invalid UTF-8 metadata");
+            };
+            let value = text.trim();
+            if !value.is_empty() {
+                if field_name == "title" {
+                    title_opt = Some(value.to_owned());
+                } else {
+                    kind_opt = Some(value.to_owned());
                 }
-                _ => {}
             }
         }
     }
-
-    let Some(tmp_file) = temp_path else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "missing multipart 'file' field" })),
-        )
-            .into_response();
+    let Some((pending, is_pdf, fallback)) = upload else {
+        return upload_error(StatusCode::BAD_REQUEST, "missing multipart 'file' field");
     };
-    let ext = uploaded_ext.unwrap_or_else(|| "md".to_string());
-    let orig_name = uploaded_orig_name.unwrap_or_else(|| format!("upload.{ext}"));
-    let fallback_title = std::path::Path::new(&orig_name)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| orig_name.clone());
     let title_explicit = title_opt.is_some();
-    let title = title_opt.unwrap_or(fallback_title);
-
-    if ext == "md" {
-        let content = match fs::read_to_string(&tmp_file) {
-            Ok(c) => {
-                let _ = fs::remove_file(&tmp_file);
-                c
-            }
+    let title = title_opt.unwrap_or(fallback);
+    let tmp_file = &pending.0;
+    if !is_pdf {
+        let content = match tokio::fs::read_to_string(tmp_file).await {
+            Ok(s) => s,
             Err(e) => {
-                let _ = fs::remove_file(&tmp_file);
-                return (
+                return upload_error(
                     StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": format!("invalid UTF-8 markdown: {e}") })),
+                    format!("invalid UTF-8 markdown: {e}"),
                 )
-                    .into_response();
             }
         };
-
         let kind = kind_opt.unwrap_or_else(|| "note".to_string());
         match service
             .archive_raw_markdown(&member, title, content, kind)
@@ -358,15 +367,11 @@ async fn upload_handler(
                 })),
             )
                 .into_response(),
-            Err(e) => (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": e.to_string() })),
-            )
-                .into_response(),
+            Err(e) => submission_error(e, StatusCode::BAD_REQUEST),
         }
     } else {
         match service
-            .ingest_uploaded_pdf(&member, &tmp_file, title, title_explicit, kind_opt)
+            .ingest_uploaded_pdf(&member, tmp_file, title, title_explicit, kind_opt)
             .await
         {
             Ok(res) => (
@@ -391,7 +396,7 @@ async fn upload_handler(
                 } else {
                     StatusCode::INTERNAL_SERVER_ERROR
                 };
-                (status, Json(json!({ "error": msg }))).into_response()
+                submission_error(e, status)
             }
         }
     }

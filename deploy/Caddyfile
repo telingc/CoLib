@@ -1,4 +1,9 @@
 # Replace colib.example.com with your domain pointing to Azure VM
 colib.example.com {
-    reverse_proxy 127.0.0.1:3456
+	# Compress the single-file panel and larger JSON responses only.
+	@workspace path /mcp /mcp/ /api/dashboard
+	encode @workspace zstd gzip {
+		minimum_length 2048
+	}
+	reverse_proxy 127.0.0.1:3456
 }

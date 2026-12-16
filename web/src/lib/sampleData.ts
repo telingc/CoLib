@@ -16,7 +16,6 @@ const d = (ago: number) => dates[dates.length - 1 - ago] ?? dates[0];
 export const FALLBACK_DASHBOARD: DashboardData = {
   schema_version: 3,
   today: d(0),
-  streak: 5,
   members: [
     {
       id: "conway",
@@ -52,8 +51,8 @@ export const FALLBACK_DASHBOARD: DashboardData = {
       return {
         date,
         entries: [
-          { member_id: "conway", summary: "Method of Images" },
-          { member_id: "xavier", summary: "Infinite-line Reference" },
+          { member_id: "conway", summary: "镜像法" },
+          { member_id: "xavier", summary: "线电荷参考点" },
         ],
       };
     }
@@ -61,38 +60,38 @@ export const FALLBACK_DASHBOARD: DashboardData = {
       return {
         date,
         entries: [
-          { member_id: "yukawa", summary: "Multipole Expansion" },
-          { member_id: "zermelo", summary: "Uniqueness Theorem" },
+          { member_id: "yukawa", summary: "多极展开" },
+          { member_id: "zermelo", summary: "唯一性定理" },
         ],
       };
     }
     if (date === d(2)) {
       return {
         date,
-        entries: [{ member_id: "conway", summary: "Electric Potential" }],
+        entries: [{ member_id: "conway", summary: "电势" }],
       };
     }
     if (date === d(3)) {
       return {
         date,
         entries: [
-          { member_id: "xavier", summary: "Gauss Law" },
-          { member_id: "yukawa", summary: "Curl in Cylindrical" },
+          { member_id: "xavier", summary: "高斯定律" },
+          { member_id: "yukawa", summary: "柱坐标下的旋度" },
         ],
       };
     }
     if (date === d(4)) {
       return {
         date,
-        entries: [{ member_id: "zermelo", summary: "Boundary Conditions" }],
+        entries: [{ member_id: "zermelo", summary: "边界条件" }],
       };
     }
     if (date === d(7)) {
       return {
         date,
         entries: [
-          { member_id: "conway", summary: "Electrostatic Energy" },
-          { member_id: "zermelo", summary: "Poisson Equation" },
+          { member_id: "conway", summary: "静电能" },
+          { member_id: "zermelo", summary: "泊松方程" },
         ],
       };
     }
@@ -102,37 +101,37 @@ export const FALLBACK_DASHBOARD: DashboardData = {
     {
       date: d(0),
       member_id: "conway",
-      summary: "Method of Images",
+      summary: "镜像法",
       target_path: "wiki/method-of-images.md",
     },
     {
       date: d(0),
       member_id: "xavier",
-      summary: "Infinite-line Reference",
+      summary: "线电荷参考点",
       target_path: "wiki/infinite-line-reference.md",
     },
     {
       date: d(1),
       member_id: "yukawa",
-      summary: "Multipole Expansion",
-      target_path: "wiki/method-of-images.md",
+      summary: "多极展开",
+      target_path: "wiki/multipole-expansion.md",
     },
     {
       date: d(1),
       member_id: "zermelo",
-      summary: "Uniqueness Theorems",
+      summary: "唯一性定理",
       target_path: "wiki/boundary-conditions-uniqueness-theorems.md",
     },
     {
       date: d(2),
       member_id: "conway",
-      summary: "Electric Potential",
+      summary: "电势",
       target_path: "wiki/electric-potential.md",
     },
     {
       date: d(4),
       member_id: "zermelo",
-      summary: "Boundary Conditions",
+      summary: "边界条件",
       target_path: "wiki/boundary-conditions-uniqueness-theorems.md",
     },
   ],
@@ -180,7 +179,7 @@ export const FALLBACK_DASHBOARD: DashboardData = {
       {
         id: "concept:wiki/electric-potential.md",
         kind: "concept",
-        label: "Electric Potential",
+        label: "电势",
         slug: "electric-potential",
         path: "wiki/electric-potential.md",
         contributors: ["conway", "xavier"],
@@ -192,7 +191,7 @@ export const FALLBACK_DASHBOARD: DashboardData = {
       {
         id: "concept:wiki/infinite-line-reference.md",
         kind: "concept",
-        label: "Infinite-line Reference",
+        label: "线电荷参考点",
         slug: "infinite-line-reference",
         path: "wiki/infinite-line-reference.md",
         contributors: ["xavier"],
@@ -204,7 +203,7 @@ export const FALLBACK_DASHBOARD: DashboardData = {
       {
         id: "concept:wiki/method-of-images.md",
         kind: "concept",
-        label: "Method of Images",
+        label: "镜像法",
         slug: "method-of-images",
         path: "wiki/method-of-images.md",
         contributors: ["conway", "yukawa"],
@@ -216,7 +215,7 @@ export const FALLBACK_DASHBOARD: DashboardData = {
       {
         id: "concept:wiki/gauss-law.md",
         kind: "concept",
-        label: "Gauss Law",
+        label: "高斯定律",
         slug: "gauss-law",
         path: "wiki/gauss-law.md",
         contributors: ["xavier"],
@@ -228,7 +227,7 @@ export const FALLBACK_DASHBOARD: DashboardData = {
       {
         id: "concept:wiki/multipole-expansion.md",
         kind: "concept",
-        label: "Multipole Expansion",
+        label: "多极展开",
         slug: "multipole-expansion",
         path: "wiki/multipole-expansion.md",
         contributors: ["yukawa"],
@@ -240,7 +239,7 @@ export const FALLBACK_DASHBOARD: DashboardData = {
       {
         id: "concept:wiki/boundary-conditions-uniqueness-theorems.md",
         kind: "concept",
-        label: "Uniqueness Theorems",
+        label: "唯一性定理",
         slug: "boundary-conditions-uniqueness-theorems",
         path: "wiki/boundary-conditions-uniqueness-theorems.md",
         contributors: ["zermelo"],
@@ -252,7 +251,7 @@ export const FALLBACK_DASHBOARD: DashboardData = {
       {
         id: "gap:green-function",
         kind: "gap",
-        label: "green-function",
+        label: "格林函数",
         slug: "green-function",
         path: null,
         contributors: ["conway", "zermelo"],
@@ -264,7 +263,7 @@ export const FALLBACK_DASHBOARD: DashboardData = {
       {
         id: "gap:multipole-quadrupole",
         kind: "gap",
-        label: "multipole-quadrupole",
+        label: "电四极矩",
         slug: "multipole-quadrupole",
         path: null,
         contributors: ["yukawa"],
@@ -275,6 +274,16 @@ export const FALLBACK_DASHBOARD: DashboardData = {
       },
     ],
     edges: [
+      {
+        source: "concept:wiki/multipole-expansion.md",
+        target: "concept:wiki/electric-potential.md",
+        kind: "wikilink",
+      },
+      {
+        source: "concept:wiki/boundary-conditions-uniqueness-theorems.md",
+        target: "concept:wiki/electric-potential.md",
+        kind: "wikilink",
+      },
       {
         source: "concept:wiki/electric-potential.md",
         target: "concept:wiki/gauss-law.md",

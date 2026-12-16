@@ -1,0 +1,142 @@
+import { createContext, useContext, useState } from "react";
+import type { Reward } from "@/lib/types";
+import { RewardPicker } from "@/components/BountyReward";
+import { X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+
+interface Draft {
+  title: string;
+  citation: string;
+  reward?: Reward;
+  pending: boolean;
+  error: string;
+}
+type Drafts = Map<string, Draft>;
+const DraftContext = createContext<[Drafts, React.Dispatch<React.SetStateAction<Drafts>>] | null>(
+  null,
+);
+
+// Only mounted by the interactive panel. Nothing is persisted or sent while
+// editing, even when the same gap is open on both the map and the board.
+export function BountyDrafts({ children }: { children: React.ReactNode }) {
+  const state = useState(() => new Map<string, Draft>());
+  return <DraftContext.Provider value={state}>{children}</DraftContext.Provider>;
+}
+
+interface BountyFormProps {
+  action?: React.ReactNode;
+  gapSlug?: string;
+  gap?: string;
+  onPublish: (title: string, citation?: string, reward?: Reward) => Promise<void>;
+  onCancel?: () => void;
+  autoFocus?: boolean;
+}
+
+export function BountyForm({
+  action,
+  gap,
+  gapSlug,
+  onPublish,
+  onCancel,
+  autoFocus = true,
+}: BountyFormProps) {
+  const [drafts, setDrafts] = useContext(DraftContext)!;
+  const key = gapSlug ?? gap ?? "";
+  const initial = gap ? `补充概念页：${gap}` : "";
+  const draft: Draft = drafts.get(key) ?? {
+    title: initial,
+    citation: "",
+    error: "",
+    pending: false,
+  };
+  const { title, citation, reward, pending, error } = draft;
+  const dirty = title !== initial || Boolean(citation || reward);
+  const update = (change?: Partial<Draft>) => {
+    setDrafts((previous) => {
+      const next = new Map(previous);
+      if (change) next.set(key, { ...draft, error: "", ...change });
+      else next.delete(key);
+      return next;
+    });
+  };
+  const field = "w-full min-w-0 rounded-lg border bg-background px-3 py-2 text-xs";
+
+  return (
+    <div className="space-y-2.5 rounded-xl border border-border/65 bg-card/70 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold">{gap ? "为缺口发起悬赏" : "发布新问题"}</h3>
+        {action}
+        {onCancel && (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="关闭悬赏编辑"
+            disabled={pending}
+            onClick={onCancel}
+          >
+            <X />
+          </Button>
+        )}
+      </div>
+      <textarea
+        rows={2}
+        className={field}
+        autoFocus={autoFocus}
+        aria-label="悬赏问题描述"
+        placeholder="想和同伴讨论什么问题？"
+        value={title}
+        disabled={pending}
+        onChange={(event) => update({ title: event.target.value })}
+      />
+      <input
+        className={field}
+        aria-label="参考出处"
+        placeholder="参考出处（可选）"
+        value={citation}
+        disabled={pending}
+        onChange={(event) => update({ citation: event.target.value })}
+      />
+      <RewardPicker
+        value={reward}
+        disabled={pending}
+        onChange={(value) => update({ reward: value })}
+      />
+      {error && (
+        <p role="alert" className="text-xs break-words text-destructive">
+          {error}
+        </p>
+      )}
+      <div className="flex justify-end gap-1.5">
+        {dirty && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-xs text-muted-foreground"
+            disabled={pending}
+            onClick={() => update()}
+          >
+            {gap ? "恢复默认" : "清空草稿"}
+          </Button>
+        )}
+        <Button
+          size="sm"
+          disabled={pending || !title.trim()}
+          onClick={async () => {
+            update({ pending: true });
+            try {
+              await onPublish(title.trim(), citation.trim() || undefined, reward);
+              update();
+            } catch (reason) {
+              update({
+                pending: false,
+                error: reason instanceof Error ? reason.message : String(reason),
+              });
+            }
+          }}
+        >
+          {pending ? "发布中…" : "发布悬赏"}
+        </Button>
+      </div>
+    </div>
+  );
+}

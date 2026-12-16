@@ -1,0 +1,379 @@
+import type { PositionedNode } from "../graphLayout";
+import { seed } from "./art";
+
+type Context = CanvasRenderingContext2D;
+type Noise = (x: number, y: number) => number;
+type Options = {
+  points: PositionedNode[];
+  top: number;
+  bottom: number;
+  width: number;
+  dark: boolean;
+  elevation: Noise;
+  climate: Noise;
+  clear: (x: number, y: number, rx: number, ry: number) => boolean;
+  random: Noise;
+};
+
+const twilightColors = new Map<string, string>();
+function twilight(hex: string) {
+  const cached = twilightColors.get(hex);
+  if (cached) return cached;
+  const value = Number.parseInt(hex.slice(1), 16);
+  const color = `rgb(${Math.floor((value >> 16) * 0.61 + 5)} ${Math.floor(((value >> 8) & 255) * 0.68 + 5)} ${Math.floor((value & 255) * 0.77 + 17)})`;
+  twilightColors.set(hex, color);
+  return color;
+}
+function brush(ctx: Context, dark: boolean) {
+  function rect(color: string, x: number, y: number, w = 1, h = 1) {
+    ctx.fillStyle = dark ? twilight(color) : color;
+    ctx.fillRect(x, y, w, h);
+  }
+  // Integer scan lines stay crisp, even at the maximum zoom.
+  function oval(color: string, x: number, y: number, rx: number, ry: number) {
+    ctx.fillStyle = dark ? twilight(color) : color;
+    for (let j = -ry; j <= ry; j++) {
+      const d = Math.round(rx * Math.sqrt(1 - (j / (ry + 0.35)) ** 2));
+      ctx.fillRect(x - d, y + j, 2 * d + 1, 1);
+    }
+  }
+  return { rect, oval };
+}
+
+type Brush = ReturnType<typeof brush>;
+
+// Detail is lit from the upper left, just like the atlas. Peaks overlap in
+// depth. A few snow channels continue below the main snow line.
+function ridge({ rect, oval }: Brush, x: number, y: number, random: Noise) {
+  function peak(cx: number, base: number, height: number, lean: number) {
+    const summit = base - height;
+    for (let i = 0; i <= height; i++) {
+      const a = i / height;
+      const axis = cx + Math.floor(lean * (1 - a) + Math.sin(i / 3) * 1.5);
+      const half = Math.floor(1 + i * 0.62 + random(cx, i) * 1.7);
+      const l = axis - half;
+      const r = axis + half;
+      const snow = a < 0.32;
+      const shade = a > 0.76;
+      const line = summit + i;
+      rect("#475665", l - 1, line, half * 2 + 3);
+      rect(snow ? "#c2d8de" : shade ? "#50616a" : "#677888", axis, line, half + 1);
+      rect(snow ? "#fffcee" : shade ? "#929587" : "#aeaba0", l, line, half + 1);
+      if (i > 1) {
+        const fold = Math.floor(half * 0.48);
+        rect(
+          snow ? "#deebed" : shade ? "#6f7c7b" : "#808993",
+          l + fold,
+          line,
+          Math.max(1, fold - 1),
+        );
+        rect(snow ? "#eef8ff" : "#87929b", r - fold, line, Math.max(1, fold >> 1));
+        rect(snow ? "#ffffff" : shade ? "#c0ae86" : "#ead8b2", l, line, 2);
+        if (!snow && a < 0.46) {
+          rect("#eaf2ea", l + 2, line, Math.ceil((0.46 - a) * 22));
+          rect("#bfd5df", axis, line, a < 0.4 ? 2 : 1);
+        }
+        if (shade && i % 3 !== 0) rect("#56666c", axis + 1, line, Math.floor(half * 0.52));
+      }
+    }
+    rect("#707664", cx - 8, base + 1, 17);
+  }
+  oval("#577d48", x + 2, y, 23, 5);
+  peak(x + 12, y - 4, 19, 1);
+  peak(x - 9, y - 2, 23, -1);
+  peak(x + 2, y, 32, 2);
+  peak(x + 12, y + 2, 14, 0);
+  for (const offset of [-16, -11, -7, 3, 12, 18]) {
+    const h = 4 + Math.floor(random(x + offset, y) * 7);
+    const px = x + offset;
+    const base = y + 2 + Math.floor(random(y, px) * 3);
+    rect("#555942", px, base - h, 1, h + 1);
+    for (let i = 0; i < h - 1; i++) {
+      const r = Math.floor(i * 0.4);
+      rect("#255955", px - r, base - h + i, 2 * r + 1);
+      rect("#438657", px - r, base - h + i, r + 1);
+      if (i % 3 === 0) rect("#87b959", px - r, base - h + i, r + 1);
+    }
+  }
+}
+
+function cropland({ rect, oval }: Brush, x: number, y: number, random: Noise) {
+  const left = x - 16;
+  const top = y - 10;
+  oval("#95b447", x, y, 19, 12);
+  rect("#c3cd5c", left - 2, top - 2, 37, 23);
+  rect("#9a6740", left, top, 33, 20);
+  for (let row = 0; row < 5; row++) {
+    const py = top + row * 4;
+    rect("#6f4d40", left, py + 3, 33);
+    rect("#c18c51", left, py, 33);
+    for (let i = 1; i < 33; i += 3) {
+      const px = left + i;
+      const wheat = i < 19;
+      const h = Math.floor(random(px, py) * 2);
+      rect(wheat ? "#c17833" : "#406c40", px - 1, py, 3, 3);
+      rect(wheat ? "#efac38" : "#72ab38", px - 1, py - 1 - h, 2, 3 + h);
+      rect(wheat ? "#fff08f" : "#c9e65f", px, py - 2 - h, 1, 2);
+      rect(wheat ? "#ffdf69" : "#a8cb42", px + 1, py - h, 1, 2);
+    }
+  }
+  for (const start of [left - 1, left + 21]) {
+    rect("#71442f", start, y + 10, 14, 2);
+    rect("#ffe0a2", start, y + 10, 14);
+    for (let i = 0; i < 14; i += 6) {
+      rect("#70412f", start + i, y + 8, 2, 6);
+      rect("#c8894a", start + i, y + 8, 1, 5);
+      rect("#ffe6ad", start + i, y + 8, 2);
+    }
+  }
+  for (const [px, py] of [
+    [x + 15, y + 4],
+    [x + 10, y + 7],
+    [x + 17, y + 8],
+  ]) {
+    oval("#90503a", px, py, 3, 2);
+    oval("#ec7c32", px, py - 1, 3, 2);
+    rect("#ffcc53", px - 2, py - 2, 2, 2);
+    rect("#577544", px, py - 4, 1, 2);
+  }
+}
+
+function pool({ rect, oval }: Brush, x: number, y: number) {
+  for (const [i, bank] of [
+    "#b2d862",
+    "#648e44",
+    "#7b6448",
+    "#f5df91",
+    "#7ee5cf",
+    "#40bebc",
+    "#2999ad",
+  ].entries()) {
+    oval(bank, x, y + Math.floor(i / 3), 17 - i, 11 - i);
+    oval(bank, x + 9, y - 4 + Math.floor(i / 3), 11 - i, 8 - i);
+  }
+  rect("#267b9e", x - 7, y - 1, 13);
+  rect("#3aa9af", x - 8, y, 9);
+  for (const [dx, dy] of [
+    [-7, 4],
+    [5, 0],
+    [10, -6],
+    [-1, -3],
+    [-11, 1],
+  ]) {
+    rect("#dbfff1", x + dx, y + dy, 3);
+    rect("#8af8db", x + dx + 2, y + dy - 1, 4);
+  }
+  for (const [dx, dy] of [
+    [-5, -2],
+    [-9, -1],
+    [5, 6],
+    [10, 5],
+  ]) {
+    oval("#35785b", x + dx, y + dy, 3, 1);
+    oval("#a2d555", x + dx - 1, y + dy - 1, 2, 1);
+    if (dx % 2 === 0 || dx === -5) {
+      rect("#fc8ba2", x + dx - 2, y + dy - 3, 3, 2);
+      rect("#fffbc9", x + dx - 1, y + dy - 4, 1, 2);
+    }
+  }
+  for (const [dx, dy] of [
+    [-12, 9],
+    [9, -9],
+    [-14, 7],
+    [14, -8],
+    [17, 3],
+  ]) {
+    rect("#569249", x + dx, y + dy - 4, 1, 6);
+    rect("#e8ea65", x + dx - 1, y + dy - 3, 1, 4);
+    rect("#955733", x + dx, y + dy - 7, 1, 3);
+  }
+}
+
+function orchard({ rect, oval }: Brush, x: number, y: number, random: Noise) {
+  for (const [dx, dy] of [
+    [0, -5],
+    [10, 0],
+    [-11, 3],
+    [1, 9],
+  ]) {
+    const px = x + dx,
+      py = y + dy;
+    const gold = random(px, py) > 0.55;
+    oval("#50773c", px + 2, py, 8, 2);
+    rect("#614234", px - 1, py - 9, 3, 10);
+    rect("#a16c41", px - 1, py - 8, 1, 8);
+    oval("#475938", px, py - 9, 8, 6);
+    oval(gold ? "#b56635" : "#557f35", px, py - 11, 8, 7);
+    for (const [bx, by] of [
+      [-4, -10],
+      [3, -11],
+      [-1, -15],
+    ]) {
+      oval(gold ? "#dd8830" : "#87aa36", px + bx, py + by, 5, 4);
+      oval(gold ? "#f7b63f" : "#aacb42", px + bx - 1, py + by - 2, 4, 2);
+      rect(gold ? "#ffe879" : "#ddef68", px + bx - 3, py + by - 3, 3);
+      rect("#ac4127", px + bx, py + by, 2, 3);
+      rect("#ff7251", px + bx, py + by, 2, 2);
+      rect("#ffed96", px + bx, py + by);
+    }
+  }
+}
+
+function cascade(brush: Brush, x: number, y: number, drop: number) {
+  const { rect, oval } = brush;
+  // A stream drains a small tarn and spills over the south-facing cliff.
+  oval("#5f9144", x - 4, y - 19, 11, 9);
+  oval("#308a91", x - 4, y - 19, 10, 7);
+  oval("#40bad0", x - 4, y - 18, 9, 6);
+  rect("#a6f4df", x - 9, y - 21, 5);
+  for (const [dx, dy] of [
+    [-11, -26],
+    [-5, -28],
+    [2, -25],
+    [8, -22],
+    [-12, -16],
+  ]) {
+    oval("#485c60", x + dx, y + dy, 4, 3);
+    oval("#798c8d", x + dx, y + dy - 1, 4, 2);
+    rect("#d4d7af", x + dx - 2, y + dy - 3, 4);
+  }
+  for (let i = 0; i <= 19; i++) {
+    const cx = x + Math.round(-3 + 3 * Math.sin(i * 0.2));
+    const cy = y - 18 + i;
+    const w = i > 14 ? 6 : 5;
+    rect("#679343", cx - w - 2, cy, 2 * w + 5);
+    rect("#efda88", cx - w - 1, cy, 2 * w + 3);
+    rect("#72e3d4", cx - w, cy, 2 * w + 1);
+    rect("#36b2c5", cx - w + 2, cy, 2 * w - 2);
+    if (i % 4 === 0) rect("#deffeb", cx - 3, cy, 3);
+  }
+  const px = x - 4;
+  oval("#287f9e", px + 2, y + drop + 1, 12, 4);
+  oval("#68d7da", px, y + drop, 11, 3);
+  rect("#286e88", px - 7, y, 15, drop);
+  rect("#67d3ea", px - 6, y, 12, drop);
+  for (const i of [-5, -4, -1, 2, 5]) {
+    rect(i % 2 === 0 ? "#cffbf3" : "#379aca", px + i, y, 1, drop);
+    rect("#e3ffef", px + i, y + 5 + i, 1, 4);
+  }
+  rect("#eaffee", px - 6, y, 12, 2);
+  for (const i of [-8, -4, 0, 4, 7]) {
+    oval("#93efe7", px + i, y + drop, 4, 2);
+    oval("#ebfff0", px + i, y + drop - 1, 3, 1 + Math.abs(i % 3));
+    rect("#effffa", px + i * 2, y + drop + 2, 2);
+    rect("#effffa", px + i, y + drop - 5 - Math.abs(i % 3));
+  }
+}
+
+function skiff({ rect, oval }: Brush, x: number, y: number) {
+  oval("#1b648c", x + 1, y + 1, 14, 3);
+  for (let i = 0; i < 6; i++) {
+    rect("#4b3e40", x - 13 + i, y - 5 + i, 27 - 2 * i);
+    if (i > 0 && i < 5) rect(i === 1 ? "#ffd494" : "#b66a40", x - 12 + i, y - 5 + i, 25 - 2 * i);
+  }
+  rect("#513e34", x - 1, y - 28, 2, 24);
+  rect("#e85b42", x - 7, y - 28, 7, 3);
+  rect("#ff9564", x - 5, y - 28, 4);
+  for (let i = 0; i < 17; i++) {
+    const w = 1 + Math.floor(i * 0.67);
+    rect("#c79860", x + 1, y - 23 + i, w);
+    rect(i === 12 ? "#efa96b" : i === 13 ? "#e86746" : "#ffefcd", x + 1, y - 23 + i, w - 1);
+    if (i > 3) rect(i === 13 ? "#ed6d4f" : "#fffbee", x - w, y - 23 + i, w - 1);
+  }
+  rect("#8deadf", x - 22, y, 11);
+  rect("#defbf4", x - 17, y - 2, 7);
+  rect("#b0e9ee", x - 10, y + 4, 17);
+  rect("#d6fbef", x + 9, y + 2, 5);
+  for (const [dx, dy] of [
+    [10, -33],
+    [21, -29],
+    [26, -37],
+  ]) {
+    rect("#f6fbe8", x + dx - 3, y + dy - 1, 3);
+    rect("#efffff", x + dx, y + dy, 2);
+    rect("#fffbe9", x + dx + 2, y + dy - 1, 2);
+  }
+}
+
+export function paintScenery(ctx: Context, options: Options) {
+  const { points, top, bottom, width, dark, elevation, clear, random } = options;
+  const pen = brush(ctx, dark);
+  const zones: { x: number; y: number; w: number; h: number }[] = [];
+  const reserve = (x: number, y: number, w: number, h: number) => zones.push({ x, y, w, h });
+  // A fixed margin on both sides of a band makes its neighbours reach the
+  // same decision for features crossing a seam, in either rendering order.
+  const onLand = (x: number, y: number, w: number, h: number) =>
+    elevation(x, y) > 0.28 &&
+    elevation(x - w, y) > 0.19 &&
+    elevation(x + w, y) > 0.19 &&
+    elevation(x, y - h) > 0.2 &&
+    elevation(x, y + h) > 0.19;
+  const vacant = (x: number, y: number, rx: number, ry: number) =>
+    clear(x, y, rx + 6, ry + 5) &&
+    !points.some(
+      (p) => Math.abs(p.x - x) < rx + (p.isHub ? 27 : 16) && Math.abs(p.y - y) < ry + 20,
+    );
+  ctx.save();
+
+  // Seek a real cliff over the sea, never draw a waterfall into a meadow.
+  for (let x = 48; x < width - 8; x += 200) {
+    for (let y = top - 26; y <= bottom + 40; y += 2) {
+      if (elevation(x, y) < 0.165 || elevation(x, y + 2) >= 0.165 || elevation(x, y + 18) > 0.01)
+        continue;
+      if (random(x, Math.floor(y / 220)) < 0.34 || options.climate(x, y) > 0.72) continue;
+      if (!onLand(x - 5, y - 22, 16, 9) || !vacant(x - 4, y - 8, 19, 25)) continue;
+      cascade(pen, x, y, 18);
+      reserve(x - 4, y - 8, 21, 27);
+    }
+  }
+  const scenes = [ridge, orchard, cropland, pool];
+  const overlap = (x: number, y: number, w: number, h: number) =>
+    zones.some((p) => Math.abs(p.x - x) < p.w + w && Math.abs(p.y - y) < p.h + h);
+  for (const p of points) {
+    if (p.y < top - 32 || p.y > bottom + 52) continue;
+    const hash = seed(p.node.id);
+    const index = (hash >>> 3) % scenes.length;
+    const beside = points.some((q) => q.col === p.col && Math.abs(q.row - p.row) === 1);
+    const side = beside ? (p.col === 2 ? 1 : -1) : hash % 2 ? 1 : -1;
+    const large = width >= 500;
+    const cold = options.climate(p.x, p.y) > 0.7;
+    const kind = !large && index === 0 ? 1 : cold && large ? 0 : index;
+    if (p.node.kind === "gap") continue;
+    // Group a run of neighbouring notes into one landscape, not a row
+    // of identical peaks. This is decided by the stable lane index.
+    if (beside && p.laneIndex % 2 && (cold || kind !== 1)) continue;
+    const radius = kind === 0 ? 22 : 17;
+    const y = p.y + ((hash >>> 6) % 12) - 5;
+    for (const dx of beside ? [side] : [side, -side]) {
+      const x = p.x + dx * (large ? 55 : 40);
+      if (!onLand(x, y, radius, 11) || !vacant(x, y, radius, 14) || overlap(x, y, radius, 15))
+        continue;
+      scenes[kind](pen, x, y + (kind === 0 ? 10 : 0), random);
+      reserve(x, y, radius + 2, 16);
+      break;
+    }
+  }
+  // Small sails in open water are scenery. They never occupy a node or link.
+  for (let row = Math.floor((top - 10) / 186); row * 186 <= bottom + 42; row++) {
+    for (let col = -1; col * 210 < width; col++) {
+      const x = col * 210 + 40 + Math.floor(100 * random(row, col + 5));
+      const y = 186 * row + 83 + Math.floor(66 * random(row + 112, col));
+      if (
+        x < -52 ||
+        x > width + 52 ||
+        y < top - 10 ||
+        y > bottom + 42 ||
+        elevation(x, y) > -0.27 ||
+        elevation(x - 14, y) > -0.19 ||
+        elevation(x + 14, y) > -0.19 ||
+        elevation(x, y - 22) > -0.18 ||
+        !clear(x, y - 10, 19, 18)
+      )
+        continue;
+      skiff(pen, x, y);
+      reserve(x, y - 12, 18, 16);
+    }
+  }
+  ctx.restore();
+  return (x: number, y: number) => overlap(x, y - 5, 5, 10);
+}

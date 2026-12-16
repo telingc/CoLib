@@ -21,7 +21,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
       - run: cargo build --release --locked --target x86_64-unknown-linux-gnu
+      - name: Check member setup in a temporary home
+        env:
+          COLIB_TEST_BINARY: ${{ github.workspace }}/target/x86_64-unknown-linux-gnu/release/colib
+        run: |
+          python3 tests/client_setup.py -v
+          python3 tests/invitations.py -v
       - uses: actions/upload-artifact@v4
         with:
           name: colib-linux-x86_64
           path: target/x86_64-unknown-linux-gnu/release/colib
+      - name: Prepare shared installer from embedded files
+        if: vars.COLIB_PUBLIC_URL != ''
+        env:
+          COLIB_PUBLIC_URL: ${{ vars.COLIB_PUBLIC_URL }}
+        run: |
+          target/x86_64-unknown-linux-gnu/release/colib --data-dir "$RUNNER_TEMP/empty-colib" export-kit --out "$RUNNER_TEMP/CoLib.zip" --url "$COLIB_PUBLIC_URL"
+          python3 -m zipfile -e "$RUNNER_TEMP/CoLib.zip" "$RUNNER_TEMP/colib-installer"
+      - uses: actions/upload-artifact@v4
+        if: vars.COLIB_PUBLIC_URL != ''
+        with:
+          name: CoLib-setup
+          path: ${{ runner.temp }}/colib-installer/
+          if-no-files-found: error

@@ -1,6 +1,6 @@
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -13,6 +13,7 @@ pub struct MemberRecord {
     pub role: String,
     pub light_color: String,
     pub dark_color: String,
+    #[serde(skip)]
     pub token_hash: String,
     pub revoked: bool,
     pub created_at: String,
@@ -32,20 +33,7 @@ pub struct JobRecord {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct WikiNodeInput {
-    pub slug: String,
-    pub path: String,
-    pub title: String,
-    pub tags: Vec<String>,
-    pub links: Vec<String>,
-    pub sources: Vec<String>,
-    pub citations: Vec<String>,
-    pub contributors: Vec<String>,
-    pub updated: String,
-    pub body: String,
-    pub content_hash: String,
-}
+pub type WikiNodeInput = WikiNodeRow;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WikiNodeRow {
@@ -143,6 +131,13 @@ impl Db {
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS member_invitations (
+                member_id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                invite_hash TEXT NOT NULL UNIQUE,
+                expires_at INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS jobs (
                 id TEXT PRIMARY KEY,
                 kind TEXT NOT NULL,
@@ -156,6 +151,7 @@ impl Db {
                 updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_jobs_status_created ON jobs(status, created_at);
+            CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at);
 
             CREATE TABLE IF NOT EXISTS rate_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -178,6 +174,9 @@ impl Db {
                 content_hash TEXT NOT NULL
             );
 
+            CREATE INDEX IF NOT EXISTS idx_wiki_nodes_slug_lower ON wiki_nodes(LOWER(slug));
+            CREATE INDEX IF NOT EXISTS idx_wiki_names ON wiki_nodes(slug, title);
+
             CREATE TABLE IF NOT EXISTS wiki_tags (
                 slug TEXT NOT NULL REFERENCES wiki_nodes(slug) ON DELETE CASCADE,
                 tag TEXT NOT NULL,
@@ -191,6 +190,8 @@ impl Db {
                 PRIMARY KEY (from_slug, to_slug)
             );
             CREATE INDEX IF NOT EXISTS idx_wiki_edges_to ON wiki_edges(to_slug);
+            CREATE INDEX IF NOT EXISTS idx_wiki_edges_from_lower ON wiki_edges(LOWER(from_slug), to_slug);
+            CREATE INDEX IF NOT EXISTS idx_wiki_edges_to_lower ON wiki_edges(LOWER(to_slug), from_slug);
 
             CREATE TABLE IF NOT EXISTS wiki_sources (
                 slug TEXT NOT NULL REFERENCES wiki_nodes(slug) ON DELETE CASCADE,
@@ -231,84 +232,131 @@ impl Db {
         })
     }
 
-    pub fn upsert_member(&self, member: &MemberRecord) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO members (id, display_name, role, light_color, dark_color, token_hash, revoked, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(id) DO UPDATE SET
-               display_name = excluded.display_name,
-               role = excluded.role,
-               light_color = excluded.light_color,
-               dark_color = excluded.dark_color,
-               token_hash = excluded.token_hash,
-               revoked = excluded.revoked",
-            params![
-                member.id,
-                member.display_name,
-                member.role,
-                member.light_color,
-                member.dark_color,
-                member.token_hash,
-                if member.revoked { 1 } else { 0 },
-                member.created_at
-            ],
+    /// New accounts and invitations never replace an existing identity,
+    /// including a revoked one. A CLI token rotation is a separate operation.
+    pub fn insert_member(&self, member: &MemberRecord) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        insert_member(&tx, member)?;
+        tx.execute(
+            "DELETE FROM member_invitations WHERE member_id = ?1",
+            [&member.id],
         )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn rotate_token(&self, id: &str, token_hash: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        ensure!(
+            conn.execute(
+                "UPDATE members SET token_hash=?1, revoked=0 WHERE id=?2",
+                [token_hash, id]
+            )? == 1,
+            "没有找到要更新的成员"
+        );
         Ok(())
     }
 
     pub fn list_members(&self) -> Result<Vec<MemberRecord>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, display_name, role, light_color, dark_color, token_hash, revoked, created_at
              FROM members ORDER BY created_at ASC, id ASC",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(MemberRecord {
-                id: row.get(0)?,
-                display_name: row.get(1)?,
-                role: row.get(2)?,
-                light_color: row.get(3)?,
-                dark_color: row.get(4)?,
-                token_hash: row.get(5)?,
-                revoked: row.get::<_, i64>(6)? != 0,
-                created_at: row.get(7)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        let rows = stmt.query_map([], map_member)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn get_member(&self, id: &str) -> Result<Option<MemberRecord>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, display_name, role, light_color, dark_color, token_hash, revoked, created_at
              FROM members WHERE id = ?1",
         )?;
-        let res = stmt
-            .query_row([id], |row| {
-                Ok(MemberRecord {
-                    id: row.get(0)?,
-                    display_name: row.get(1)?,
-                    role: row.get(2)?,
-                    light_color: row.get(3)?,
-                    dark_color: row.get(4)?,
-                    token_hash: row.get(5)?,
-                    revoked: row.get::<_, i64>(6)? != 0,
-                    created_at: row.get(7)?,
-                })
-            })
-            .optional()?;
-        Ok(res)
+        Ok(stmt.query_row([id], map_member).optional()?)
     }
 
     pub fn revoke_member(&self, id: &str) -> Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let cancelled = tx.execute("DELETE FROM member_invitations WHERE member_id = ?1", [id])?;
+        let affected = tx.execute("UPDATE members SET revoked = 1 WHERE id = ?1", [id])?;
+        tx.commit()?;
+        Ok(affected + cancelled > 0)
+    }
+
+    pub(super) fn issue_invitation(
+        &self,
+        id: &str,
+        name: &str,
+        hash: &str,
+        expires: i64,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM member_invitations WHERE expires_at<=?1",
+            [Utc::now().timestamp()],
+        )?;
+        let inserted = tx.execute(
+            "INSERT INTO member_invitations(member_id,display_name,invite_hash,expires_at)
+            SELECT ?1,?2,?3,?4 WHERE NOT EXISTS(SELECT 1 FROM members WHERE id=?1)
+            ON CONFLICT(member_id) DO UPDATE SET display_name=excluded.display_name,
+            invite_hash=excluded.invite_hash, expires_at=excluded.expires_at",
+            params![id, name, hash, expires],
+        )?;
+        ensure!(
+            inserted == 1,
+            "该 ID 已有成员，邀请不会覆盖或恢复已有账号。"
+        );
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn cancel_invitation(&self, id: &str, hash: &str) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
-        let affected = conn.execute("UPDATE members SET revoked = 1 WHERE id = ?1", [id])?;
-        Ok(affected > 0)
+        Ok(conn.execute(
+            "DELETE FROM member_invitations WHERE member_id=?1 AND invite_hash=?2",
+            [id, hash],
+        )? == 1)
+    }
+
+    pub(super) fn pending_invitation(&self, hash: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(
+            "SELECT member_id FROM member_invitations WHERE invite_hash=?1 AND expires_at>?2",
+        )?;
+        Ok(stmt
+            .query_row(params![hash, Utc::now().timestamp()], |row| row.get(0))
+            .optional()?)
+    }
+
+    /// Serialize with CLI writes as well as parallel HTTP installations.
+    /// A failed INSERT rolls back the DELETE, so a valid invite is not lost.
+    pub(super) fn redeem_invitation(
+        &self,
+        hash: &str,
+        make: impl FnOnce(String, String, usize) -> MemberRecord,
+    ) -> Result<Option<String>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let invite = tx
+            .query_row(
+                "DELETE FROM member_invitations WHERE invite_hash=?1 AND expires_at>?2
+            RETURNING member_id,display_name",
+                params![hash, Utc::now().timestamp()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((id, name)) = invite else {
+            return Ok(None);
+        };
+        let count = tx.query_row("SELECT COUNT(*) FROM members", [], |row| row.get(0))?;
+        let member = make(id, name, count);
+        insert_member(&tx, &member)?;
+        tx.commit()?;
+        Ok(Some(member.id))
     }
 
     pub fn record_commit_receipt(
@@ -396,7 +444,7 @@ impl Db {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, kind, member_id, status, payload_json, result_json, commit_hash, error_message, created_at, updated_at
-             FROM jobs ORDER BY created_at DESC LIMIT ?1",
+             FROM jobs ORDER BY created_at DESC, rowid DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map([limit as i64], |r| {
             Ok(JobRecord {
@@ -430,20 +478,34 @@ impl Db {
         tx.execute("DELETE FROM wiki_sources", [])?;
         tx.execute("DELETE FROM wiki_nodes", [])?;
 
-        let mut count = 0usize;
-        for node in nodes {
-            let tags_json = serde_json::to_string(&node.tags)?;
-            let links_json = serde_json::to_string(&node.links)?;
-            let sources_json = serde_json::to_string(&node.sources)?;
-            let citations_json = serde_json::to_string(&node.citations)?;
-            let contributors_json = serde_json::to_string(&node.contributors)?;
-
-            tx.execute(
+        {
+            let mut wiki_nodes = tx.prepare(
                 "INSERT INTO wiki_nodes (
                     slug, path, title, tags_json, links_json, sources_json,
                     citations_json, contributors_json, updated, body, content_hash
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![
+            )?;
+            let mut wiki_tags =
+                tx.prepare("INSERT INTO wiki_tags (slug, tag, tag_lower) VALUES (?1, ?2, ?3)")?;
+            let mut wiki_edges =
+                tx.prepare("INSERT INTO wiki_edges (from_slug, to_slug) VALUES (?1, ?2)")?;
+            let mut wiki_sources = tx.prepare(
+                "INSERT INTO wiki_sources (slug, raw_path, member_id) VALUES (?1, ?2, ?3)",
+            )?;
+            let mut wiki_fts_en = tx.prepare(
+                "INSERT INTO wiki_fts_en (slug, title, tags, body) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            let mut wiki_fts_cjk = tx.prepare(
+                "INSERT INTO wiki_fts_cjk (slug, title, tags, body) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for node in nodes {
+                let tags_json = serde_json::to_string(&node.tags)?;
+                let links_json = serde_json::to_string(&node.links)?;
+                let sources_json = serde_json::to_string(&node.sources)?;
+                let citations_json = serde_json::to_string(&node.citations)?;
+                let contributors_json = serde_json::to_string(&node.contributors)?;
+
+                wiki_nodes.execute(params![
                     node.slug,
                     node.path,
                     node.title,
@@ -455,57 +517,39 @@ impl Db {
                     node.updated,
                     node.body,
                     node.content_hash
-                ],
-            )?;
+                ])?;
 
-            for tag in &node.tags {
-                let clean = tag.trim();
-                if !clean.is_empty() {
-                    tx.execute(
-                        "INSERT INTO wiki_tags (slug, tag, tag_lower) VALUES (?1, ?2, ?3)",
-                        params![node.slug, clean, clean.to_lowercase()],
-                    )?;
+                for tag in &node.tags {
+                    let clean = tag.trim();
+                    if !clean.is_empty() {
+                        wiki_tags.execute(params![node.slug, clean, clean.to_lowercase()])?;
+                    }
                 }
-            }
 
-            let mut seen_edges: BTreeSet<String> = BTreeSet::new();
-            for link in &node.links {
-                let clean = link.trim();
-                if !clean.is_empty() && clean != node.slug && seen_edges.insert(clean.to_string()) {
-                    tx.execute(
-                        "INSERT INTO wiki_edges (from_slug, to_slug) VALUES (?1, ?2)",
-                        params![node.slug, clean],
-                    )?;
+                let mut seen_edges: BTreeSet<&str> = BTreeSet::new();
+                for link in &node.links {
+                    let clean = link.trim();
+                    if !clean.is_empty() && clean != node.slug && seen_edges.insert(clean) {
+                        wiki_edges.execute(params![node.slug, clean])?;
+                    }
                 }
-            }
 
-            let mut seen_sources: BTreeSet<String> = BTreeSet::new();
-            for src in &node.sources {
-                let clean = src.trim();
-                if !clean.is_empty() && seen_sources.insert(clean.to_string()) {
-                    let member_id = extract_member_from_raw_path(clean).unwrap_or_default();
-                    tx.execute(
-                        "INSERT INTO wiki_sources (slug, raw_path, member_id) VALUES (?1, ?2, ?3)",
-                        params![node.slug, clean, member_id],
-                    )?;
+                let mut seen_sources: BTreeSet<&str> = BTreeSet::new();
+                for src in &node.sources {
+                    let clean = src.trim();
+                    if !clean.is_empty() && seen_sources.insert(clean) {
+                        let member_id = extract_member_from_raw_path(clean).unwrap_or_default();
+                        wiki_sources.execute(params![node.slug, clean, member_id])?;
+                    }
                 }
+
+                let tags_joined = node.tags.join(" ");
+                wiki_fts_en.execute(params![node.slug, node.title, tags_joined, node.body])?;
+                wiki_fts_cjk.execute(params![node.slug, node.title, tags_joined, node.body])?;
             }
-
-            let tags_joined = node.tags.join(" ");
-            tx.execute(
-                "INSERT INTO wiki_fts_en (slug, title, tags, body) VALUES (?1, ?2, ?3, ?4)",
-                params![node.slug, node.title, tags_joined, node.body],
-            )?;
-            tx.execute(
-                "INSERT INTO wiki_fts_cjk (slug, title, tags, body) VALUES (?1, ?2, ?3, ?4)",
-                params![node.slug, node.title, tags_joined, node.body],
-            )?;
-
-            count += 1;
         }
-
         tx.commit()?;
-        Ok(count)
+        Ok(nodes.len())
     }
 
     pub fn list_wiki_nodes(&self) -> Result<Vec<WikiNodeRow>> {
@@ -521,6 +565,15 @@ impl Db {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    pub fn has_wiki_nodes(&self) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        Ok(
+            conn.query_row("SELECT EXISTS(SELECT 1 FROM wiki_nodes)", [], |row| {
+                row.get(0)
+            })?,
+        )
     }
 
     pub fn list_wiki_directory(&self) -> Result<Vec<WikiDirEntry>> {
@@ -591,95 +644,98 @@ impl Db {
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         for row in rows {
             let (to_slug, from_slug) = row?;
-            let entry = grouped.entry(to_slug).or_default();
-            if !entry.contains(&from_slug) {
-                entry.push(from_slug);
-            }
+            // (from_slug, to_slug) is the primary key and the anti-join preserves uniqueness.
+            grouped.entry(to_slug).or_default().push(from_slug);
         }
         Ok(grouped
             .into_iter()
-            .map(|(slug, referenced_by)| WikiGap { slug, referenced_by })
+            .map(|(slug, referenced_by)| WikiGap {
+                slug,
+                referenced_by,
+            })
             .collect())
     }
 
     pub fn find_wiki_slugs_for_raw(&self, raw_path: &str) -> Result<Vec<String>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn
-            .prepare("SELECT slug FROM wiki_sources WHERE raw_path = ?1 ORDER BY slug ASC")?;
+        let mut stmt =
+            conn.prepare("SELECT slug FROM wiki_sources WHERE raw_path = ?1 ORDER BY slug ASC")?;
         let slugs = stmt
             .query_map([raw_path], |r| r.get(0))?
             .collect::<std::result::Result<Vec<String>, _>>()?;
         Ok(slugs)
     }
 
-    pub fn search_wiki_terms(&self, queries: &[String], limit: usize) -> Result<Vec<WikiSearchHit>> {
-        let cleaned_terms: Vec<String> = queries
+    pub fn search_wiki_terms(
+        &self,
+        queries: &[String],
+        limit: usize,
+    ) -> Result<Vec<WikiSearchHit>> {
+        let terms: Vec<_> = queries
             .iter()
-            .map(|q| q.trim().to_string())
+            .map(|q| q.trim())
             .filter(|q| !q.is_empty())
+            .map(|term| (term, term.to_lowercase()))
             .collect();
-        if cleaned_terms.is_empty() {
+        if terms.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
 
         let conn = self.conn.lock().unwrap();
         let mut scores: HashMap<String, f64> = HashMap::new();
-        let mut first_matched_term: HashMap<String, String> = HashMap::new();
+        let mut first_matched_term = HashMap::new();
 
-        for term in &cleaned_terms {
-            let term_lower = term.to_lowercase();
-            let mut term_scores: HashMap<String, f64> = HashMap::new();
+        // Use a covering index and fold each title only once, even for a
+        // bilingual query with several synonyms. SQLite LOWER is ASCII-only.
+        let mut matches = vec![HashMap::<String, f64>::new(); terms.len()];
+        {
+            let mut stmt = conn.prepare_cached("SELECT slug, title FROM wiki_nodes")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let slug: String = row.get(0)?;
+                let slug_l = slug.to_lowercase();
+                let title_l = row.get::<_, String>(1)?.to_lowercase();
+                for ((_, needle), found) in terms.iter().zip(&mut matches) {
+                    let score = if slug_l == *needle || title_l == *needle {
+                        7.0
+                    } else if slug_l.contains(needle) || title_l.contains(needle) {
+                        5.0
+                    } else {
+                        continue;
+                    };
+                    found.insert(slug.clone(), score);
+                }
+            }
+        }
 
-            // 1. YAML tags match (highest weight)
+        for ((term, term_lower), mut term_scores) in terms.into_iter().zip(matches) {
+            let trigram = term.chars().nth(2).is_some();
+            // Match literal substrings in SQLite. Only matching slugs cross the DB boundary.
+            // tag_lower and term_lower both use Rust's Unicode case conversion.
             {
-                let mut stmt = conn.prepare("SELECT slug, tag_lower FROM wiki_tags")?;
-                let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+                let mut stmt = conn.prepare_cached(
+                    "SELECT slug, MAX(tag_lower = ?1) FROM wiki_tags
+                     WHERE instr(tag_lower, ?1) > 0 OR (?2 AND instr(?1, tag_lower) > 0)
+                     GROUP BY slug",
+                )?;
+                let rows = stmt.query_map(params![term_lower, trigram], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+                })?;
                 for row in rows {
-                    let (slug, tag_lower) = row?;
-                    if tag_lower == term_lower {
-                        let e = term_scores.entry(slug).or_insert(0.0);
-                        if 8.0 > *e {
-                            *e = 8.0;
-                        }
-                    } else if tag_lower.contains(&term_lower) || (term_lower.chars().count() >= 3 && term_lower.contains(&tag_lower)) {
-                        let e = term_scores.entry(slug).or_insert(0.0);
-                        if 4.5 > *e {
-                            *e = 4.5;
-                        }
-                    }
+                    let (slug, exact) = row?;
+                    let score = term_scores.entry(slug).or_default();
+                    *score = score.max(if exact { 8.0 } else { 4.5 });
                 }
             }
 
-            // 2. Slug & Title match
-            {
-                let mut stmt = conn.prepare("SELECT slug, title FROM wiki_nodes")?;
-                let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-                for row in rows {
-                    let (slug, title) = row?;
-                    let slug_l = slug.to_lowercase();
-                    let title_l = title.to_lowercase();
-                    if slug_l == term_lower || title_l == term_lower {
-                        let e = term_scores.entry(slug).or_insert(0.0);
-                        if 7.0 > *e {
-                            *e = 7.0;
-                        }
-                    } else if slug_l.contains(&term_lower) || title_l.contains(&term_lower) {
-                        let e = term_scores.entry(slug).or_insert(0.0);
-                        if 5.0 > *e {
-                            *e = 5.0;
-                        }
-                    }
-                }
-            }
-
-            // 3. FTS5 English (unicode61)
+            // FTS5 English (unicode61)
             if let Some(fts_q) = build_en_fts_query(term) {
-                if let Ok(mut stmt) = conn.prepare(
+                if let Ok(mut stmt) = conn.prepare_cached(
                     "SELECT slug, -bm25(wiki_fts_en) AS s FROM wiki_fts_en WHERE wiki_fts_en MATCH ?1 ORDER BY s DESC LIMIT 30",
                 ) {
                     if let Ok(rows) = stmt.query_map([fts_q], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))) {
                         for row in rows.flatten() {
-                            let bonus = 2.0 + row.1.max(0.0).min(4.0);
+                            let bonus = 2.0 + row.1.clamp(0.0, 4.0);
                             let e = term_scores.entry(row.0).or_insert(0.0);
                             *e += bonus;
                         }
@@ -687,38 +743,39 @@ impl Db {
                 }
             }
 
-            // 4. FTS5 CJK trigram (>=3 chars) or LIKE fallback (1-2 chars)
-            if term.chars().count() >= 3 {
+            // FTS5 trigrams, or a literal fallback for one or two characters.
+            if trigram {
                 let escaped = format!("\"{}\"", term.replace('"', "\"\""));
-                if let Ok(mut stmt) = conn.prepare(
+                if let Ok(mut stmt) = conn.prepare_cached(
                     "SELECT slug, -bm25(wiki_fts_cjk) AS s FROM wiki_fts_cjk WHERE wiki_fts_cjk MATCH ?1 ORDER BY s DESC LIMIT 30",
                 ) {
                     if let Ok(rows) = stmt.query_map([escaped], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))) {
                         for row in rows.flatten() {
-                            let bonus = 2.5 + row.1.max(0.0).min(4.0);
+                            let bonus = 2.5 + row.1.clamp(0.0, 4.0);
                             let e = term_scores.entry(row.0).or_insert(0.0);
                             *e += bonus;
                         }
                     }
                 }
             } else {
-                let pat = format!("%{}%", term.replace('%', "\\%").replace('_', "\\_"));
-                if let Ok(mut stmt) = conn.prepare(
-                    "SELECT slug FROM wiki_nodes WHERE title LIKE ?1 ESCAPE '\\' OR tags_json LIKE ?1 ESCAPE '\\' OR body LIKE ?1 ESCAPE '\\' LIMIT 30",
-                ) {
-                    if let Ok(rows) = stmt.query_map([pat], |r| r.get::<_, String>(0)) {
-                        for slug in rows.flatten() {
-                            let e = term_scores.entry(slug).or_insert(0.0);
-                            *e += 2.5;
-                        }
-                    }
+                let (query, pattern) = if !term.bytes().any(|b| b.is_ascii_alphabetic()) {
+                    // SQLite LIKE only folds ASCII. For Chinese, instr can
+                    // stop at the first match and needs no wildcard escaping.
+                    ("SELECT slug FROM wiki_nodes WHERE instr(title,?1) OR instr(tags_json,?1) OR instr(body,?1) LIMIT 30",term.to_string())
+                } else {
+                    ("SELECT slug FROM wiki_nodes WHERE title LIKE ?1 ESCAPE '\\' OR tags_json LIKE ?1 ESCAPE '\\' OR body LIKE ?1 ESCAPE '\\' LIMIT 30",
+                    format!("%{}%",term.replace('\\',"\\\\").replace('%',"\\%").replace('_',"\\_")))
+                };
+                let mut stmt = conn.prepare_cached(query)?;
+                for row in stmt.query_map([pattern], |r| r.get::<_, String>(0))? {
+                    *term_scores.entry(row?).or_default() += 2.5;
                 }
             }
 
             for (slug, sc) in term_scores {
                 if sc > 0.0 {
                     *scores.entry(slug.clone()).or_insert(0.0) += sc;
-                    first_matched_term.entry(slug).or_insert_with(|| term.clone());
+                    first_matched_term.entry(slug).or_insert(term);
                 }
             }
         }
@@ -728,61 +785,59 @@ impl Db {
         }
 
         let mut ranked: Vec<(String, f64)> = scores.into_iter().collect();
-        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+        ranked.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.0.cmp(&b.0))
+        });
         ranked.truncate(limit);
 
         let mut out = Vec::with_capacity(ranked.len());
+        // Fetch only the returned fields. Keep the two edge lookups indexed
+        // and ordered, and avoid decoding sources and citations for a count.
+        let mut node_stmt = conn.prepare_cached(
+            "SELECT path, title, tags_json, contributors_json, updated, body,
+                json_array_length(sources_json),
+                (SELECT json_group_array(to_slug ORDER BY to_slug) FROM wiki_edges WHERE from_slug = ?1),
+                (SELECT json_group_array(from_slug ORDER BY from_slug) FROM wiki_edges WHERE LOWER(to_slug) = LOWER(?1))
+             FROM wiki_nodes WHERE slug = ?1",
+        )?;
         for (slug, score) in ranked {
-            if let Some(node) = conn
-                .query_row(
-                    "SELECT slug, path, title, tags_json, links_json, sources_json, citations_json,
-                            contributors_json, updated, body, content_hash
-                     FROM wiki_nodes WHERE slug = ?1",
-                    [&slug],
-                    map_wiki_node_row,
-                )
-                .optional()?
-            {
-                let mut links_stmt = conn.prepare(
-                    "SELECT to_slug FROM wiki_edges WHERE from_slug = ?1 ORDER BY to_slug ASC",
-                )?;
-                let links: Vec<String> = links_stmt
-                    .query_map([&slug], |r| r.get(0))?
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-
-                let mut back_stmt = conn.prepare(
-                    "SELECT from_slug FROM wiki_edges WHERE LOWER(to_slug) = LOWER(?1) ORDER BY from_slug ASC",
-                )?;
-                let backlinks: Vec<String> = back_stmt
-                    .query_map([&slug], |r| r.get(0))?
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-
-                let hint = first_matched_term
-                    .get(&slug)
-                    .map(String::as_str)
-                    .unwrap_or("");
-                let snippet = build_excerpt(&node.body, hint, 220);
-
-                out.push(WikiSearchHit {
-                    slug: node.slug,
-                    path: node.path,
-                    title: node.title,
-                    tags: node.tags,
-                    links,
-                    backlinks,
-                    contributors: node.contributors,
-                    sources_count: node.sources.len(),
-                    updated: node.updated,
-                    snippet,
-                    score,
-                });
+            let hint = first_matched_term.get(&slug).copied().unwrap_or("");
+            let hit = node_stmt
+                .query_row([&slug], |r| {
+                    let array = |i: usize| -> rusqlite::Result<Vec<String>> {
+                        Ok(serde_json::from_str(&r.get::<_, String>(i)?).unwrap_or_default())
+                    };
+                    Ok(WikiSearchHit {
+                        slug: slug.clone(),
+                        path: r.get(0)?,
+                        title: r.get(1)?,
+                        tags: array(2)?,
+                        contributors: array(3)?,
+                        updated: r.get(4)?,
+                        snippet: build_excerpt(&r.get::<_, String>(5)?, hint, 220),
+                        sources_count: r.get(6)?,
+                        links: array(7)?,
+                        backlinks: array(8)?,
+                        score,
+                    })
+                })
+                .optional()?;
+            if let Some(hit) = hit {
+                out.push(hit);
             }
         }
 
         Ok(out)
     }
 
-    pub fn set_member_focus(&self, member_id: &str, kind: &str, target: &str) -> Result<MemberFocus> {
+    pub fn set_member_focus(
+        &self,
+        member_id: &str,
+        kind: &str,
+        target: &str,
+    ) -> Result<MemberFocus> {
         let now = Utc::now().to_rfc3339();
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
@@ -832,7 +887,11 @@ impl Db {
         .map_err(Into::into)
     }
 
-    pub fn check_and_record_rate_limit(&self, member_id: &str, max_per_hour: usize) -> Result<bool> {
+    pub fn check_and_record_rate_limit(
+        &self,
+        member_id: &str,
+        max_per_hour: usize,
+    ) -> Result<bool> {
         let now = Utc::now().timestamp();
         let cutoff = now - 3600;
         let mut conn = self.conn.lock().unwrap();
@@ -854,6 +913,31 @@ impl Db {
         tx.commit()?;
         Ok(true)
     }
+}
+
+fn map_member(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemberRecord> {
+    Ok(MemberRecord {
+        id: row.get(0)?,
+        display_name: row.get(1)?,
+        role: row.get(2)?,
+        light_color: row.get(3)?,
+        dark_color: row.get(4)?,
+        token_hash: row.get(5)?,
+        revoked: row.get(6)?,
+        created_at: row.get(7)?,
+    })
+}
+
+fn insert_member(conn: &Connection, m: &MemberRecord) -> Result<()> {
+    let inserted=conn.execute(
+        "INSERT INTO members (id, display_name, role, light_color, dark_color, token_hash, revoked, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT(id) DO NOTHING",
+        params![m.id,m.display_name,m.role,m.light_color,m.dark_color,m.token_hash,m.revoked,m.created_at])?;
+    ensure!(
+        inserted == 1,
+        "成员已存在。如需更换该成员的密钥，请显式使用 member rotate。"
+    );
+    Ok(())
 }
 
 fn map_wiki_node_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WikiNodeRow> {
@@ -902,35 +986,24 @@ fn build_en_fts_query(query: &str) -> Option<String> {
 }
 
 fn build_excerpt(body: &str, needle: &str, max_chars: usize) -> String {
-    let clean_body = body.trim();
-    if clean_body.is_empty() {
-        return String::new();
-    }
-    if !needle.is_empty() {
-        let body_lower = clean_body.to_lowercase();
-        let needle_lower = needle.to_lowercase();
-        if let Some(byte_pos) = body_lower.find(&needle_lower) {
-            let char_idx = body_lower[..byte_pos].chars().count();
-            let start_char = char_idx.saturating_sub(45);
-            let excerpt: String = clean_body
-                .chars()
-                .skip(start_char)
-                .take(max_chars)
-                .collect();
-            let prefix = if start_char > 0 { "…" } else { "" };
-            let suffix = if clean_body.chars().count() > start_char + max_chars {
-                "…"
-            } else {
-                ""
-            };
-            return format!("{prefix}{}{suffix}", excerpt.replace('\n', " "));
-        }
-    }
-    let taken: String = clean_body.chars().take(max_chars).collect();
-    let suffix = if clean_body.chars().count() > max_chars {
-        "…"
+    let body = body.trim();
+    let start = if needle.chars().any(|c| c.is_uppercase() || c.is_lowercase()) {
+        let folded = body.to_lowercase();
+        folded.find(&needle.to_lowercase()).and_then(|pos| {
+            let skip = folded[..pos].chars().count().saturating_sub(45);
+            body.char_indices().nth(skip).map(|(i, _)| i)
+        })
     } else {
-        ""
-    };
-    format!("{}{suffix}", taken.replace('\n', " "))
+        body.find(needle)
+            .and_then(|pos| body[..pos].char_indices().rev().nth(44).map(|(i, _)| i))
+    }
+    .unwrap_or(0);
+    let excerpt = &body[start..];
+    let end = excerpt
+        .char_indices()
+        .nth(max_chars)
+        .map_or(excerpt.len(), |(i, _)| i);
+    let prefix = if start > 0 { "…" } else { "" };
+    let suffix = if end < excerpt.len() { "…" } else { "" };
+    format!("{prefix}{}{suffix}", excerpt[..end].replace('\n', " "))
 }

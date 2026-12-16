@@ -1,0 +1,152 @@
+.note-reader {
+  container: note / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 12px;
+}
+.note-tabs {
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--foreground) 7%, var(--background));
+}
+.note-tabs [role="tab"] {
+  height: 30px;
+  padding-inline: 17px;
+  font-size: 13px;
+  font-weight: 500;
+  border-radius: 7px;
+  transition:
+    color 120ms,
+    background-color 120ms,
+    box-shadow 120ms;
+}
+.note-tabs [role="tab"][aria-selected="true"] {
+  background: var(--background);
+  box-shadow: 0 1px 3px rgb(18 22 28 / 12%);
+}
+.dark .note-tabs [role="tab"][aria-selected="true"] {
+  background: color-mix(in srgb, var(--foreground) 13%, var(--background));
+}
+.note-paper {
+  overflow: hidden;
+  min-width: 0;
+  border: 1px solid var(--surface-border);
+  background: var(--background);
+  border-radius: 12px;
+  box-shadow: var(--elevation);
+}
+.note-toolbar {
+  height: 44px;
+  padding-inline: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  background: color-mix(in srgb, var(--foreground) 2%, var(--background));
+  border-bottom: 1px solid var(--surface-border);
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.note-picker {
+  display: inline-flex;
+  min-width: 0;
+  position: relative;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 8px;
+  border-radius: 6px;
+}
+.note-picker:has(select):hover {
+  color: var(--foreground);
+  background: var(--muted);
+}
+.note-picker:has(:focus-visible) {
+  outline: 2px solid var(--ring);
+}
+.note-picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  opacity: 0;
+}
+.note-picker option {
+  background: var(--popover);
+  color: var(--popover-foreground);
+}
+.note-body {
+  height: clamp(200px, 100dvh - var(--note-controls, 174px), 960px);
+  overscroll-behavior-x: contain;
+  padding: 12px 20px 22px;
+  min-width: 0;
+  overflow: auto;
+}
+/* Keep the same reading area while changing source. On the dashboard
+   leave room for the footer. A standalone note uses the whole pane. */
+.global-grid .note-reader {
+  --note-controls: 218px;
+}
+.world-drawer .note-reader {
+  --note-controls: 238px;
+}
+.bounty-reading .note-reader {
+  --note-controls: 210px;
+}
+.note-reader:not(:has(.note-tabs)) .note-toolbar:has(> :only-child:empty) {
+  display: none;
+}
+.note-reader:not(:has(.note-tabs)) .note-body {
+  height: clamp(200px, 100dvh - var(--note-controls, 174px) + 48px, 960px);
+}
+@media (min-width: 1024px) {
+  .global-grid .note-reader[data-compare="false"] .note-body {
+    height: clamp(220px, min(62dvh, 100dvh - 210px), 820px);
+  }
+}
+.note-body:focus-visible {
+  outline-offset: -3px;
+  border-radius: 0 0 10px 10px;
+}
+.note-body > div > :first-child:is(h2, h3, h4) {
+  margin-top: 4px;
+}
+.note-menu {
+  width: min(320px, 100vw - 24px);
+  max-height: min(70dvh, var(--radix-popover-content-available-height));
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+@container note (max-width: 425px) {
+  .note-tabs {
+    flex: 1;
+  }
+  .note-tabs [role="tab"] {
+    padding-inline: 8px;
+  }
+  .note-body {
+    padding-inline: 15px;
+  }
+  .note-toolbar {
+    padding-inline: 6px;
+    font-size: 12px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes note-in {
+    from {
+      opacity: 0.68;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  .note-body {
+    animation: note-in 140ms ease-out;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .note-tabs [role="tab"] {
+    transition: none;
+  }
+}

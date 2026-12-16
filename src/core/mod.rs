@@ -1,8 +1,10 @@
 pub mod auth;
+pub mod bounty;
 pub mod config;
 pub mod db;
 pub mod git;
 pub mod pdf;
 pub mod search;
 pub mod service;
+mod snapshot;
 pub mod vault;

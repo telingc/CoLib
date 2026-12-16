@@ -1,0 +1,76 @@
+.pdf-reader {
+  container: pdf / inline-size;
+}
+.pdf-viewport {
+  height: clamp(224px, 100dvh - 162px, 988px);
+  background: color-mix(in srgb, var(--foreground) 6%, var(--background));
+  overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-color: color-mix(in srgb, var(--foreground) 27%, transparent) transparent;
+}
+.pdf-viewport[data-fit="true"] {
+  touch-action: pan-y pinch-zoom;
+}
+.pdf-image,
+.pdf-status:not([role="alert"]) {
+  pointer-events: none;
+}
+.pdf-viewport:focus-visible {
+  outline-offset: -3px;
+  border-radius: 0 0 12px 12px;
+}
+.pdf-sheet {
+  position: absolute;
+  inset-inline: 0;
+  margin-inline: auto;
+}
+.pdf-image {
+  display: grid;
+  align-content: center;
+  width: 100%;
+  height: 100%;
+}
+.pdf-image canvas {
+  display: block;
+  background-color: white;
+  width: 100%;
+  height: auto;
+  border-radius: 3px;
+  box-shadow:
+    0 1px 3px #0001,
+    0 3px 8px -3px #0002;
+}
+.pdf-image:empty {
+  height: 0;
+}
+.pdf-status {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  position: sticky;
+  top: 1rem;
+  min-height: min(20dvh, 90%);
+  background: var(--background);
+  border-radius: 5px;
+}
+.pdf-chapters option {
+  color: var(--foreground);
+  background: var(--background);
+}
+@container pdf (max-width: 420px) {
+  .pdf-chapters {
+    order: 1;
+    flex-basis: 100%;
+  }
+}
+@container pdf (max-width: 308px) {
+  .pdf-toolbar {
+    padding-inline: 3px;
+  }
+  .pdf-toolbar button:is([data-size="icon-sm"]) {
+    width: 26px;
+  }
+}

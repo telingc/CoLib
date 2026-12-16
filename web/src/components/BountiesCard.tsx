@@ -1,222 +1,221 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, Check, Layers } from "lucide-react";
+import { memberInk } from "@/lib/memberColors";
+import { BountyReward } from "@/components/BountyReward";
+import { useMemo } from "react";
+import { ArrowUpRight, Check, Hourglass, Layers } from "lucide-react";
 import { HalftoneGeoCover } from "@/components/HalftoneGeoCover";
-import { Button } from "@/components/ui/button";
-import type { BountyEntry, DashboardMember } from "@/lib/types";
+import { sortBounties, type BountyEntry, type DashboardMember } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+type Members = Record<string, DashboardMember>;
 
 interface BountiesCardProps {
   bounties: BountyEntry[];
-  memberMap: Record<string, DashboardMember>;
+  memberMap: Members;
   filterMemberId?: string | null;
   hoveredMemberId?: string | null;
-  activeBountyId?: string | null;
   isDark: boolean;
-  compact?: boolean;
-  onSelectBounty?: (bountyId: string) => void;
-  onClaim?: (bountyId: string) => void;
-  onOpenAllBounties?: () => void;
+  onSelectBounty: (bountyId: string) => void;
+  onOpenAllBounties: () => void;
+}
+
+export function BountyCover({
+  entry,
+  memberMap,
+  isDark,
+  detail = false,
+  mine = false,
+  stampMotion,
+}: {
+  entry: BountyEntry;
+  memberMap: Members;
+  isDark: boolean;
+  detail?: boolean;
+  mine?: boolean;
+  stampMotion?: "claimed" | "solved" | null;
+}) {
+  const solved = entry.status === "solved";
+  const joined = entry.claimants?.length;
+  return (
+    <span
+      className={cn(
+        "bounty-cover relative block w-full shrink-0 overflow-hidden",
+        detail && "bounty-cover-full",
+      )}
+    >
+      <HalftoneGeoCover
+        seed={entry.id + ":" + entry.author_id}
+        accentColor={memberInk(memberMap[entry.author_id], isDark)}
+        isDark={isDark}
+        className="absolute inset-0 size-full"
+      />
+      {entry.image && (
+        <img
+          loading="lazy"
+          src={entry.image}
+          alt=""
+          className="absolute inset-0 size-full object-cover"
+          onError={(event) => {
+            event.currentTarget.hidden = true;
+          }}
+        />
+      )}
+      <span className="ticket-id">{entry.id}</span>
+      {detail && (solved || mine) ? (
+        <span
+          key={solved ? "solved" : "claimed"}
+          className={cn("bounty-stamp", !solved && "bounty-joined")}
+          data-motion={stampMotion || undefined}
+          aria-hidden="true"
+        >
+          <Check size="1em" strokeWidth={3} />
+          {solved ? "已解决" : "已接榜"}
+          {stampMotion === "claimed" && !solved && (
+            <span className="stamp-ring">
+              {Array.from({ length: 10 }, (_, i) => (
+                <i key={i} style={{ rotate: i * 36 + "deg" }} />
+              ))}
+            </span>
+          )}
+        </span>
+      ) : !detail && (solved || !!joined) ? (
+        <span className="ticket-id ticket-status">
+          {solved ? <Check className="size-3" /> : <Hourglass className="size-3" />}
+          <span className="truncate">{solved ? "已解决" : "解答中"}</span>
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+export function BountyTile({
+  entry,
+  memberMap,
+  isDark,
+  dimmed,
+  onSelect,
+}: {
+  entry: BountyEntry;
+  memberMap: Members;
+  isDark: boolean;
+  dimmed?: boolean;
+  onSelect: (bountyId: string) => void;
+}) {
+  const author = memberMap[entry.author_id];
+  const count = entry.claimants?.length ?? 0;
+  return (
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      data-bounty={entry.id}
+      aria-label={entry.id + " · " + entry.title}
+      className={cn("panel-surface panel-interactive bounty-tile", dimmed && "opacity-50")}
+      onClick={() => onSelect(entry.id)}
+    >
+      <BountyCover entry={entry} memberMap={memberMap} isDark={isDark} />
+      <span className="bounty-caption">
+        <span className="line-clamp-2 text-[13px] leading-relaxed font-medium [overflow-wrap:anywhere]">
+          {entry.title}
+        </span>
+        {entry.citation && (
+          <span className="mt-1 block truncate text-[11px] text-muted-foreground">
+            {entry.citation}
+          </span>
+        )}
+        <span className="mt-auto flex min-w-0 items-center gap-1.5 pt-2.5 text-[11px]">
+          <span
+            className="size-2 shrink-0 rounded-full"
+            style={{ background: memberInk(author, isDark) }}
+          />
+          <span className="truncate text-foreground/85">
+            {author?.display_name ?? entry.author_id}
+          </span>
+          <span className="ml-auto truncate text-muted-foreground tabular-nums">
+            {entry.reward ? (
+              <BountyReward reward={entry.reward} className="text-amber-800 dark:text-amber-300" />
+            ) : count ? (
+              count + " 人参与"
+            ) : (
+              entry.created_at?.slice(5)
+            )}
+          </span>
+        </span>
+      </span>
+    </button>
+  );
 }
 
 export function BountiesCard({
   bounties,
   memberMap,
-  filterMemberId = null,
-  hoveredMemberId = null,
-  activeBountyId = null,
+  filterMemberId,
+  hoveredMemberId,
   isDark,
-  compact = false,
   onSelectBounty,
-  onClaim,
   onOpenAllBounties,
 }: BountiesCardProps) {
-  const gridRef = useRef<HTMLDivElement | null>(null);
-  const [gridWidth, setGridWidth] = useState<number>(compact ? 340 : 540);
-
-  useEffect(() => {
-    const el = gridRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    setGridWidth(el.getBoundingClientRect().width || (compact ? 340 : 540));
-    const obs = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width;
-      if (w && w > 0) setGridWidth(w);
-    });
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, [compact]);
-
-  const activeMember = hoveredMemberId ?? filterMemberId;
-
-  const { topThree, openCount, extraCount } = useMemo(() => {
-    const sorted = [...bounties].sort((a, b) => {
-      const sa = a.status === "open" ? 0 : 1;
-      const sb = b.status === "open" ? 0 : 1;
-      if (sa !== sb) return sa - sb;
-      return (b.created_at || "").localeCompare(a.created_at || "");
-    });
-    return {
-      topThree: sorted.slice(0, 3),
-      openCount: bounties.filter((b) => b.status === "open").length,
-      extraCount: Math.max(0, sorted.length - 3),
-    };
-  }, [bounties]);
-
-  const colsClass = gridWidth >= 270 ? "grid-cols-2" : "grid-cols-1";
+  const activeMember = filterMemberId ?? hoveredMemberId;
+  const { top, open } = useMemo(
+    () => ({
+      top: sortBounties(bounties).slice(0, 3),
+      open: bounties.filter((item) => item.status === "open").length,
+    }),
+    [bounties],
+  );
 
   return (
-    <section aria-label="问题悬赏" ref={gridRef} className="w-full">
-      {topThree.length === 0 ? (
-        <div
+    <section aria-label="问题悬赏" className="@container min-w-0 space-y-2">
+      <h2 className="text-sm font-semibold">问题悬赏</h2>
+      {top.length === 0 ? (
+        <button
+          type="button"
+          aria-label="更多悬赏"
           onClick={onOpenAllBounties}
-          className={cn(
-            "flex flex-col items-center justify-center gap-1.5 rounded-xl bg-card/45 py-6 text-center text-xs text-muted-foreground",
-            onOpenAllBounties && "cursor-pointer transition-colors hover:bg-card/75",
-          )}
+          className="panel-surface panel-interactive flex w-full flex-col items-center justify-center gap-1.5 rounded-xl border py-6 text-center text-xs text-muted-foreground"
         >
           <Layers className="size-4 opacity-70" />
-          <span>暂无悬赏 · 点击进入悬赏广场</span>
-        </div>
+          <span>暂无悬赏 · 进入悬赏广场</span>
+        </button>
       ) : (
-        <div className={cn("grid gap-2.5", colsClass)}>
-          {topThree.map((b) => {
-            const am = memberMap[b.author_id];
-            const sm = b.solved_by ? memberMap[b.solved_by] : null;
-            const authorColor = am
-              ? isDark
-                ? am.dark_color
-                : am.light_color
-              : "#64748b";
-            const solverColor = sm
-              ? isDark
-                ? sm.dark_color
-                : sm.light_color
-              : authorColor;
-            const solved = b.status === "solved";
-            const dimmed =
-              Boolean(activeMember) &&
-              b.author_id !== activeMember &&
-              b.solved_by !== activeMember;
-            const isActive = activeBountyId === b.id;
-
-            return (
-              <div
-                key={b.id}
-                onClick={() => onSelectBounty?.(b.id)}
-                className={cn(
-                  "flex flex-col overflow-hidden rounded-xl bg-card/60 transition-all duration-200 hover:bg-card/90",
-                  onSelectBounty && "cursor-pointer",
-                  isActive && "ring-1 ring-ring",
-                  dimmed && "opacity-30",
-                )}
-              >
-                <div className="relative aspect-[2/1] w-full overflow-hidden bg-muted/30">
-                  {b.image ? (
-                    <img
-                      src={b.image}
-                      alt={b.title}
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <HalftoneGeoCover
-                      seed={`${b.id}:${b.title}:${b.author_id}`}
-                      accentColor={authorColor}
-                      isDark={isDark}
-                      className="h-full w-full"
-                    />
-                  )}
-
-                  <span className="absolute top-2 left-2 rounded-md bg-background/80 px-1.5 py-0.5 font-mono text-[10px] font-medium backdrop-blur-xs">
-                    {b.id}
-                  </span>
-
-                  {solved && (
-                    <span className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-full bg-background/85 px-2 py-0.5 text-[10px] font-medium backdrop-blur-xs">
-                      <span
-                        className="size-1.5 rounded-full"
-                        style={{ background: solverColor }}
-                      />
-                      <Check className="size-2.5" />
-                      <span>{sm ? sm.display_name : b.solved_by}</span>
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex flex-1 flex-col justify-between gap-2 p-2.5">
-                  <div className="space-y-1">
-                    <p className="line-clamp-2 text-xs font-medium leading-snug sm:text-[13px]">
-                      {b.title}
-                    </p>
-                    {b.citation && (
-                      <p className="truncate font-mono text-[10px] text-muted-foreground">
-                        {b.citation}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 pt-0.5">
-                    <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-                      <span
-                        className="size-2 shrink-0 rounded-full"
-                        style={{ background: authorColor }}
-                      />
-                      <span className="truncate font-medium text-foreground/85">
-                        {am ? am.display_name : b.author_id}
-                      </span>
-                    </div>
-
-                    {onClaim && !solved && (
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        className="h-6 shrink-0 px-2 text-[11px]"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onClaim(b.id);
-                        }}
-                      >
-                        接榜
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-
-          {/* 4th tile: Gateway to complete bounties workspace */}
+        <div className="grid grid-cols-1 gap-2.5 @min-[265px]:grid-cols-2">
+          {top.map((entry) => (
+            <BountyTile
+              key={entry.id}
+              entry={entry}
+              memberMap={memberMap}
+              isDark={isDark}
+              dimmed={
+                !!activeMember &&
+                ![entry.author_id, entry.solved_by, ...(entry.claimants ?? [])].includes(
+                  activeMember,
+                )
+              }
+              onSelect={onSelectBounty}
+            />
+          ))}
           <button
             type="button"
-            onClick={() => onOpenAllBounties?.()}
-            className="group flex cursor-pointer flex-col overflow-hidden rounded-xl bg-card/55 text-left transition-all duration-200 hover:bg-card/90"
+            onClick={onOpenAllBounties}
+            aria-label="更多悬赏"
+            className="panel-surface panel-interactive bounty-tile"
           >
-            <div className="relative aspect-[2/1] w-full overflow-hidden bg-muted/30">
+            <span className="bounty-cover relative block w-full shrink-0 overflow-hidden">
               <HalftoneGeoCover
-                seed={`colib-more-bounties-${bounties.length}`}
-                accentColor={isDark ? "#94a3b8" : "#475569"}
+                seed="more"
+                accentColor={isDark ? "#88a3ad" : "#6f8791"}
                 isDark={isDark}
-                className="h-full w-full opacity-80 transition-opacity group-hover:opacity-100"
+                className="absolute inset-0 size-full opacity-80"
               />
-              <span className="absolute top-2 right-2 inline-flex size-6 items-center justify-center rounded-full bg-background/85 text-foreground backdrop-blur-xs transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5">
+              <span className="ticket-id ticket-status">
                 <ArrowUpRight className="size-3.5" />
               </span>
-            </div>
-
-            <div className="flex flex-1 flex-col justify-between gap-1.5 p-2.5">
-              <div className="space-y-0.5">
-                <p className="text-xs font-semibold sm:text-[13px]">
-                  更多悬赏
-                </p>
-                <p className="text-[11px] text-muted-foreground">
-                  {extraCount > 0
-                    ? `还有 ${extraCount} 条问题等待探索`
-                    : "进入完整悬赏列表与发榜"}
-                </p>
-              </div>
-              <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
-                <span>待解 {openCount}</span>
-                <span>共 {bounties.length} 条</span>
-              </div>
-            </div>
+            </span>
+            <span className="bounty-caption">
+              <span className="text-[13px] leading-relaxed font-medium">更多悬赏</span>
+              <span className="mt-auto flex min-w-0 items-center gap-1.5 pt-2.5 text-xs text-muted-foreground tabular-nums">
+                <Layers className="size-3.5" />
+                {open > 0 ? open + " 项待解" : "查看全部与发榜"}
+              </span>
+            </span>
           </button>
         </div>
       )}

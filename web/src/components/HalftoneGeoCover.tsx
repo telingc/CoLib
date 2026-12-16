@@ -1,292 +1,115 @@
-import { useMemo } from "react";
+import { memo, useId, useMemo } from "react";
+import { seededRandom, visualSeed } from "@/lib/visualSeed";
 
-interface HalftoneGeoCoverProps {
+interface CoverProps {
   seed: string;
   accentColor: string;
   isDark: boolean;
   className?: string;
 }
 
-function hashSeed(input: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
+// A small repeating print plate. Adjacent tickets cycle through different motifs.
+const plates = [
+  // Interlocking quarter-circle arches
+  [
+    "M0 0H48A48 48 0 0 1 0 48ZM48 48A48 48 0 0 1 96 0V48ZM48 48H96A48 48 0 0 1 48 96ZM0 96A48 48 0 0 1 48 48V96Z",
+    "M0 0H26A26 26 0 0 1 0 26ZM70 48A26 26 0 0 1 96 22V48ZM48 48H74A26 26 0 0 1 48 74ZM22 96A26 26 0 0 1 48 70V96Z",
+  ],
+  // Offset triangular folds
+  ["M0 0H48L0 48ZM48 48L96 0V48ZM0 48H48L0 96ZM48 96L96 48V96Z", "M48 0H96L48 48ZM0 96L48 48V96Z"],
+  // Petals meeting at the centre
+  [
+    "M0 0Q48 0 48 48Q0 48 0 0M96 96Q48 96 48 48Q96 48 96 96",
+    "M96 0Q48 0 48 48Q96 48 96 0M0 96Q48 96 48 48Q0 48 0 96",
+  ],
+  // Woven chevrons
+  [
+    "M0 0 48 28 96 0V24L48 52 0 24ZM0 48 48 76 96 48V72L48 100 0 72Z",
+    "M0 24 48 52V76L0 48ZM48 28V4L96 -24V0ZM48 100V76L96 48V72Z",
+  ],
+  // Alternating half disks
+  [
+    "M0 24A24 24 0 0 1 48 24ZM48 24A24 24 0 0 0 96 24ZM0 72A24 24 0 0 0 48 72ZM48 72A24 24 0 0 1 96 72Z",
+    "M0 24A24 24 0 0 0 48 24ZM48 72A24 24 0 0 0 96 72Z",
+  ],
+  // Scales
+  [
+    "M0 0H96A48 48 0 0 1 0 0M0 48A48 48 0 0 1 48 96H0ZM48 96A48 48 0 0 1 96 48V96Z",
+    "M20 0H76A28 28 0 0 1 20 0M0 68A28 28 0 0 1 28 96H0ZM68 96A28 28 0 0 1 96 68V96Z",
+  ],
+];
+
+// Four compound paths replace hundreds of individual dot elements. The wave,
+// omissions and jitter break up the grid without blurring small thumbnails.
+function screen(seed: number) {
+  const random = seededRandom(seed);
+  const phase = random() * Math.PI * 2;
+  const spacing = 7 + random() * 1.9;
+  const paths = ["", "", "", ""];
+  const reverse = random() < 0.5;
+  for (let y = 0; y <= 164; y += spacing) {
+    for (let x = 0; x <= 324; x += spacing) {
+      const wave = Math.sin(y / 32 + phase) * 0.11 + Math.sin(x / 44 - y / 64) * 0.075;
+      const u = (reverse ? 320 - x : x) / 320;
+      const distance = Math.min(u + wave, 1.13 - u - wave + (160 - y) / 380);
+      const value = 1 - distance * 1.95 + random() * 0.28;
+      if (value < 0.17 || random() < 0.07) continue;
+      const jitter = () => (random() - 0.5) * 1.6;
+      const index = Math.min(3, Math.floor(value * 3.5));
+      paths[index] += "M" + (x + jitter()).toFixed(1) + " " + (y + jitter()).toFixed(1) + "h.01";
+    }
   }
-  return h >>> 0;
+  return paths;
 }
 
-function mulberry32(seed: number) {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-const W = 320;
-const H = 160;
-const DENSITIES = [8, 11, 14, 17];
-
-type ShapeSpec =
-  | { kind: "circle"; cx: number; cy: number; r: number; tone: number }
-  | {
-      kind: "ring";
-      cx: number;
-      cy: number;
-      r: number;
-      sw: number;
-      tone: number;
-    }
-  | {
-      kind: "rect";
-      x: number;
-      y: number;
-      w: number;
-      h: number;
-      rx: number;
-      rot: number;
-      tone: number;
-    }
-  | { kind: "tri"; points: string; tone: number }
-  | { kind: "sector"; d: string; tone: number };
-
-export function HalftoneGeoCover({
+export const HalftoneGeoCover = memo(function HalftoneGeoCover({
   seed,
   accentColor,
   isDark,
   className,
-}: HalftoneGeoCoverProps) {
-  const art = useMemo(() => {
-    const h = hashSeed(seed || "colib");
-    const rng = mulberry32(h);
-
-    // Random Bauhaus / Kaggle geometric compositions (base layer + masked contrast layer)
-    const makeShapes = (count: number): ShapeSpec[] => {
-      const shapes: ShapeSpec[] = [];
-      for (let i = 0; i < count; i++) {
-        const pick = Math.floor(rng() * 5);
-        const tone = i % 3;
-        if (pick === 0) {
-          // Corner or edge quarter/semi circle
-          const corner = Math.floor(rng() * 4);
-          const cx = corner % 2 === 0 ? rng() * 90 : W - rng() * 90;
-          const cy = corner < 2 ? rng() * 50 : H - rng() * 50;
-          const r = 36 + rng() * 68;
-          shapes.push({ kind: "circle", cx, cy, r, tone });
-        } else if (pick === 1) {
-          // Bold triangle
-          const bx = 40 + rng() * (W - 80);
-          const by = 25 + rng() * (H - 50);
-          const s = 38 + rng() * 58;
-          const a0 = rng() * Math.PI * 2;
-          const pts = [0, 1, 2]
-            .map((k) => {
-              const a = a0 + (k * Math.PI * 2) / 3;
-              return `${(bx + Math.cos(a) * s).toFixed(1)},${(by + Math.sin(a) * s).toFixed(1)}`;
-            })
-            .join(" ");
-          shapes.push({ kind: "tri", points: pts, tone });
-        } else if (pick === 2) {
-          // Tilted geometric pill / ribbon block
-          const w = 48 + rng() * 110;
-          const bh = 22 + rng() * 46;
-          const x = rng() * (W - 40) - 20;
-          const y = rng() * (H - 20) - 10;
-          const rot = Math.round((rng() - 0.5) * 90);
-          const rx = rng() > 0.45 ? Math.min(w, bh) * 0.5 : 4;
-          shapes.push({ kind: "rect", x, y, w, h: bh, rx, rot, tone });
-        } else if (pick === 3) {
-          // Bold architectural concentric ring
-          const cx = 36 + rng() * (W - 72);
-          const cy = 24 + rng() * (H - 48);
-          const r = 24 + rng() * 44;
-          const sw = 8 + rng() * 14;
-          shapes.push({ kind: "ring", cx, cy, r, sw, tone });
-        } else {
-          // Sweeping arch sector
-          const x0 = Math.round(rng() * (W - 100));
-          const y0 = Math.round(rng() * (H - 60));
-          const rad = Math.round(52 + rng() * 64);
-          const flip = rng() > 0.5 ? 1 : 0;
-          const d = `M ${x0} ${y0} A ${rad} ${rad} 0 0 ${flip} ${x0 + rad} ${y0 + rad} L ${x0} ${y0 + rad} Z`;
-          shapes.push({ kind: "sector", d, tone });
-        }
-      }
-      return shapes;
-    };
-
-    const baseShapes = makeShapes(4 + (h % 2));
-    const maskedShapes = makeShapes(3 + ((h >> 3) % 2));
-
-    // Random-density halftone dot-matrix mask
-    const step = DENSITIES[(h >> 5) % DENSITIES.length];
-    const angle = rng() * Math.PI * 2;
-    const vx = Math.cos(angle);
-    const vy = Math.sin(angle);
-    const radialMode = rng() > 0.45;
-    const ox = 0.15 + rng() * 0.7;
-    const oy = 0.15 + rng() * 0.7;
-
-    const maskDots: Array<{ cx: number; cy: number; r: number }> = [];
-    const bgDots: Array<{ cx: number; cy: number; r: number; op: number }> = [];
-
-    const cols = Math.ceil(W / step) + 1;
-    const rows = Math.ceil(H / step) + 1;
-
-    for (let row = 0; row < rows; row++) {
-      for (let col = 0; col < cols; col++) {
-        const cx = (col + (row % 2 === 0 ? 0.35 : 0.75)) * step;
-        const cy = (row + 0.5) * step;
-        if (cx < -step || cx > W + step || cy < -step || cy > H + step) continue;
-
-        const nx = cx / W;
-        const ny = cy / H;
-        let t: number;
-        if (radialMode) {
-          const dist = Math.hypot((nx - ox) * 1.15, ny - oy);
-          t = Math.max(0, Math.min(1, 1.08 - dist * 1.05));
-        } else {
-          const proj = (nx - 0.5) * vx + (ny - 0.5) * vy + 0.5;
-          t = Math.max(0, Math.min(1, proj * 1.05));
-        }
-
-        const mr = Math.max(0.45, step * (0.1 + t * 0.4));
-        maskDots.push({ cx, cy, r: mr });
-        if (t > 0.16) {
-          bgDots.push({
-            cx,
-            cy,
-            r: Math.max(0.5, mr * 0.42),
-            op: 0.08 + t * (isDark ? 0.28 : 0.22),
-          });
-        }
-      }
-    }
-
-    return { baseShapes, maskedShapes, maskDots, bgDots };
-  }, [seed, isDark]);
-
-  const hexId = useMemo(() => hashSeed(seed || "colib").toString(16), [seed]);
-  const maskId = `ht-mask-${hexId}`;
-  const gradId = `ht-bg-${hexId}`;
-
-  const toneStyle = (tone: number, contrastLayer: boolean) => {
-    if (contrastLayer) {
-      return tone === 0
-        ? { fill: accentColor, fillOpacity: isDark ? 0.9 : 0.85 }
-        : tone === 1
-          ? { fill: "var(--foreground)", fillOpacity: isDark ? 0.28 : 0.18 }
-          : { fill: accentColor, fillOpacity: isDark ? 0.58 : 0.5 };
-    }
-    return tone === 0
-      ? { fill: accentColor, fillOpacity: isDark ? 0.24 : 0.18 }
-      : tone === 1
-        ? { fill: accentColor, fillOpacity: isDark ? 0.42 : 0.34 }
-        : { fill: "var(--foreground)", fillOpacity: isDark ? 0.09 : 0.07 };
-  };
-
-  const renderShape = (s: ShapeSpec, idx: number, contrastLayer: boolean) => {
-    const st = toneStyle(s.tone, contrastLayer);
-    if (s.kind === "circle") {
-      return <circle key={idx} cx={s.cx} cy={s.cy} r={s.r} {...st} />;
-    }
-    if (s.kind === "ring") {
-      return (
-        <circle
-          key={idx}
-          cx={s.cx}
-          cy={s.cy}
-          r={s.r}
-          fill="none"
-          stroke={st.fill}
-          strokeOpacity={st.fillOpacity}
-          strokeWidth={s.sw}
-        />
-      );
-    }
-    if (s.kind === "tri") {
-      return <polygon key={idx} points={s.points} {...st} />;
-    }
-    if (s.kind === "sector") {
-      return <path key={idx} d={s.d} {...st} />;
-    }
-    return (
-      <rect
-        key={idx}
-        x={s.x}
-        y={s.y}
-        width={s.w}
-        height={s.h}
-        rx={s.rx}
-        transform={`rotate(${s.rot} ${s.x + s.w / 2} ${s.y + s.h / 2})`}
-        {...st}
-      />
-    );
-  };
-
+}: CoverProps) {
+  const hash = visualSeed(seed);
+  const pattern = useId().replace(/[^a-z0-9_-]/gi, "");
+  const index = Number(seed.match(/^Q-(\d+)/)?.[1]) || hash;
+  const motif = plates[(index - 1) % plates.length];
+  const dots = useMemo(() => screen(hash), [hash]);
+  const mix = (percentage: number, base: string) =>
+    "color-mix(in oklab, " + accentColor + " " + percentage + "%, " + base + ")";
+  const ground = isDark ? mix(36, "#171c29") : mix(27, "#fffdf9");
+  const ink = isDark ? mix(74, "#1c2230") : mix(82, "#fff");
+  const light = isDark ? mix(90, "#fff") : mix(10, "#fffefa");
+  const shadow = mix(62, "#10182e");
+  const unit = seed === "more" ? 62 : 88 + (hash % 23);
   return (
     <svg
-      viewBox={`0 0 ${W} ${H}`}
+      viewBox="0 0 320 160"
       preserveAspectRatio="xMidYMid slice"
       className={className}
       aria-hidden="true"
+      focusable="false"
     >
       <defs>
-        <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop
-            offset="0%"
-            stopColor={accentColor}
-            stopOpacity={isDark ? 0.22 : 0.14}
-          />
-          <stop
-            offset="100%"
-            stopColor={accentColor}
-            stopOpacity={isDark ? 0.04 : 0.03}
-          />
-        </linearGradient>
-
-        <mask id={maskId}>
-          <rect width={W} height={H} fill="black" />
-          {art.maskDots.map((d, i) => (
-            <circle
-              key={i}
-              cx={d.cx.toFixed(1)}
-              cy={d.cy.toFixed(1)}
-              r={d.r.toFixed(2)}
-              fill="white"
-            />
-          ))}
-        </mask>
+        <pattern
+          id={pattern}
+          patternUnits="userSpaceOnUse"
+          width={unit}
+          height={unit}
+          x={-(hash % 40)}
+          y={-((hash >>> 7) % 32)}
+          viewBox="0 0 96 96"
+        >
+          <rect width="96" height="96" fill={ground} />
+          <path d={motif[0]} fill={ink} />
+          <path d={motif[1]} fill={light} fillOpacity={isDark ? 0.64 : 0.82} />
+        </pattern>
       </defs>
-
-      {/* Soft accent wash */}
-      <rect width={W} height={H} fill={`url(#${gradId})`} />
-
-      {/* Kaggle Bauhaus base geometry */}
-      <g>{art.baseShapes.map((s, i) => renderShape(s, i, false))}</g>
-
-      {/* Halftone-masked contrasting geometric shapes */}
-      <g mask={`url(#${maskId})`}>
-        {art.maskedShapes.map((s, i) => renderShape(s, i, true))}
-      </g>
-
-      {/* Crisp random-density gradient dot-matrix accent field */}
-      <g>
-        {art.bgDots.map((d, i) => (
-          <circle
-            key={i}
-            cx={d.cx.toFixed(1)}
-            cy={d.cy.toFixed(1)}
-            r={d.r.toFixed(2)}
-            fill={accentColor}
-            fillOpacity={d.op.toFixed(2)}
-          />
+      <rect width="320" height="160" fill={ground} />
+      <rect width="320" height="160" fill={"url(#" + pattern + ")"} />
+      <g stroke={isDark ? "#faf6ff" : shadow} opacity={isDark ? 0.66 : 0.79} strokeLinecap="round">
+        {dots.map((d, i) => (
+          <path key={i} d={d} strokeWidth={[1.6, 2.8, 4.4, 6.1][i]} />
         ))}
       </g>
     </svg>
   );
-}
+});

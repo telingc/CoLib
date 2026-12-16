@@ -13,13 +13,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
       - name: Verify frontend TypeScript & bundle assets
         run: |
           npm --prefix web ci
-          ./web/node_modules/.bin/tsc -p web/tsconfig.json --noEmit
+          npm --prefix web run typecheck
+          npm --prefix web run build
           test -s web/dist/panel.html
           test -s web/dist/pages.html
       - uses: dtolnay/rust-toolchain@stable

@@ -5,7 +5,7 @@ use colib::adapters::client_pack::{
 use colib::adapters::http::build_router;
 use colib::adapters::mcp_stdio::process_stdio_line;
 use colib::adapters::ui::render_github_pages_html;
-use colib::core::auth::{authenticate_bearer, create_or_rotate_member};
+use colib::core::auth::{authenticate_bearer, create_member};
 use colib::core::config::AppConfig;
 use colib::core::db::{Db, WikiNodeInput};
 use colib::core::git;
@@ -44,7 +44,10 @@ fn create_sample_pdf(path: &Path, page_count: u32, title: &str) {
                 Operation::new("BT", vec![]),
                 Operation::new("Tf", vec!["F1".into(), 12.into()]),
                 Operation::new("Td", vec![50.into(), 720.into()]),
-                Operation::new("Tj", vec![Object::string_literal(format!("Page {i} of {title}"))]),
+                Operation::new(
+                    "Tj",
+                    vec![Object::string_literal(format!("Page {i} of {title}"))],
+                ),
                 Operation::new("ET", vec![]),
             ],
         };
@@ -81,10 +84,8 @@ fn create_sample_pdf(path: &Path, page_count: u32, title: &str) {
 #[tokio::test]
 async fn test_auth_tokens_and_revocation() {
     let db = Db::open_in_memory().unwrap();
-    let (admin_rec, admin_tok) =
-        create_or_rotate_member(&db, "conway", "Conway", true, None).unwrap();
-    let (xavier_rec, xavier_tok) =
-        create_or_rotate_member(&db, "xavier", "Xavier", false, None).unwrap();
+    let (admin_rec, admin_tok) = create_member(&db, "conway", "Conway", true, None).unwrap();
+    let (xavier_rec, xavier_tok) = create_member(&db, "xavier", "Xavier", false, None).unwrap();
 
     assert_eq!(admin_rec.role, "admin");
     assert_eq!(xavier_rec.role, "member");
@@ -102,6 +103,59 @@ async fn test_auth_tokens_and_revocation() {
 }
 
 #[test]
+fn test_source_metadata_matches_full_read_for_legacy_and_long_notes() {
+    use colib::core::vault::{read_raw_note_on_demand, read_raw_source_meta};
+    let tmp = TempDir::new().unwrap();
+    let path = "raw/yukawa/2026/2026-12-14-notes.md";
+    let file = tmp.path().join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    for text in [
+        format!(
+            "\u{feff}---\r\n# YAML comment\r\nupdated: '2026-12-14'\r\n---\r\n\r\n# 推导\r\n{}",
+            "电势".repeat(20000)
+        ),
+        format!("{}\n# 正文后面的标题\n", "计算步骤".repeat(4000)),
+        "---\ntitle: 旧讲义\n---\n没有标题行".to_string(),
+        "没有元数据".to_string(),
+    ] {
+        fs::write(&file, text).unwrap();
+        let meta = read_raw_source_meta(tmp.path(), path, None, "main");
+        let full = read_raw_note_on_demand(tmp.path(), path, None, "main").unwrap();
+        assert_eq!(meta.title, full.title);
+        assert_eq!(meta.updated, full.updated);
+        assert_eq!(meta.member_id, "yukawa");
+    }
+}
+
+#[test]
+fn test_wiki_only_reindex_and_unicode_search() {
+    let tmp = TempDir::new().unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let vault = tmp.path().join("vault");
+    fs::create_dir_all(vault.join("wiki")).unwrap();
+    let source = vault.join("wiki/field.md");
+    let body = format!(
+        "# MÉTHODE\n\n{}边界条件\n\n{}",
+        "实验记录".repeat(100),
+        "推导".repeat(200)
+    );
+    fs::write(&source, &body).unwrap();
+    rebuild_derived_files(&vault, &db).unwrap();
+    assert!(vault.join("library/SHELF.md").is_file());
+    assert_eq!(fs::read_to_string(source).unwrap(), body);
+    let result = db
+        .search_wiki_terms(&["边界".into(), "méthode".into(), "条件".into()], 8)
+        .unwrap();
+    assert_eq!(result.len(), 1);
+    let text = &result[0].snippet;
+    assert!(text.starts_with('…') && text.contains("边界条件") && text.ends_with('…'));
+    assert_eq!(text.chars().count(), 222);
+    let title_hit = db.search_wiki_terms(&["méthode".into()], 8).unwrap();
+    assert!(title_hit[0].score >= 7.0);
+    assert!(title_hit[0].snippet.starts_with("# MÉTHODE"));
+}
+
+#[test]
 fn test_sqlite_wiki_graph_index_locate_and_gaps() {
     let tmp = TempDir::new().unwrap();
     let vault_dir = tmp.path().join("vault");
@@ -110,7 +164,11 @@ fn test_sqlite_wiki_graph_index_locate_and_gaps() {
     // Put a decoy raw file with unique keyword to guarantee raw/ is NEVER indexed in wiki search
     fs::create_dir_all(vault_dir.join("raw").join("xavier").join("2026")).unwrap();
     fs::write(
-        vault_dir.join("raw").join("xavier").join("2026").join("2026-12-15-secret.md"),
+        vault_dir
+            .join("raw")
+            .join("xavier")
+            .join("2026")
+            .join("2026-12-15-secret.md"),
         "# Raw Secret\n\nNEVER_INDEX_RAW_TOKEN_991\n",
     )
     .unwrap();
@@ -143,7 +201,21 @@ fn test_sqlite_wiki_graph_index_locate_and_gaps() {
     assert!(!en_hits.is_empty());
     assert_eq!(en_hits[0].slug, "gauss-law");
     assert!(en_hits[0].links.contains(&"electric-potential".to_string()));
-    assert!(en_hits[0].backlinks.contains(&"electric-potential".to_string()));
+    assert!(en_hits[0]
+        .backlinks
+        .contains(&"electric-potential".to_string()));
+
+    assert_eq!(
+        db.get_wiki_neighbors("GAUSS-LAW").unwrap(),
+        (en_hits[0].links.clone(), en_hits[0].backlinks.clone())
+    );
+    // Long queries can contain a complete tag. Short queries only match in the other direction.
+    let embedded = db.search_wiki_terms(&["前缀旋度后缀".into()], 5).unwrap();
+    assert_eq!(embedded[0].slug, "electric-potential");
+    assert_eq!(embedded[0].score, 4.5);
+    let exact = db.search_wiki_terms(&["POTENTIAL".into()], 5).unwrap();
+    assert_eq!(exact[0].slug, "electric-potential");
+    assert!(exact[0].score >= 8.0);
 
     // Short 2-char CJK query hit
     let cjk_short = db.search_wiki_terms(&["旋度".to_string()], 5).unwrap();
@@ -151,7 +223,9 @@ fn test_sqlite_wiki_graph_index_locate_and_gaps() {
     assert_eq!(cjk_short[0].slug, "electric-potential");
 
     // 4-char CJK trigram hit
-    let cjk_tri = db.search_wiki_terms(&["柱坐标旋度".to_string()], 5).unwrap();
+    let cjk_tri = db
+        .search_wiki_terms(&["柱坐标旋度".to_string()], 5)
+        .unwrap();
     assert!(!cjk_tri.is_empty());
     assert_eq!(cjk_tri[0].slug, "electric-potential");
 
@@ -177,6 +251,120 @@ fn test_sqlite_wiki_graph_index_locate_and_gaps() {
     }])
     .unwrap();
     assert_eq!(db.list_wiki_directory().unwrap().len(), 1);
+    assert!(colib::core::search::find_study_peers(&vault_dir, &db, None, i64::MAX).is_err());
+}
+
+#[test]
+fn test_dashboard_gap_aliases_preserve_links_and_replace_with_real_title() {
+    let tmp = TempDir::new().unwrap();
+    let vault = tmp.path().join("vault");
+    init_vault(&vault).unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let write = |slug: &str, body: &str| {
+        fs::write(vault.join("wiki").join(format!("{slug}.md")), body).unwrap()
+    };
+    write("b", "# 乙\n\n[[green-function|格林核]]");
+    write("a", "# 甲\n\n[[wiki/green-function.md#定义|格林函数]] 和 [[green-function|另一说法]]。\n[[open-problem]] 与 [[other|多行\n文字]]");
+    let dash = rebuild_derived_files(&vault, &db).unwrap();
+    let label = |id: &str| dash.graph.nodes.iter().find(|n| n.id == id).unwrap();
+    let gap = label("gap:green-function");
+    assert_eq!(gap.slug.as_deref(), Some("green-function"));
+    assert_eq!(gap.label, "格林函数");
+    assert!(gap.path.is_none());
+    assert_eq!(gap.meta.as_deref(), Some("被 2 篇引用"));
+    assert_eq!(label("gap:open-problem").label, "open-problem");
+    assert_eq!(label("gap:other").label, "other");
+    assert_eq!(
+        dash.graph
+            .edges
+            .iter()
+            .filter(|e| e.target == gap.id)
+            .count(),
+        2
+    );
+
+    write("green-function", "# 边值问题中的格林函数");
+    let updated = rebuild_derived_files(&vault, &db).unwrap();
+    assert!(!updated.graph.nodes.iter().any(|n| n.id == gap.id));
+    assert!(updated
+        .graph
+        .nodes
+        .iter()
+        .any(|n| { n.label == "边值问题中的格林函数" && n.kind == "concept" }));
+}
+
+#[test]
+fn test_graph_titles_and_legacy_paths_resolve_to_the_same_indexed_slug() {
+    let tmp = TempDir::new().unwrap();
+    let vault = tmp.path().join("vault");
+    init_vault(&vault).unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let first = "# 电势\n\n[[高斯定律]]、[[wiki/Gauss-Law.md#应用|通量]]、[[old/gauss-law]]，参见 [[电势]]。\n[[wiki/INDEX.md]] 和 [[missing|空缺]]。";
+    fs::write(vault.join("wiki/potential.md"), first).unwrap();
+    fs::write(vault.join("wiki/gauss-law.md"), "# 高斯定律").unwrap();
+
+    let dash = rebuild_derived_files(&vault, &db).unwrap();
+    let gaps = db.find_wiki_gaps().unwrap();
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0].slug, "missing");
+    assert_eq!(
+        db.get_wiki_neighbors("potential").unwrap().0,
+        ["gauss-law", "missing"]
+    );
+    assert_eq!(db.get_wiki_neighbors("gauss-law").unwrap().1, ["potential"]);
+    assert_eq!(dash.graph.edges.len(), 2);
+    let graph: Value =
+        serde_json::from_slice(&fs::read(vault.join("graph.json")).unwrap()).unwrap();
+    assert_eq!(graph["nodes"][0]["backlinks"], json!(["wiki/potential.md"]));
+    assert_eq!(
+        fs::read_to_string(vault.join("wiki/potential.md")).unwrap(),
+        first
+    );
+}
+
+#[test]
+fn test_graph_section_links_keep_books_and_subsections_distinct() {
+    let tmp = TempDir::new().unwrap();
+    let vault = tmp.path().join("vault");
+    init_vault(&vault).unwrap();
+    let db = Db::open_in_memory().unwrap();
+    for (slug, citation) in [
+        ("a", "《Griffiths 4e》§1.4.2, p.41"),
+        ("b", "《另一部教材》§1.4.2, p.41"),
+        ("c", "《Griffiths 4e》§1.4.3, p.42"),
+        ("d", "《GRIFFITHS 4e》 § 1.4.2, p.43"),
+        ("e", "《Griffiths 4e》§1.4, p.40"),
+        ("f", "§1.4.2, p.44"),
+        ("g", "§1.4.2, p.45"),
+    ] {
+        fs::write(
+            vault.join("wiki").join(format!("{slug}.md")),
+            format!("---\ncitations:\n- '{citation}'\n---\n\n# {slug}\n"),
+        )
+        .unwrap();
+    }
+    // Legacy notes can have a list citation in the body only.
+    fs::write(
+        vault.join("wiki/h.md"),
+        "# 补充\n\n- [《另一部教材》§1.4.2, p.47]\n",
+    )
+    .unwrap();
+    let dashboard = rebuild_derived_files(&vault, &db).unwrap();
+    let mut links: Vec<_> = dashboard
+        .graph
+        .edges
+        .iter()
+        .filter(|e| e.kind == "section")
+        .map(|e| (e.source.as_str(), e.target.as_str()))
+        .collect();
+    links.sort();
+    assert_eq!(
+        links,
+        vec![
+            ("concept:wiki/a.md", "concept:wiki/d.md"),
+            ("concept:wiki/b.md", "concept:wiki/h.md"),
+        ]
+    );
 }
 
 #[test]
@@ -208,8 +396,8 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
     let _ = git::commit_all(&cfg.vault_dir, "chore: init vault").unwrap();
 
     let db = Db::open(&cfg.db_path).unwrap();
-    let (_, admin_tok) = create_or_rotate_member(&db, "conway", "Conway", true, None).unwrap();
-    let (_, xavier_tok) = create_or_rotate_member(&db, "xavier", "Xavier", false, None).unwrap();
+    let (_, admin_tok) = create_member(&db, "conway", "Conway", true, None).unwrap();
+    let (_, xavier_tok) = create_member(&db, "xavier", "Xavier", false, None).unwrap();
 
     let config = Arc::new(cfg);
     let prompts = Arc::new(PromptStore::new(Some(config.prompts_dir.clone())));
@@ -235,8 +423,20 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .await
         .unwrap();
     assert_eq!(unauth.status(), 401);
+    let unauth = client
+        .post(format!("{base}/mcp"))
+        .header("Content-Type", "application/json")
+        .body("invalid json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        unauth.status(),
+        401,
+        "authenticate before parsing a request"
+    );
 
-    // 2. MCP initialize & tools/list check (4 model + 3 app tools for member; +1 admin for admin)
+    // 2. MCP initialize & tools/list check (5 model + 6 app tools for members, plus admin & app_invite for admins)
     let init_raw = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&xavier_tok)
@@ -273,7 +473,7 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(xavier_tools.len(), 10);
+    assert_eq!(xavier_tools.len(), 11);
     assert!(xavier_tools.contains(&"locate"));
     assert!(xavier_tools.contains(&"read"));
     assert!(xavier_tools.contains(&"commit"));
@@ -283,6 +483,7 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
     assert!(xavier_tools.contains(&"app_focus"));
     assert!(xavier_tools.contains(&"app_pdf_page"));
     assert!(xavier_tools.contains(&"app_open_bounty"));
+    assert!(xavier_tools.contains(&"app_bounty"));
     assert!(xavier_tools.contains(&"app_revert"));
     assert!(!xavier_tools.contains(&"admin"));
 
@@ -296,7 +497,8 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .json()
         .await
         .unwrap();
-    assert_eq!(admin_tools["result"]["tools"].as_array().unwrap().len(), 11);
+    assert_eq!(admin_tools["result"]["tools"].as_array().unwrap().len(), 13);
+    assert!(!xavier_tools.contains(&"app_invite"));
 
     // 3. Commit raw + flat 5-field YAML wiki page + bounty as @xavier
     let long_body = format!(
@@ -320,7 +522,7 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
                     },
                     "wiki_updates": [{
                         "slug": "cylindrical-curl",
-                        "tags": ["柱坐标旋度", "cylindrical curl", "1/s"],
+                        "tags": ["柱坐标旋度", "cylindrical curl", "1/s", "旋度"],
                         "links": ["gauss-law"],
                         "citations": ["《Griffiths 4e》§1.4.2, p.41"],
                         "markdown_body": long_body
@@ -347,13 +549,17 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
     assert!(!commit1.is_empty());
     let raw_path = sc["raw_path"].as_str().unwrap().to_string();
     let raw_url = sc["raw_url"].as_str().unwrap().to_string();
-    let wiki_sha1 = sc["wiki_pages"][0]["base_sha"].as_str().unwrap().to_string();
+    let wiki_sha1 = sc["wiki_pages"][0]["base_sha"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert!(raw_path.starts_with("raw/xavier/"));
     assert!(raw_url.starts_with("https://github.com/telingc/CoVault/blob/main/raw/xavier/"));
     assert_eq!(sc["bounty_id"], "Q-001");
 
     // Verify flat 5-field YAML on disk has NO title/contributors/type/summary
-    let wiki_disk = fs::read_to_string(config.vault_dir.join("wiki").join("cylindrical-curl.md")).unwrap();
+    let wiki_disk =
+        fs::read_to_string(config.vault_dir.join("wiki").join("cylindrical-curl.md")).unwrap();
     assert!(wiki_disk.contains("tags:"));
     assert!(wiki_disk.contains("links:"));
     assert!(wiki_disk.contains("sources:"));
@@ -440,7 +646,7 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
                 "arguments": {
                     "wiki_updates": [{
                         "slug": "new-page",
-                        "tags": ["test"],
+                        "tags": ["test", "source", "原稿", "来源"],
                         "sources": ["raw/nobody/missing.md"],
                         "markdown_body": "# New Page\n\ntext"
                     }]
@@ -472,7 +678,7 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
                     },
                     "wiki_updates": [{
                         "slug": "cylindrical-curl",
-                        "tags": ["柱坐标旋度", "cylindrical curl", "1/s"],
+                        "tags": ["柱坐标旋度", "cylindrical curl", "1/s", "旋度"],
                         "links": ["gauss-law"],
                         "sources": [raw_path.clone()],
                         "citations": ["《Griffiths 4e》§1.4.2, p.41"],
@@ -539,7 +745,10 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .json()
         .await
         .unwrap();
-    assert_eq!(search_res["result"]["structuredContent"]["hits"][0]["slug"], "cylindrical-curl");
+    assert_eq!(
+        search_res["result"]["structuredContent"]["hits"][0]["slug"],
+        "cylindrical-curl"
+    );
 
     // 6. Verify read (with_sources=false vs true) + app_focus + on-demand dashboard(note) + app_raw_note
     let read_light: Value = client
@@ -560,7 +769,10 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
     let read_item = &read_light["result"]["structuredContent"]["items"][0];
     assert_eq!(read_item["sources"].as_array().unwrap().len(), 2);
     assert!(read_item["sources"][0]["markdown"].is_null());
-    assert!(read_item["sources"][0]["url"].as_str().unwrap().contains("github.com/telingc/CoVault"));
+    assert!(read_item["sources"][0]["url"]
+        .as_str()
+        .unwrap()
+        .contains("github.com/telingc/CoVault"));
 
     // Check app_focus sees updated rev when polled since_rev=0
     let focus_res: Value = client
@@ -600,10 +812,12 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .json()
         .await
         .unwrap();
-    assert!(read_full["result"]["structuredContent"]["items"][0]["sources"][0]["markdown"]
-        .as_str()
-        .unwrap()
-        .contains("原始手写推导过程"));
+    assert!(
+        read_full["result"]["structuredContent"]["items"][0]["sources"][0]["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("原始手写推导过程")
+    );
 
     // Verify dashboard(view="note") returns metadata-only raw_sources (lazy!)
     let inspect_res: Value = client
@@ -667,15 +881,14 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .json()
         .await
         .unwrap();
-    assert!(dash_res["result"]["structuredContent"]["members"]
-        .as_array()
-        .unwrap()
-        .len()
-        >= 2);
-    assert_eq!(
-        dash_res["result"]["structuredContent"]["schema_version"],
-        3
+    assert!(
+        dash_res["result"]["structuredContent"]["members"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 2
     );
+    assert_eq!(dash_res["result"]["structuredContent"]["schema_version"], 3);
     assert_eq!(
         dash_res["result"]["structuredContent"]["heatmap"]
             .as_array()
@@ -687,6 +900,7 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .as_array()
         .unwrap()
         .is_empty());
+    assert_eq!(dash_res["result"]["structuredContent"]["can_revert"], true);
     let graph_nodes = dash_res["result"]["structuredContent"]["graph"]["nodes"]
         .as_array()
         .unwrap();
@@ -699,7 +913,11 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
     assert!(dash_res["result"]["content"][0]["text"]
         .as_str()
         .unwrap()
-        .contains("今日 2 人在学"));
+        .starts_with("共学看板"));
+    assert!(!dash_res["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("人在学"));
 
     // Verify explore global entrypoint defaults to mode='global' and supports view='pixel' -> 'explore'
     let explore_res: Value = client
@@ -756,7 +974,9 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .json()
         .await
         .unwrap();
-    let rev_before = focus_before["result"]["structuredContent"]["rev"].as_i64().unwrap_or(0);
+    let rev_before = focus_before["result"]["structuredContent"]["rev"]
+        .as_i64()
+        .unwrap_or(0);
 
     let ui_note_res: Value = client
         .post(format!("{base}/mcp"))
@@ -794,7 +1014,9 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .await
         .unwrap();
     assert_eq!(
-        focus_after["result"]["structuredContent"]["rev"].as_i64().unwrap_or(0),
+        focus_after["result"]["structuredContent"]["rev"]
+            .as_i64()
+            .unwrap_or(0),
         rev_before
     );
 
@@ -839,6 +1061,12 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .await
         .unwrap();
     assert!(open_b_res["result"]["isError"].is_null(), "{open_b_res:?}");
+    let updated_dash = &open_b_res["result"]["structuredContent"]["dashboard"];
+    assert_eq!(updated_dash["can_revert"], false);
+    assert_eq!(updated_dash["viewer_id"], "xavier");
+    assert_eq!(updated_dash["bounties"][0]["gap_slug"], "gauss-law");
+    assert_eq!(updated_dash["latest_receipt"]["text"], "悬赏更新");
+    assert_eq!(updated_dash["latest_receipt"]["member_id"], "xavier");
     assert!(open_b_res["result"]["structuredContent"]["bounty_id"]
         .as_str()
         .unwrap()
@@ -846,9 +1074,18 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
 
     assert_eq!(
         count_distinct_members(&[
-            HeatmapEntry { member_id: "xavier".into(), summary: "note1".into() },
-            HeatmapEntry { member_id: "xavier".into(), summary: "Q-001".into() },
-            HeatmapEntry { member_id: "conway".into(), summary: "note2".into() },
+            HeatmapEntry {
+                member_id: "xavier".into(),
+                summary: "note1".into()
+            },
+            HeatmapEntry {
+                member_id: "xavier".into(),
+                summary: "Q-001".into()
+            },
+            HeatmapEntry {
+                member_id: "conway".into(),
+                summary: "note2".into()
+            },
         ]),
         2
     );
@@ -870,6 +1107,27 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .unwrap();
     let ui_html = ui_res["result"]["contents"][0]["text"].as_str().unwrap();
     assert!(ui_html.contains("CoLib") && ui_html.contains("ui/initialize"));
+
+    let tricky_id = "测试\"id\n{}";
+    let cached = client
+        .post(format!("{base}/mcp/"))
+        .header("mcp-session-id", "xavier-session")
+        .bearer_auth(&xavier_tok)
+        .json(
+            &json!({"jsonrpc":"2.0","id":tricky_id,"method":"resources/read",
+              "params":{"uri":"ui://colib/panel.html"}}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cached.headers()["mcp-session-id"], "xavier-session");
+    assert_eq!(cached.headers()["content-type"], "application/json");
+    let expected = cached.content_length().unwrap();
+    let bytes = cached.bytes().await.unwrap();
+    assert_eq!(expected, bytes.len() as u64);
+    let reply: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(reply["id"], tricky_id);
+    assert_eq!(reply["result"], ui_res["result"]);
 
     // 7. Upload a long 35-page PDF -> cataloged immediately, verify pdf view & slice
     let long_pdf_path = tmp.path().join("griffiths-demo.pdf");
@@ -919,10 +1177,12 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .json()
         .await
         .unwrap();
-    assert!(books_res["result"]["structuredContent"]["books"][0]["download_url"]
-        .as_str()
-        .unwrap()
-        .contains(&format!("/api/books/{book_slug}/pdf")));
+    assert!(
+        books_res["result"]["structuredContent"]["books"][0]["download_url"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("/api/books/{book_slug}/pdf"))
+    );
 
     // Verify GET /api/books/{book_slug}/pdf requires auth and serves valid PDF bytes
     let dl_unauth = client
@@ -993,7 +1253,10 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .join("pdf-cache")
         .join(&book_slug)
         .join("p2.pdf");
-    assert!(cache_file.is_file(), "single-page preview should be cached on disk");
+    assert!(
+        cache_file.is_file(),
+        "single-page preview should be cached on disk"
+    );
 
     // Second preview call hits disk cache seamlessly
     let page_slice_cached: Value = client
@@ -1014,7 +1277,10 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .json()
         .await
         .unwrap();
-    assert_eq!(page_slice_cached["result"]["structuredContent"]["byte_len"], page_bytes.len());
+    assert_eq!(
+        page_slice_cached["result"]["structuredContent"]["byte_len"],
+        page_bytes.len()
+    );
 
     // 8. Admin lint (pure logic) & admin revert (raw preserved)
     let lint_res: Value = client
@@ -1071,8 +1337,11 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
     assert!(ps1.contains("--ssl-no-revoke"));
     let dl_ps1 = fs::read_to_string(skill_dir.join("scripts").join("download.ps1")).unwrap();
     assert!(dl_ps1.contains("--ssl-no-revoke"));
-    assert!(dl_ps1.contains("/api/books/$BookSlug/pdf"));
-    assert!(skill_dir.join("scripts").join("download.sh").is_file());
+    assert!(
+        dl_ps1.contains("EscapeDataString($BookSlug)") && dl_ps1.contains("/api/books/$id/pdf")
+    );
+    let dl_sh = fs::read_to_string(skill_dir.join("scripts").join("download.sh")).unwrap();
+    assert!(dl_sh.contains("/api/books/$(encode_id") && dl_sh.contains("BOOK_SLUG"));
     let skill_md_text = fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
     assert!(!skill_md_text.contains(&xavier_tok));
     assert!(skill_md_text.contains("locate"));
@@ -1090,7 +1359,11 @@ fn test_migrate_flat_wiki() {
     fs::create_dir_all(vault_dir.join("wiki").join("sources")).unwrap();
 
     fs::write(
-        vault_dir.join("raw").join("conway").join("2026").join("2026-12-14-electric-potential.md"),
+        vault_dir
+            .join("raw")
+            .join("conway")
+            .join("2026")
+            .join("2026-12-14-electric-potential.md"),
         "# Electric Potential\n\nLine integral of E is path independent.\n",
     )
     .unwrap();
@@ -1106,13 +1379,17 @@ fn test_migrate_flat_wiki() {
     .unwrap();
 
     let report = migrate_flat_wiki(&vault_dir).unwrap();
-    assert_eq!(report.migrated_pages, vec!["wiki/electric-potential.md".to_string()]);
+    assert_eq!(
+        report.migrated_pages,
+        vec!["wiki/electric-potential.md".to_string()]
+    );
     assert_eq!(report.removed_legacy_files, 1);
     assert_eq!(report.removed_source_wrappers, 1);
     assert!(!vault_dir.join("wiki").join("concepts").exists());
     assert!(!vault_dir.join("wiki").join("sources").exists());
 
-    let migrated = fs::read_to_string(vault_dir.join("wiki").join("electric-potential.md")).unwrap();
+    let migrated =
+        fs::read_to_string(vault_dir.join("wiki").join("electric-potential.md")).unwrap();
     assert!(migrated.contains("raw/conway/2026/2026-12-14-electric-potential.md"));
     assert!(migrated.contains("gauss-law"));
     assert!(!migrated.contains("title:"));
@@ -1134,7 +1411,13 @@ fn test_prompt_store_embedded_and_hot_override() {
     assert!(default_inst.contains("双层引证"));
     assert!(default_inst.contains("中文"));
     assert!(embedded.skill_constitution().contains("中文"));
-    assert!(embedded.skill_init_workflow().contains("pin_to_panel=false"));
+    assert!(embedded.agent_guide().contains("原稿"));
+    assert!(embedded
+        .render_skill_md("test")
+        .contains("references/agent-guide.md"));
+    assert!(embedded
+        .skill_init_workflow()
+        .contains("pin_to_panel=false"));
     assert!(embedded.skill_init_workflow().contains("topology"));
     assert!(embedded.skill_upload_transform().contains("严禁"));
 
@@ -1144,8 +1427,18 @@ fn test_prompt_store_embedded_and_hot_override() {
         "Custom runtime prompt override",
     )
     .unwrap();
+    fs::create_dir_all(tmp.path().join("skill/references")).unwrap();
+    fs::write(
+        tmp.path().join("skill/references/agent-guide.md"),
+        "local guide",
+    )
+    .unwrap();
     let overridden = PromptStore::new(Some(tmp.path().to_path_buf()));
-    assert_eq!(overridden.mcp_instructions(), "Custom runtime prompt override");
+    assert_eq!(overridden.agent_guide(), "local guide");
+    assert_eq!(
+        overridden.mcp_instructions(),
+        "Custom runtime prompt override"
+    );
     assert!(overridden.skill_init_workflow().contains("init"));
 }
 
@@ -1155,7 +1448,7 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
     let cfg = AppConfig::for_test(tmp.path().join("data"));
     init_vault(&cfg.vault_dir).unwrap();
     let db = Db::open(&cfg.db_path).unwrap();
-    let (member, _) = create_or_rotate_member(&db, "conway", "Conway", true, None).unwrap();
+    let (member, _) = create_member(&db, "conway", "Conway", true, None).unwrap();
     let config = Arc::new(cfg);
     let prompts = Arc::new(PromptStore::new(Some(config.prompts_dir.clone())));
     let service = CoreService::new(config, db, prompts);
@@ -1184,6 +1477,19 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
         .unwrap()
         .contains("dashboard"));
 
+    let guide = process_stdio_line(
+        &service, &member, r#"{"jsonrpc":"2.0","id":"guide","method":"tools/call","params":{"name":"locate","arguments":{"view":"guide"}}}"#
+    ).await.unwrap();
+    assert_eq!(
+        guide["result"]["content"][0]["text"],
+        include_str!("../AGENT_GUIDE.md")
+    );
+    assert_eq!(
+        guide["result"]["structuredContent"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(service.get_member_focus(&member.id).unwrap().is_none());
+
     let list_reply = process_stdio_line(
         &service,
         &member,
@@ -1192,7 +1498,7 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
     .await
     .unwrap();
     let tools = list_reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 11);
+    assert_eq!(tools.len(), 13);
 
     let dash_reply = process_stdio_line(
         &service,
@@ -1201,10 +1507,163 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
     )
     .await
     .unwrap();
-    assert_eq!(dash_reply["result"]["structuredContent"]["mode"], "overview");
+    assert_eq!(
+        dash_reply["result"]["structuredContent"]["mode"],
+        "overview"
+    );
+    assert!(dash_reply["result"]["structuredContent"]
+        .get("streak")
+        .is_none());
+    assert!(!dash_reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("连学"));
 
-    let bad_reply = process_stdio_line(&service, &member, "{not json").await.unwrap();
+    // Batch order and IDs survive mixed notifications, a large embedded
+    // resource, an invalid request and a well-formed unknown resource.
+    let batch = json!([
+        {"jsonrpc":"2.0", "method":"notifications/initialized"},
+        {"jsonrpc":"2.0", "id":"map", "method":"resources/read",
+         "params":{"uri":"ui://colib/panel.html"}},
+        {"jsonrpc":"2.0", "id":91, "method":false},
+        {"jsonrpc":"2.0", "id":"missing", "method":"resources/read",
+         "params":{"uri":"ui://colib/absent.html"}},
+        {"jsonrpc":"2.0", "id":92, "method":"ping"}
+    ]);
+    let batch = process_stdio_line(&service, &member, &batch.to_string())
+        .await
+        .unwrap();
+    assert_eq!(batch.as_array().unwrap().len(), 4);
+    assert_eq!(batch[0]["id"], "map");
+    assert!(batch[0].get("error").is_none());
+    assert_eq!(
+        batch[0]["result"]["contents"][0]["text"].as_str().unwrap(),
+        colib::adapters::ui::render_mcp_panel_html()
+    );
+    assert_eq!(batch[1]["id"], 91);
+    assert_eq!(batch[1]["error"]["code"], -32600);
+    assert_eq!(batch[2]["id"], "missing");
+    assert_eq!(batch[2]["error"]["code"], -32602);
+    assert!(batch[2].get("result").is_none());
+    assert_eq!(batch[3], json!({"jsonrpc":"2.0","id":92,"result":{}}));
+
+    let bad_reply = process_stdio_line(&service, &member, "{not json")
+        .await
+        .unwrap();
     assert_eq!(bad_reply["error"]["code"], -32700);
+}
+
+#[tokio::test]
+async fn test_skill_example_and_commit_preflight() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = AppConfig::for_test(tmp.path().join("data"));
+    init_vault(&cfg.vault_dir).unwrap();
+    git::ensure_repo(&cfg.vault_dir, &cfg.git_branch, None).unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let (member, _) = create_member(&db, "xavier", "Xavier", false, None).unwrap();
+    let prompts = Arc::new(PromptStore::embedded());
+    let manual = prompts.skill_upload_transform();
+    let example = manual
+        .split("```json")
+        .nth(1)
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap();
+    let request: Value = serde_json::from_str(example).unwrap();
+    let service = CoreService::new(Arc::new(cfg), db, prompts);
+    let vault = &service.config.vault_dir;
+    let wiki = vault.join("wiki/potential-reference.md");
+
+    // Failed preflight cannot leave a raw archive or a partial Wiki behind.
+    for case in [
+        "missing-raw",
+        "duplicate",
+        "closed-bounty",
+        "stale",
+        "not-h1",
+        "repeated-tags",
+        "missing-sources",
+        "source-parent",
+    ] {
+        let mut bad = request.clone();
+        match case {
+            "missing-raw" => bad["raw"] = Value::Null,
+            "stale" => bad["wiki_updates"][0]["base_sha"] = json!("page-has-been-deleted"),
+            "not-h1" => bad["wiki_updates"][0]["markdown_body"] = json!("intro\n# Title"),
+            "repeated-tags" => {
+                bad["wiki_updates"][0]["tags"] = json!(["电势", "electric", "V", " ELECTRIC "])
+            }
+            "missing-sources" => {
+                bad["raw"] = Value::Null;
+                bad["wiki_updates"][0]["markdown_body"] = json!("# 标题\n\n没有来源");
+                bad["wiki_updates"][0]["sources"] = json!([]);
+            }
+            "source-parent" => bad["wiki_updates"][0]["sources"] = json!(["library/../SHELF.md"]),
+            "duplicate" => bad["wiki_updates"]
+                .as_array_mut()
+                .unwrap()
+                .push(request["wiki_updates"][0].clone()),
+            _ => bad["bounty"] = json!({"action": "solve", "bounty_id": "Q-999"}),
+        }
+        let result = service
+            .commit_knowledge(&member, serde_json::from_value(bad).unwrap())
+            .await;
+        assert!(result.is_err(), "{case}");
+        assert!(!wiki.exists() && !vault.join("raw/xavier").exists());
+    }
+    assert!(!service.db.has_wiki_nodes().unwrap());
+    let first = service
+        .commit_knowledge(&member, serde_json::from_value(request.clone()).unwrap())
+        .await
+        .unwrap();
+    let live = service.dashboard_overview().unwrap();
+    let receipt = live.latest_receipt.unwrap();
+    assert_eq!(Some(receipt.commit_hash), first.commit_hash);
+    let raw1 = first.raw_path.unwrap();
+    let body1 = fs::read_to_string(&wiki).unwrap();
+    assert!(body1.contains(&format!(" · {raw1}]")));
+    assert!(!body1.contains("{{colib:raw-citation}}"));
+    assert!(service.db.has_wiki_nodes().unwrap());
+
+    // The next upload has the same title but must cite its own actual filename.
+    let mut second = request;
+    second["wiki_updates"][0]["slug"] = json!("another-concept");
+    second["raw"]["content"] = json!("Keep {{colib:raw-citation}} literal in raw.");
+    let next = service
+        .commit_knowledge(&member, serde_json::from_value(second).unwrap())
+        .await
+        .unwrap();
+    // The dashboard stored in this commit cannot yet know its own hash.
+    let snapshot_path = vault.join("dashboard-data.json");
+    let snapshot = fs::read_to_string(&snapshot_path).unwrap();
+    let mut live = service.dashboard_overview().unwrap();
+    assert_eq!(
+        live.latest_receipt.as_ref().unwrap().commit_hash,
+        next.commit_hash.unwrap()
+    );
+    assert_eq!(snapshot, fs::read_to_string(&snapshot_path).unwrap());
+    assert!(!snapshot.contains("can_revert"));
+    let today = live.today.clone();
+    let n = live.activities.len();
+    live.today = "2000-01-01".into();
+    live.heatmap.pop();
+    colib::core::vault::refresh_dashboard_activity(&mut live, &service.db).unwrap();
+    assert_eq!(live.today, today);
+    assert_eq!(live.heatmap.len(), 252);
+    assert_eq!(live.heatmap.last().unwrap().date, today);
+    let count = live.activities.len();
+    assert!(count >= n);
+    colib::core::vault::refresh_dashboard_activity(&mut live, &service.db).unwrap();
+    assert_eq!(live.activities.len(), count);
+    let raw2 = next.raw_path.unwrap();
+    assert_ne!(raw1, raw2);
+    let body2 = fs::read_to_string(vault.join("wiki/another-concept.md")).unwrap();
+    assert!(body2.contains(&format!(" · {raw2}]")));
+    assert!(fs::read_to_string(vault.join(raw2))
+        .unwrap()
+        .contains("{{colib:raw-citation}}"));
+    assert_eq!(body1, fs::read_to_string(wiki).unwrap());
 }
 
 #[test]
@@ -1226,7 +1685,7 @@ fn test_export_antigravity_plugin_bundle() {
     let manifest: Value =
         serde_json::from_str(&fs::read_to_string(plugin_dir.join("plugin.json")).unwrap()).unwrap();
     assert_eq!(manifest["name"], "colib");
-    assert_eq!(manifest["version"], "0.3.1");
+    assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest["logo"], "assets/logo.svg");
     assert!(plugin_dir.join("assets").join("logo.svg").is_file());
     assert!(plugin_dir.join("rules").join("AGENTS.md").is_file());
@@ -1249,8 +1708,8 @@ fn test_export_antigravity_plugin_bundle() {
 
     let local_out = tmp.path().join("local");
     let spec = LocalStdioSpec {
-        binary_path: PathBuf::from(r"e:\myspace\apps\colib\target\release\colib.exe"),
-        data_dir: PathBuf::from(r"e:\myspace\apps\colib\data"),
+        binary_path: PathBuf::from(r"C:\example\colib\target\release\colib.exe"),
+        data_dir: PathBuf::from(r"C:\example\colib\data"),
         http_port: Some(3456),
     };
     export_client_pack_with_options(
@@ -1268,7 +1727,7 @@ fn test_export_antigravity_plugin_bundle() {
             .unwrap();
     assert_eq!(
         local_mcp["mcpServers"]["colib"]["command"],
-        r"e:\myspace\apps\colib\target\release\colib.exe"
+        r"C:\example\colib\target\release\colib.exe"
     );
 }
 
@@ -1338,6 +1797,604 @@ fn test_git_commit_and_push_with_bare_remote_rebase() {
             .unwrap()
             .unwrap();
     assert!(!post_rebase_hash.is_empty());
+    let head = std::process::Command::new("git")
+        .args(["rev-parse", "--short", "main"])
+        .current_dir(&bare)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&head.stdout).trim(),
+        post_rebase_hash
+    );
+    assert!(
+        git::commit_and_push(&clone_a, "main", Some(&remote_url), true, "no change")
+            .unwrap()
+            .is_none()
+    );
+    assert!(git::revert_commit(&clone_a, "--help").is_err());
     assert!(clone_a.join("concurrent.md").is_file());
     assert!(clone_a.join("local.md").is_file());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_bounty_shared_claims_rewards_and_agent_review() {
+    use colib::core::db::MemberRecord;
+    async fn action(s: &CoreService, m: &MemberRecord, verb: &str, slug: Option<&str>) -> Value {
+        let req = json!({"jsonrpc":"2.0","id":"bounty","method":"tools/call",
+            "params":{"name":"app_bounty","arguments":{"bounty_id":"Q-002","action":verb,"solution_slug":slug}}});
+        let response = process_stdio_line(s, m, &req.to_string()).await.unwrap();
+        assert!(response.get("result").is_some(), "{response:?}");
+        response["result"].clone()
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let cfg = AppConfig::for_test(tmp.path().join("data"));
+    let vault = &cfg.vault_dir;
+    init_vault(vault).unwrap();
+    git::ensure_repo(vault, &cfg.git_branch, None).unwrap();
+    let file = vault.join("wiki/OPEN_QUESTIONS.md");
+    let old_row =
+        "- [x] **Q-001** | @xavier | 2026-12-15 | solved:@conway | §1 | 旧题 | img:before.png";
+    fs::write(
+        &file,
+        format!("# 问题\n\n保留这行说明\n\n## 待解\n\n## 已解决\n\n{old_row}\n"),
+    )
+    .unwrap();
+    fs::write(vault.join("wiki/potential.md"), "# 电势\n\n$V=0$\n").unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let (first, _) = create_member(&db, "xavier", "Xavier", false, None).unwrap();
+    let (other, _) = create_member(&db, "conway", "Conway", true, None).unwrap();
+    let (third, _) = create_member(&db, "yukawa", "Yukawa", false, None).unwrap();
+    let service = CoreService::new(Arc::new(cfg.clone()), db, Arc::new(PromptStore::embedded()));
+    let unknown_reward = json!({"bounty":{"action":"open","title":"示例","reward":"other"}});
+    assert!(service
+        .commit_knowledge(&first, serde_json::from_value(unknown_reward).unwrap())
+        .await
+        .is_err());
+    let open = json!({"bounty":{
+        "action":"open","title":"求 |E| 的值 | img:并非图片","citation":"示例 | §2\n出处","gap_slug":"field","reward":"coffee"
+    }});
+    let result = service
+        .commit_knowledge(&first, serde_json::from_value(open).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(result.bounty_id.as_deref(), Some("Q-002"));
+    let graph_before = fs::read(vault.join("graph.json")).unwrap();
+    let before = service.bounty_status("Q-002").await.unwrap();
+    assert_eq!(before.citation, "示例 | §2 出处");
+    assert_eq!(before.title, "求 |E| 的值 | img:并非图片");
+    assert!(before.image.is_none());
+    assert_eq!(
+        action(&service, &first, "solve", Some("potential")).await["isError"],
+        true
+    );
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let race = |member: MemberRecord| {
+        let service = service.clone();
+        let barrier = barrier.clone();
+        tokio::spawn(async move {
+            barrier.wait().await;
+            action(&service, &member, "claim", None).await
+        })
+    };
+    let (a, b) = tokio::join!(race(first.clone()), race(other.clone()));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    for response in [&a, &b] {
+        let data = &response["structuredContent"];
+        assert!(data.get("dashboard").is_none());
+        assert!(data["latest_receipt"]["commit_hash"].is_string());
+        assert_eq!(data["bounty"]["id"], "Q-002");
+    }
+    assert!(
+        a["isError"].is_null() && b["isError"].is_null(),
+        "{a:?} {b:?}"
+    );
+    let current = action(&service, &other, "status", None).await;
+    let item = &current["structuredContent"]["bounty"];
+    assert_eq!(item["status"], "claimed");
+    assert_eq!(item["gap_slug"], "field");
+    assert_eq!(item["reward"], "coffee");
+    let names = item["claimants"].as_array().unwrap();
+    assert_eq!(names.len(), 2);
+    assert!(names.contains(&json!("xavier")) && names.contains(&json!("conway")));
+    assert!(current["structuredContent"].get("dashboard").is_none());
+    let claimed = fs::read(&file).unwrap();
+    for (who, verb) in [(&other, "claim"), (&third, "release"), (&first, "solve")] {
+        assert_eq!(
+            action(&service, who, verb, Some("potential")).await["isError"],
+            true
+        );
+    }
+    let review = |slug: &str, resolution: &str| {
+        serde_json::from_value(json!({
+        "bounty":{"action":"solve", "bounty_id":"Q-002", "resolution":resolution, "solution_slug":slug}
+    })).unwrap()
+    };
+    assert!(service
+        .commit_knowledge(&third, review("potential", "无关的成员"))
+        .await
+        .is_err());
+    assert!(service
+        .commit_knowledge(&other, review("missing", "不存在的解答"))
+        .await
+        .is_err());
+    assert!(service
+        .commit_knowledge(&other, review("potential", "   "))
+        .await
+        .is_err());
+    assert_eq!(claimed, fs::read(&file).unwrap());
+    assert!(action(&service, &first, "release", None).await["isError"].is_null());
+    assert_eq!(
+        service.bounty_status("Q-002").await.unwrap().claimants,
+        vec!["conway"]
+    );
+    assert!(action(&service, &other, "release", None).await["isError"].is_null());
+    assert_eq!(service.bounty_status("Q-002").await.unwrap(), before);
+    for actor in [&other, &first] {
+        assert!(action(&service, actor, "claim", None).await["isError"].is_null());
+    }
+    let verdict = "若该区域内 V 恒为零，则 |E| = 0，见 [[potential]]";
+    let req = json!({"jsonrpc":"2.0","id":"agent","method":"tools/call",
+        "params":{"name":"commit","arguments":{"bounty":{"action":"solve","bounty_id":"Q-002","solution_slug":"potential","resolution":verdict}}}});
+    let receipt = process_stdio_line(&service, &other, &req.to_string())
+        .await
+        .unwrap();
+    assert_eq!(
+        receipt["result"]["structuredContent"]["bounty_id"], "Q-002",
+        "{receipt:?}"
+    );
+    let solved = service.bounty_status("Q-002").await.unwrap();
+    assert_eq!(solved.status, "solved");
+    assert_eq!(solved.solved_by.as_deref(), Some("conway"));
+    assert_eq!(solved.resolution.as_deref(), Some(verdict));
+    assert_eq!(solved.reward.as_deref(), Some("coffee"));
+    assert_eq!(solved.claimants, vec!["conway", "xavier"]);
+    assert!(solved.solved_at.is_some());
+    assert_eq!(solved.solution_slug.as_deref(), Some("potential"));
+    let matched = colib::core::search::ListQuery {
+        queries: vec!["@xavier 咖啡".to_string()],
+        ..Default::default()
+    }
+    .bounties(service.list_bounties().unwrap());
+    assert_eq!(matched.total, 1);
+    assert_eq!(matched.items[0].id, "Q-002");
+    assert!(service
+        .dashboard_overview()
+        .unwrap()
+        .bounties
+        .contains(&solved));
+    assert_eq!(
+        action(&service, &third, "claim", None).await["isError"],
+        true
+    );
+    assert!(service
+        .commit_knowledge(&first, review("potential", verdict))
+        .await
+        .is_err());
+    let text = fs::read_to_string(file).unwrap();
+    assert!(text.contains("保留这行说明") && text.contains(old_row));
+    assert!(text.contains("solution:[[potential]]"));
+    assert_eq!(text.matches("**Q-002**").count(), 1);
+    assert_eq!(fs::read(vault.join("graph.json")).unwrap(), graph_before);
+    let snapshot = fs::read_to_string(vault.join("dashboard-data.json")).unwrap();
+    assert!(!snapshot.contains("viewer_id") && !snapshot.contains("can_manage_bounties"));
+}
+
+#[test]
+fn test_universal_kit_is_separate_from_member_credentials_and_honors_prompt_overrides() {
+    use colib::adapters::client_kit::export_kit;
+    use std::io::Read;
+    let dir = TempDir::new().unwrap();
+    let out = dir.path().join("CoLib.zip");
+    let root = dir.path().join("prompts");
+    let overrides = PromptStore::new(Some(root.clone()));
+    fs::create_dir_all(root.join("skill")).unwrap();
+    fs::write(
+        root.join("skill/bounty-review.md"),
+        "核实题号、结论和真实依据",
+    )
+    .unwrap();
+    let secret = format!("clb_xavier_{}", "a".repeat(40));
+    fs::write(dir.path().join("credentials.json"), &secret).unwrap();
+    export_kit(&out, "https://colib.example.com/", &overrides).unwrap();
+    let mut archive = zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
+    let names: Vec<_> = archive.file_names().map(str::to_owned).collect();
+    assert_eq!(names.len(), 6);
+    assert!(!names.iter().any(|name| name.contains("credential")));
+    let mut contents = String::new();
+    archive
+        .by_name("client.json")
+        .unwrap()
+        .read_to_string(&mut contents)
+        .unwrap();
+    let data: Value = serde_json::from_str(&contents).unwrap();
+    assert_eq!(data["url"], "https://colib.example.com");
+    assert_eq!(data["codex"]["name"], "colib");
+    assert_eq!(
+        data["catalog"]["plugins"][0]["source"]["path"],
+        "./plugins/colib"
+    );
+    assert_eq!(
+        data["skill"]["references/bounty-review.md"],
+        "核实题号、结论和真实依据"
+    );
+    assert!(data["skill"]["scripts/inspect-notes.py"].is_string());
+    assert!(data["skill"]["scripts/connection.sh"].is_string());
+    assert!(data["skill"]["SKILL.md"]
+        .as_str()
+        .unwrap()
+        .contains("{{member_id}}"));
+    let digest = colib::core::auth::hash_token(&contents);
+    for name in names {
+        let mut body = String::new();
+        archive
+            .by_name(&name)
+            .unwrap()
+            .read_to_string(&mut body)
+            .unwrap();
+        assert!(!body.contains(&secret));
+        if matches!(name.as_str(), "install.ps1" | "install.py") {
+            assert!(body.contains(&digest));
+        }
+    }
+    drop(archive);
+    let before = fs::read(&out).unwrap();
+    assert!(export_kit(&out, "https://a:b@colib.example.com", &overrides).is_err());
+    fs::write(root.join("skill/bounty-review.md"), &secret).unwrap();
+    assert!(export_kit(&out, "https://colib.example.com", &overrides).is_err());
+    assert_eq!(before, fs::read(out).unwrap());
+}
+
+#[tokio::test]
+async fn test_library_catalog_fast_path_and_invalid_replacement_preserve_original() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = Arc::new(AppConfig::for_test(tmp.path().join("data")));
+    init_vault(&cfg.vault_dir).unwrap();
+    git::ensure_repo(&cfg.vault_dir, &cfg.git_branch, None).unwrap();
+    let db = Db::open(&cfg.db_path).unwrap();
+    let (member, _) = create_member(&db, "xavier", "Xavier", false, None).unwrap();
+    rebuild_derived_files(&cfg.vault_dir, &db).unwrap();
+    let graph = cfg.vault_dir.join("graph.json");
+    let before = fs::read(&graph).unwrap();
+    let service = CoreService::new(cfg.clone(), db, Arc::new(PromptStore::embedded()));
+    let upload = tmp.path().join("upload.tmp");
+    create_sample_pdf(&upload, 3, "Sample");
+    let receipt = service
+        .ingest_uploaded_pdf(
+            &member,
+            &upload,
+            "Field Theory".into(),
+            true,
+            Some("lecture".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.book_slug, "field-theory");
+    let (first, second, third) = tokio::join!(
+        service.slice_pdf_page("field-theory", 2),
+        service.slice_pdf_page("field-theory", 2),
+        service.slice_pdf_page("field-theory", 2)
+    );
+    let slice = first.unwrap();
+    assert_eq!(slice, second.unwrap());
+    assert_eq!(slice, third.unwrap());
+    let cache = cfg.data_dir.join("tmp/pdf-cache/field-theory");
+    assert_eq!(fs::read(cache.join("p2.pdf")).unwrap(), slice);
+    assert!(!cache.join("p2.tmp").exists());
+    let original = service
+        .read_pdf_bytes("field-theory")
+        .await
+        .unwrap()
+        .unwrap();
+    let books = service.dashboard_overview().unwrap().books;
+    assert_eq!(books.len(), 1);
+    assert_eq!(books[0].pages, 3);
+    assert_eq!(books[0].kind, "lecture");
+    assert!(!books[0].updated.is_empty());
+    assert!(fs::read_to_string(cfg.vault_dir.join("library/SHELF.md"))
+        .unwrap()
+        .contains("Field Theory"));
+
+    fs::write(&upload, b"%PDF-1.4 damaged").unwrap();
+    assert!(service
+        .ingest_uploaded_pdf(&member, &upload, "Field Theory".into(), true, None)
+        .await
+        .is_err());
+    assert!(!upload.exists());
+    assert_eq!(
+        original,
+        service
+            .read_pdf_bytes("field-theory")
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    assert_eq!(
+        slice,
+        service.slice_pdf_page("field-theory", 2).await.unwrap()
+    );
+    assert_eq!(
+        service
+            .pdf_view(None, Some("Theory"), Some(2), None)
+            .unwrap()
+            .page,
+        2
+    );
+
+    // A broken, unrelated catalog must not delay or fail a known-ID preview.
+    let broken = cfg.vault_dir.join("library/books/broken");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join("CATALOG.md"), [255, 253, 254]).unwrap();
+    let view = service
+        .pdf_view(Some("field-theory"), None, Some(4), None)
+        .unwrap();
+    assert_eq!(view.page, 3);
+    assert_eq!(view.members.len(), 1);
+    assert_eq!(view.updated, books[0].updated);
+
+    create_sample_pdf(&upload, 1, "Revised");
+    service
+        .ingest_uploaded_pdf(
+            &member,
+            &upload,
+            "Field Theory".into(),
+            true,
+            Some("lecture".into()),
+        )
+        .await
+        .unwrap();
+    assert!(service.slice_pdf_page("field-theory", 2).await.is_err());
+    let updated = service.dashboard_overview().unwrap();
+    assert_eq!(updated.books.len(), 1);
+    assert_eq!(updated.books[0].pages, 1);
+    assert_eq!(before, fs::read(graph).unwrap());
+}
+
+#[tokio::test]
+async fn test_one_markdown_upload_one_quota_and_unchanged_graph() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = AppConfig::for_test(tmp.path().join("data"));
+    cfg.member_hourly_limit = 1;
+    let vault = cfg.vault_dir.clone();
+    init_vault(&vault).unwrap();
+    let db = Db::open(&cfg.db_path).unwrap();
+    let (member, token) = create_member(&db, "student", "Student", false, None).unwrap();
+    assert!(serde_json::to_value(&member)
+        .unwrap()
+        .get("token_hash")
+        .is_none());
+    fs::write(vault.join("wiki/theory.md"), "# 理论\n\n[[待研究]]").unwrap();
+    rebuild_derived_files(&vault, &db).unwrap();
+    let graph = fs::read(vault.join("graph.json")).unwrap();
+    let service = CoreService::new(Arc::new(cfg), db, Arc::new(PromptStore::embedded()));
+    let app = build_router(service.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let note = "    line one\r\n    line two\r\n\r\n# 示例\r\n\r\n结果  \r\n";
+    let upload = || {
+        client.post(format!("{base}/api/upload")).bearer_auth(&token)
+        .header("Content-Type","multipart/form-data; boundary=NoteTest")
+        .body(format!("--NoteTest\r\nContent-Disposition: form-data; name=\"file\"; filename=\"lab.md\"\r\nContent-Type: text/markdown\r\n\r\n{note}\r\n--NoteTest--\r\n")).send()
+    };
+    assert!(service.dashboard_overview().unwrap().activities.is_empty());
+    let response = upload().await.unwrap();
+    assert_eq!(response.status(), 201);
+    let meta: Value = response.json().await.unwrap();
+    let path = meta["raw_path"].as_str().unwrap();
+    assert!(path.starts_with("raw/student/"));
+    assert!(fs::read_to_string(vault.join(path))
+        .unwrap()
+        .ends_with(note));
+    assert_eq!(
+        service.read_raw_note_on_demand(path).unwrap().markdown,
+        note
+    );
+    assert!(service
+        .read_raw_note_on_demand("raw/../.git/config")
+        .is_err());
+    assert_eq!(
+        service.dashboard_overview().unwrap().activities[0]
+            .target_path
+            .as_deref(),
+        Some(path)
+    );
+    assert_eq!(upload().await.unwrap().status(), 429);
+    assert_eq!(fs::read(vault.join("graph.json")).unwrap(), graph);
+    let dashboard_path = vault.join("dashboard-data.json");
+    let mut external: Value = serde_json::from_slice(&fs::read(&dashboard_path).unwrap()).unwrap();
+    external["activities"][0]["summary"] = json!("外部刷新后的活动");
+    fs::write(dashboard_path, external.to_string()).unwrap();
+    assert_eq!(
+        service.dashboard_overview().unwrap().activities[0].summary,
+        "外部刷新后的活动"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn test_large_pdf_streaming_and_cancelled_uploads() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = Arc::new(AppConfig::for_test(tmp.path().join("data")));
+    init_vault(&cfg.vault_dir).unwrap();
+    git::ensure_repo(&cfg.vault_dir, &cfg.git_branch, None).unwrap();
+    let db = Db::open(&cfg.db_path).unwrap();
+    let (_, token) = create_member(&db, "conway", "Conway", true, None).unwrap();
+    let service = CoreService::new(cfg.clone(), db, Arc::new(PromptStore::embedded()));
+    let app = build_router(service.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let request = |body: Vec<u8>| {
+        client
+            .post(format!("{base}/api/upload"))
+            .bearer_auth(&token)
+            .header(
+                "Content-Type",
+                "multipart/form-data; boundary=ColibBoundary",
+            )
+            .body(body)
+            .send()
+    };
+
+    let path = tmp.path().join("stream.pdf");
+    create_sample_pdf(&path, 8, &"Example ".repeat(2600));
+    let bytes = fs::read(&path).unwrap();
+    assert!(bytes.len() > 128 * 1024);
+    let header="--ColibBoundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"course.pdf\"\r\nContent-Type: application/pdf\r\n\r\n";
+    let mut file = header.as_bytes().to_vec();
+    file.extend(&bytes);
+    let title = r#"波动讲义 "第一课" 与 \nabla"#;
+    let end=format!("\r\n--ColibBoundary\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n{title}\r\n--ColibBoundary\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\nlecture\r\n--ColibBoundary--\r\n");
+    let mut truncated = file.clone();
+    truncated.extend_from_slice(
+        b"\r\n--ColibBoundary\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nbroken",
+    );
+    assert!(request(truncated).await.unwrap().status().is_client_error());
+    let mut duplicate = file.clone();
+    duplicate.extend_from_slice(b"\r\n");
+    duplicate.extend(&file);
+    duplicate.extend_from_slice(end.as_bytes());
+    assert_eq!(request(duplicate).await.unwrap().status(), 400);
+    let tmp_dir = cfg.data_dir.join("tmp");
+    let leftovers = || {
+        fs::read_dir(&tmp_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("upload-"))
+            .count()
+    };
+    assert_eq!(leftovers(), 0);
+    assert!(service.list_books().unwrap().is_empty());
+
+    file.extend_from_slice(end.as_bytes());
+    let resp = request(file).await.unwrap();
+    assert_eq!(resp.status(), 201);
+    let result: Value = resp.json().await.unwrap();
+    let id = result["book_slug"].as_str().unwrap();
+    let books = service.list_books().unwrap();
+    assert_eq!(books[0].title, title);
+    assert_eq!(books[0].kind, "lecture");
+    assert!(chrono::DateTime::parse_from_rfc3339(&books[0].updated).is_ok());
+    assert_eq!(leftovers(), 0);
+
+    let url = format!("{base}/api/books/{id}/pdf");
+    let head = client.head(&url).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(head.status(), 200);
+    assert_eq!(head.headers()["content-length"], bytes.len().to_string());
+    let saved = client.get(&url).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(saved.content_length(), Some(bytes.len() as u64));
+    assert_eq!(saved.headers()["cache-control"], "private, no-store");
+    assert_eq!(saved.bytes().await.unwrap().as_ref(), bytes);
+    server.abort();
+}
+
+#[tokio::test]
+async fn test_catalogue_paging_qualified_search_and_detail_targets_are_read_only() {
+    use colib::core::vault::write_book_catalog;
+    let tmp = TempDir::new().unwrap();
+    let cfg = Arc::new(AppConfig::for_test(tmp.path().join("data")));
+    init_vault(&cfg.vault_dir).unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let (user, _) = create_member(&db, "xavier", "Xavier", false, None).unwrap();
+    let mut log = String::from("# 悬赏\n\n## 待解\n\n");
+    for n in 1..=25 {
+        write_book_catalog(
+            &cfg.vault_dir,
+            &format!("field-{n:02}"),
+            &format!("电磁学讲义 第{n:02}讲"),
+            "xavier",
+            20,
+            "lecture",
+            &[],
+        )
+        .unwrap();
+        log.push_str(&format!(
+            "- [ ] **Q-{n:03}** | @conway | 2026-12-13 | 讲义 {n} | 问题 {n}，请参考 Q-012\n"
+        ));
+    }
+    let path = cfg.vault_dir.join("wiki/OPEN_QUESTIONS.md");
+    fs::write(&path, &log).unwrap();
+    rebuild_derived_files(&cfg.vault_dir, &db).unwrap();
+    // A single corrupt unrelated source is never needed for queries against the saved catalogue.
+    let broken = cfg.vault_dir.join("library/books/broken");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join("CATALOG.md"), [0xff]).unwrap();
+    let service = CoreService::new(cfg.clone(), db, Arc::new(PromptStore::embedded()));
+    let rpc = |name: &str, args: Value| {
+        let line=json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}).to_string();
+        let (s, u) = (service.clone(), user.clone());
+        async move { process_stdio_line(&s, &u, &line).await.unwrap()["result"].clone() }
+    };
+    let all = rpc("locate", json!({"view":"books"})).await;
+    assert_eq!(
+        all["structuredContent"]["books"].as_array().unwrap().len(),
+        25
+    );
+    let first = rpc(
+        "locate",
+        json!({"view":"books","queries":["Lecture","电动力学"]}),
+    )
+    .await;
+    let first = &first["structuredContent"];
+    assert_eq!(first["books"].as_array().unwrap().len(), 8);
+    assert_eq!(first["total"], 25);
+    assert_eq!(first["next_offset"], 8);
+    let second = rpc(
+        "locate",
+        json!({"view":"books","queries":["LECTURE"],"offset":first["next_offset"],"limit":2}),
+    )
+    .await;
+    assert_eq!(second["structuredContent"]["books"][0]["id"], "field-09");
+    assert_eq!(second["structuredContent"]["next_offset"], 10);
+    let empty = rpc("locate", json!({"view":"books","queries":["无关书目"]})).await;
+    assert_eq!(empty["structuredContent"]["total"], 0);
+    assert!(empty["structuredContent"]["next_offset"].is_null());
+
+    let mixed = rpc(
+        "locate",
+        json!({"view":"books","queries":["ＦＩＥＬＤ－０９ 电磁学 课件 @xavier"]}),
+    )
+    .await;
+    assert_eq!(mixed["structuredContent"]["total"], 1);
+    assert_eq!(mixed["structuredContent"]["books"][0]["id"], "field-09");
+    let one = rpc("locate", json!({"view":"bounties","queries":["q-012"]})).await;
+    assert_eq!(one["structuredContent"]["total"], 1);
+    assert_eq!(one["structuredContent"]["bounties"][0]["id"], "Q-012");
+    let reply = rpc("dashboard", json!({"view":"bounties","bounty_id":"q-012"})).await;
+    assert_eq!(reply["structuredContent"]["focus_bounty_id"], "Q-012");
+    assert_eq!(reply["structuredContent"]["mode"], "bounties");
+    let none = rpc("dashboard", json!({"view":"bounties","bounty_id":"Q-099"})).await;
+    assert_eq!(none["isError"], true);
+    let lib = rpc(
+        "dashboard",
+        json!({"view":"library","query":" 电磁学 讲义 "}),
+    )
+    .await;
+    assert_eq!(lib["structuredContent"]["mode"], "library");
+    assert_eq!(lib["structuredContent"]["search_query"], "电磁学 讲义");
+    let summary = rpc("dashboard", json!({"view":"overview"})).await;
+    assert!(summary["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("25 份馆藏"));
+    assert!(!summary["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("第25讲"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), log);
+    assert!(service.get_member_focus("xavier").unwrap().is_none());
+
+    let today = chrono::Utc::now().date_naive().to_string();
+    fs::write(&path,format!("- [x] **Q-099** | @conway | 2020-01-05 | solved:@xavier | claimed:@xavier,@yukawa | solved_at:{today}T10:00:00Z | review:教材第三节 |  | 静电唯一性问题\n")).unwrap();
+    let topics = service.find_study_peers(Some("静电唯一性"), 7).unwrap();
+    assert_eq!(topics.len(), 1);
+    assert_eq!(topics[0].peers.len(), 1);
+    let reviewer = &topics[0].peers[0];
+    assert_eq!(reviewer.member_id, "xavier");
+    assert_eq!(reviewer.last_active, today);
+    assert_eq!(reviewer.recent_items, ["已验收 Q-099"]);
 }

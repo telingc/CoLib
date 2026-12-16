@@ -1,315 +1,308 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import * as pdfjsLib from "pdfjs-dist";
-import * as pdfjsWorker from "pdfjs-dist/build/pdf.worker.mjs";
-import {
-  ArrowLeft,
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  ZoomIn,
-  ZoomOut,
-} from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Download, ZoomIn, ZoomOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PdfSheet } from "@/components/PdfSheet";
+import { useReadingGestures } from "@/components/useReadingGestures";
+import { markPage } from "@/lib/bookmark";
+import { pdfFlow } from "@/lib/pdfFlow";
+import { createPdfSlices } from "@/lib/pdfSlices";
 import type { PdfViewPayload } from "@/lib/types";
-
-// Register in-memory worker handler so pdfjs runs cleanly under strict `default-src 'none'` CSP
-(globalThis as { pdfjsWorker?: unknown }).pdfjsWorker = pdfjsWorker;
+import "./pdf.css";
 
 interface PdfViewerProps {
   payload: PdfViewPayload;
+  viewerId?: string;
   fetchPage: (bookSlug: string, page: number) => Promise<string>;
   canGoBack: boolean;
   onBack: () => void;
   onDownloadBook?: (bookSlug: string) => void;
 }
 
-function base64ToUint8Array(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  return bytes;
+export function PdfViewer(props: PdfViewerProps) {
+  const { book_slug, updated, page } = props.payload;
+  return <BookReader key={JSON.stringify([book_slug, updated, page, props.viewerId])} {...props} />;
 }
 
-export function PdfViewer({
+function BookReader({
   payload,
+  viewerId,
   fetchPage,
   canGoBack,
   onBack,
   onDownloadBook,
 }: PdfViewerProps) {
-  const [page, setPage] = useState<number>(payload.page || 1);
-  const [pageInput, setPageInput] = useState<string>(String(payload.page || 1));
-  const [zoom, setZoom] = useState<number>(1.0);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
+  const { book_slug: slug, title, updated, chapters } = payload;
+  const total = Math.max(1, payload.total_pages || 1);
+  const initial = Math.max(1, Math.min(total, payload.page || 1));
+  const slices = useMemo(() => createPdfSlices((n) => fetchPage(slug, n)), [slug, fetchPage]);
+  const viewport = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(1);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [ratios, setRatios] = useState(() => new Map<number, number>());
+  const measure = useCallback((n: number, ratio: number) => {
+    if (Number.isFinite(ratio) && ratio > 0)
+      setRatios((old) => (old.get(n) === ratio ? old : new Map(old).set(n, ratio)));
+  }, []);
+  const onRead = useCallback(
+    (n: number) => markPage(viewerId, slug, total, n, updated),
+    [viewerId, slug, total, updated],
+  );
+  const flow = useMemo(() => pdfFlow(total, size, zoom, ratios), [total, size, zoom, ratios]);
+  const [range, setRange] = useState({ current: initial, start: initial, end: initial });
+  const { current: page } = range;
+  const [draft, setDraft] = useState<string | null>(null);
+  const cancel = useRef(false);
 
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-  const cacheRef = useRef<Map<string, Uint8Array>>(new Map());
-
-  useEffect(() => {
-    setPage(payload.page || 1);
-    setPageInput(String(payload.page || 1));
-  }, [payload.book_slug, payload.page]);
-
-  const activeChapter = useMemo(
-    () =>
-      (payload.chapters || []).find(
-        (c) => page >= c.start_page && page <= c.end_page,
-      ),
-    [payload.chapters, page],
+  // Keep the visible document point fixed across resize, zoom and late
+  // measurements of pages above. Native scroll anchoring is off in this port.
+  const anchor = useRef({ page: initial, offset: 0, center: 0.5 });
+  const sync = useCallback(
+    (el: HTMLDivElement) => {
+      const y = Math.max(0, el.scrollTop);
+      const n = flow.pageAt(y);
+      anchor.current = {
+        page: n,
+        offset: (y - flow.top(n)) / flow.pageHeight(n),
+        center: (el.scrollLeft + el.clientWidth / 2) / flow.contentWidth,
+      };
+      const next = flow.windowAt(y);
+      setRange((old) =>
+        old.current === next.current && old.start === next.start && old.end === next.end
+          ? old
+          : next,
+      );
+    },
+    [flow],
   );
 
-  useEffect(() => {
-    let cancelled = false;
-    let activeRender: { cancel?: () => void } | null = null;
-
-    async function loadAndDraw() {
-      setLoading(true);
-      setError(null);
-      try {
-        const key = `${payload.book_slug}:${page}`;
-        let bytes = cacheRef.current.get(key);
-        if (!bytes) {
-          const b64 = await fetchPage(payload.book_slug, page);
-          if (cancelled) return;
-          bytes = base64ToUint8Array(b64);
-          cacheRef.current.set(key, bytes);
-        }
-
-        const loadingTask = pdfjsLib.getDocument({
-          data: bytes.slice(),
-          useSystemFonts: true,
-        });
-        const doc = await loadingTask.promise;
-        if (cancelled) {
-          void doc.cleanup();
-          void loadingTask.destroy();
-          return;
-        }
-        const pdfPage = await doc.getPage(1);
-        if (cancelled) {
-          void doc.cleanup();
-          void loadingTask.destroy();
-          return;
-        }
-
-        const canvas = canvasRef.current;
-        if (!canvas) {
-          void doc.cleanup();
-          void loadingTask.destroy();
-          return;
-        }
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          void doc.cleanup();
-          void loadingTask.destroy();
-          return;
-        }
-
-        const containerWidth = Math.max(
-          (wrapRef.current?.clientWidth || 340) - 16,
-          260,
-        );
-        const baseViewport = pdfPage.getViewport({ scale: 1 });
-        const fitScale = (containerWidth / baseViewport.width) * zoom;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const viewport = pdfPage.getViewport({ scale: fitScale });
-
-        canvas.width = Math.floor(viewport.width * dpr);
-        canvas.height = Math.floor(viewport.height * dpr);
-        canvas.style.width = `${Math.floor(viewport.width)}px`;
-        canvas.style.height = `${Math.floor(viewport.height)}px`;
-
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        const task = pdfPage.render({ canvasContext: ctx, canvas, viewport });
-        activeRender = task;
-        await task.promise;
-        void doc.cleanup();
-        void loadingTask.destroy();
-        if (!cancelled) setLoading(false);
-      } catch (e) {
-        if (!cancelled) {
-          setError(e instanceof Error ? e.message : String(e));
-          setLoading(false);
-        }
-      }
+  useLayoutEffect(() => {
+    const el = viewport.current!;
+    if (document.activeElement === document.body) el.focus({ preventScroll: true });
+    function resize() {
+      const width = el.clientWidth,
+        height = el.clientHeight;
+      if (width && height)
+        setSize((old) => (old.width === width && old.height === height ? old : { width, height }));
     }
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
-    void loadAndDraw();
+  useLayoutEffect(() => {
+    const el = viewport.current;
+    if (!size.width || !el) return;
+    const { page, offset, center } = anchor.current;
+    el.scrollTop = flow.top(page) + offset * flow.pageHeight(page);
+    el.scrollLeft = center * flow.contentWidth - size.width / 2;
+    sync(el);
+  }, [size, flow, sync]);
 
-    return () => {
-      cancelled = true;
-      try {
-        activeRender?.cancel?.();
-      } catch {
-        // Ignore cancellation races
-      }
-    };
-  }, [payload.book_slug, page, zoom, fetchPage]);
-
-  const goPage = (next: number) => {
-    const clamped = Math.max(1, Math.min(payload.total_pages, next));
-    setPage(clamped);
-    setPageInput(String(clamped));
-  };
+  function goPage(next: number) {
+    const el = viewport.current;
+    if (!el) return;
+    const index = Math.min(total, Math.max(1, next));
+    el.scrollTo({ top: flow.top(index), left: 0, behavior: "instant" });
+    sync(el);
+    setDraft(null);
+  }
+  useReadingGestures(viewport, (direction) => {
+    const next = page + direction;
+    if (next >= 1 && next <= total) goPage(next);
+  });
+  function commit() {
+    const value = draft?.normalize("NFKC").trim();
+    if (value && /^\d+$/.test(value)) goPage(Number(value));
+    setDraft(null);
+  }
+  const chapter = chapters?.find((c) => page >= c.start_page && page <= c.end_page);
+  const turnTitle = "滚动连续阅读，左右轻扫或用方向键翻页";
 
   return (
-    <Card className="mx-auto w-full max-w-4xl gap-0 overflow-hidden py-0 shadow-xs">
-      <CardHeader className="border-b px-3.5 py-2.5">
-        <CardTitle className="flex items-center justify-between gap-2 text-xs font-semibold sm:text-sm">
-          <div className="flex min-w-0 items-center gap-2">
-            {canGoBack && (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label="返回看板"
-                onClick={onBack}
-              >
-                <ArrowLeft className="size-3.5" />
-              </Button>
-            )}
-            <span className="truncate">{payload.title}</span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            {onDownloadBook && (
-              <Button
-                variant="outline"
-                size="xs"
-                className="h-6 gap-1 px-2 text-[11px]"
-                onClick={() => onDownloadBook(payload.book_slug)}
-              >
-                <Download className="size-3" />
-                下载整本
-              </Button>
-            )}
-            <Badge variant="secondary" className="font-mono text-[10px] tabular-nums">
-              p.{page}/{payload.total_pages}
-            </Badge>
-          </div>
-        </CardTitle>
-      </CardHeader>
-
-      <CardContent className="space-y-2.5 p-3">
-        {/* Navigation + Zoom */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1">
+    <div className="pdf-reader mx-auto w-full min-w-0 max-w-4xl space-y-3">
+      <div className="flex min-w-0 items-center">
+        {canGoBack && (
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            className="-ml-1.5 mr-1 text-muted-foreground"
+            aria-label="返回"
+            title="返回"
+            onClick={onBack}
+          >
+            <ArrowLeft />
+          </Button>
+        )}
+        <h1 className="min-w-0 flex-1 truncate text-lg font-semibold tracking-tight" title={title}>
+          {title}
+        </h1>
+        {onDownloadBook && (
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            className="ml-1 text-muted-foreground"
+            aria-label="下载整本"
+            title="下载整本"
+            onClick={() => onDownloadBook(slug)}
+          >
+            <Download />
+          </Button>
+        )}
+      </div>
+      <div className="panel-surface overflow-hidden rounded-xl border">
+        <div className="pdf-toolbar flex flex-wrap items-center justify-between gap-1 border-b px-2 py-1.5 text-muted-foreground">
+          <div className="inline-flex items-center">
             <Button
-              variant="outline"
-              size="icon-xs"
+              variant="ghost"
+              size="icon-sm"
+              title="上一页 (←)"
               aria-label="上一页"
               disabled={page <= 1}
               onClick={() => goPage(page - 1)}
             >
-              <ChevronLeft className="size-3.5" />
+              <ChevronLeft />
             </Button>
             <form
-              className="flex items-center gap-1"
+              className="flex items-center gap-1 text-xs tabular-nums"
+              title={turnTitle}
               onSubmit={(ev) => {
                 ev.preventDefault();
-                const parsed = Number.parseInt(pageInput, 10);
-                if (!Number.isNaN(parsed)) goPage(parsed);
+                commit();
+                cancel.current = true;
+                viewport.current?.focus({ preventScroll: true });
               }}
             >
               <input
                 type="text"
                 inputMode="numeric"
                 aria-label="页码"
-                value={pageInput}
-                onChange={(e) => setPageInput(e.target.value)}
-                onBlur={() => {
-                  const parsed = Number.parseInt(pageInput, 10);
-                  if (!Number.isNaN(parsed)) goPage(parsed);
-                  else setPageInput(String(page));
+                autoComplete="off"
+                className="h-7 rounded-md border bg-background px-1 text-center text-[13px] text-foreground tabular-nums"
+                style={{ width: Math.max(4, String(total).length + 2) + "ch" }}
+                value={draft ?? String(page)}
+                onChange={(e) => setDraft(e.currentTarget.value)}
+                onFocus={(e) => {
+                  cancel.current = false;
+                  e.currentTarget.select();
                 }}
-                className="h-6 w-12 rounded-md border bg-background px-1.5 text-center font-mono text-[11px] tabular-nums"
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    cancel.current = true;
+                    setDraft(null);
+                    viewport.current?.focus({ preventScroll: true });
+                  }
+                }}
+                onBlur={() => {
+                  if (!cancel.current) commit();
+                  cancel.current = false;
+                }}
               />
-              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                / {payload.total_pages}
-              </span>
+              <span>/ {total}</span>
             </form>
             <Button
-              variant="outline"
-              size="icon-xs"
+              variant="ghost"
+              size="icon-sm"
+              title="下一页 (→)"
               aria-label="下一页"
-              disabled={page >= payload.total_pages}
+              disabled={page >= total}
               onClick={() => goPage(page + 1)}
             >
-              <ChevronRight className="size-3.5" />
+              <ChevronRight />
             </Button>
           </div>
-
-          <div className="flex items-center gap-1">
+          {!!chapters?.length && (
+            <select
+              className="pdf-chapters h-8 min-w-0 flex-1 truncate rounded-md bg-transparent px-1.5 text-xs"
+              aria-label="书签跳转"
+              value={chapter?.num ?? ""}
+              onChange={(e) => {
+                const ch = chapters.find((c) => c.num === Number(e.currentTarget.value));
+                if (ch) goPage(ch.start_page);
+              }}
+            >
+              <option value="" disabled>
+                跳至章节
+              </option>
+              {chapters.map((ch) => (
+                <option key={ch.num} value={ch.num}>
+                  {ch.title} (pp.{ch.start_page}-{ch.end_page})
+                </option>
+              ))}
+            </select>
+          )}
+          <div className="inline-flex items-center">
             <Button
               variant="ghost"
-              size="icon-xs"
+              size="icon-sm"
+              title="缩小"
               aria-label="缩小"
+              disabled={zoom <= 0.7}
               onClick={() => setZoom((z) => Math.max(0.7, +(z - 0.15).toFixed(2)))}
             >
-              <ZoomOut className="size-3.5" />
+              <ZoomOut />
             </Button>
-            <span className="w-10 text-center font-mono text-[11px] text-muted-foreground tabular-nums">
-              {Math.round(zoom * 100)}%
-            </span>
             <Button
               variant="ghost"
-              size="icon-xs"
-              aria-label="放大"
-              onClick={() => setZoom((z) => Math.min(2.0, +(z + 0.15).toFixed(2)))}
+              size="xs"
+              aria-label="恢复适合页宽"
+              title="恢复适合页宽"
+              onClick={() => setZoom(1)}
+              className="w-10 px-0 text-xs font-normal tabular-nums"
             >
-              <ZoomIn className="size-3.5" />
+              {Math.round(zoom * 100)}%
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              title="放大"
+              aria-label="放大"
+              disabled={zoom >= 2}
+              onClick={() => setZoom((z) => Math.min(2, +(z + 0.15).toFixed(2)))}
+            >
+              <ZoomIn />
             </Button>
           </div>
         </div>
-
-        {payload.chapters && payload.chapters.length > 0 && (
-          <select
-            aria-label="书签跳转"
-            value={activeChapter?.num ?? ""}
-            onChange={(e) => {
-              const num = Number.parseInt(e.target.value, 10);
-              const ch = payload.chapters.find((c) => c.num === num);
-              if (ch) goPage(ch.start_page);
-            }}
-            className="h-7 w-full rounded-md border bg-background px-2 text-xs"
-          >
-            {payload.chapters.map((ch) => (
-              <option key={ch.num} value={ch.num}>
-                {ch.title} (pp.{ch.start_page}-{ch.end_page})
-              </option>
-            ))}
-          </select>
-        )}
-
-        {/* Rendered PDF Page Canvas */}
         <div
-          ref={wrapRef}
-          className="relative min-h-[260px] overflow-auto rounded-lg border bg-muted/40 p-2 text-center"
+          ref={viewport}
+          tabIndex={0}
+          role="region"
+          aria-label={"第 " + page + " 页，" + turnTitle + "，放大后可平移"}
+          aria-keyshortcuts="ArrowLeft ArrowRight PageUp PageDown"
+          className="reading-body pdf-viewport"
+          data-fit={flow.contentWidth <= size.width}
+          onScroll={(e) => sync(e.currentTarget)}
         >
-          {loading && (
-            <div className="py-12 font-mono text-xs text-muted-foreground">
-              加载第 {page} 页…
+          {size.width > 0 && (
+            <div
+              className="relative"
+              style={{ width: flow.contentWidth, height: flow.contentHeight }}
+            >
+              {Array.from({ length: range.end - range.start + 1 }, (_, i) => {
+                const n = range.start + i;
+                return (
+                  <PdfSheet
+                    key={n}
+                    page={n}
+                    current={page === n}
+                    title={title}
+                    width={flow.width}
+                    height={flow.pageHeight(n)}
+                    top={flow.top(n)}
+                    slices={slices}
+                    onMeasure={measure}
+                    onRead={onRead}
+                  />
+                );
+              })}
             </div>
           )}
-          {error && (
-            <div className="py-8 text-xs text-destructive">
-              PDF 渲染失败：{error}
-            </div>
-          )}
-          <canvas
-            ref={canvasRef}
-            className={
-              loading || error
-                ? "hidden"
-                : "mx-auto block rounded-sm bg-white shadow-xs"
-            }
-          />
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   );
 }

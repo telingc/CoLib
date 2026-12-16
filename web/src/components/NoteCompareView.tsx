@@ -1,35 +1,56 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  ArrowLeft,
-  BookOpen,
-  Download,
-  ExternalLink,
-  FileText,
-  Loader2,
-  Sparkles,
-} from "lucide-react";
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { ArrowLeft, ChevronDown, Columns2, Download, List } from "lucide-react";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
-import { Badge } from "@/components/ui/badge";
+import { CitationLink, NoteMenu, SourceChoice } from "@/components/NoteTools";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { citedBook } from "@/lib/citations";
+import type { GraphLayout } from "@/lib/graphLayout";
 import type {
-  DashboardMember,
+  BookSummary,
+  DashboardGraphNode,
   InspectPayload,
   PolishedNoteView,
   RawNoteView,
   RawSourceMeta,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useReadingGestures } from "./useReadingGestures";
+import "./note.css";
 
+type Side = "polished" | "raw";
+export type RawResult = { note?: RawNoteView; error?: string };
+export interface NotePlace {
+  section?: string;
+  offsets: Map<string, number>;
+  side?: Side;
+  source?: string;
+  compare?: boolean;
+}
 interface NoteCompareViewProps {
   payload: InspectPayload;
+  layout?: GraphLayout;
+  books: BookSummary[];
+  place: NotePlace;
   isDark: boolean;
   canGoBack: boolean;
+  allowCompare?: boolean;
+  allowGaps?: boolean;
   onBack: () => void;
-  onSelectRelated?: (path: string) => void;
-  onOpenPdf?: (bookSlug: string, page?: number) => void;
-  onFetchRaw?: (path: string) => Promise<RawNoteView>;
-  onOpenExternal?: (url: string) => void;
+  onSelectRelated: (path: string, section?: string) => void;
+  onOpenPdf: (bookSlug: string, page?: number) => void;
+  rawNotes: Map<string, RawResult>;
+  requestRaw: (path: string) => void;
+  onOpenExternal: (url: string) => void;
+  onAttachContext?: (label: string, text: string) => void;
 }
 
 function downloadMarkdownFile(filename: string, content: string) {
@@ -48,438 +69,483 @@ function buildPolishedDownloadContent(
   polished: PolishedNoteView,
   rawSources: RawSourceMeta[],
 ): string {
-  const lines = ["---"];
-  if (polished.tags?.length) {
-    lines.push(`tags: [${polished.tags.join(", ")}]`);
-  }
-  if (polished.links?.length) {
-    lines.push(`links: [${polished.links.join(", ")}]`);
-  }
-  if (rawSources.length) {
-    lines.push("sources:");
-    for (const s of rawSources) {
-      lines.push(`  - ${s.path}`);
-    }
-  }
-  if (polished.citations?.length) {
-    lines.push("citations:");
-    for (const c of polished.citations) {
-      lines.push(`  - "${c.replace(/"/g, '\\"')}"`);
-    }
-  }
-  if (polished.updated) {
-    lines.push(`updated: ${polished.updated}`);
-  }
-  lines.push("---", "", polished.markdown.trim(), "");
+  // JSON arrays are valid YAML flow sequences and preserve quotes, commas and symbols.
+  const lines = [
+    "---",
+    "tags: " + JSON.stringify(polished.tags ?? []),
+    "links: " + JSON.stringify(polished.links ?? []),
+    "sources: " + JSON.stringify(rawSources.map((source) => source.path)),
+    "citations: " + JSON.stringify(polished.citations ?? []),
+    "updated: " + JSON.stringify(polished.updated ?? ""),
+    "---",
+    "",
+    polished.markdown.trim(),
+    "",
+  ];
   return lines.join("\n");
+}
+
+// Build the outline from rendered headings, so fenced examples, duplicate
+// headings and formatted titles follow the Markdown parser exactly.
+function scrollToSection(el: HTMLElement, heading?: HTMLElement) {
+  el.scrollTop = heading
+    ? heading.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 12
+    : 0;
+}
+
+function NotePane({
+  path,
+  markdown,
+  slug,
+  place,
+  toolbar,
+  placeholder,
+  onWiki,
+  onOpenExternal,
+  visible,
+  turn,
+  label,
+  section,
+}: Pick<NoteCompareViewProps, "onOpenExternal" | "place"> & {
+  path: string;
+  markdown?: string;
+  slug?: string;
+  section?: string;
+  visible: boolean;
+  turn?: (direction: -1 | 1) => void;
+  label: string;
+  toolbar: ReactNode;
+  placeholder?: ReactNode;
+  onWiki: (slug: string, section?: string) => void;
+}) {
+  const body = useRef<HTMLDivElement>(null);
+  useReadingGestures(body, turn, visible);
+  const [headings, setHeadings] = useState<HTMLElement[]>([]);
+  const selectWiki = useCallback(
+    (target: string, section?: string) => {
+      if (section && (!target || target === slug) && body.current) {
+        const titles = body.current.querySelectorAll<HTMLElement>("h2,h3,h4");
+        scrollToSection(
+          body.current,
+          Array.from(titles).find((h) => h.innerText.trim() === section),
+        );
+        return;
+      }
+      if (target) onWiki(target, section);
+    },
+    [onWiki, slug],
+  );
+
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (!el || markdown === undefined) return;
+    setHeadings(Array.from(el.querySelectorAll<HTMLElement>("h2,h3,h4")));
+  }, [markdown]);
+
+  // A hidden Radix panel reports zero offsets in some hosts. Save only
+  // visible scrolls, independently for the Wiki and each original document.
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (!visible || !el || markdown === undefined) return;
+    const y = place.offsets.get(path);
+    if (y !== undefined) el.scrollTop = y;
+    else if (section) {
+      const titles = Array.from(el.querySelectorAll<HTMLElement>("h2,h3,h4"));
+      scrollToSection(
+        el,
+        titles.find((h) => h.innerText.trim() === section),
+      );
+    }
+    return () => {
+      if (el.clientHeight) place.offsets.set(path, el.scrollTop);
+    };
+  }, [visible, path, place, markdown, section]);
+
+  return (
+    <div className="note-paper">
+      <div className="note-toolbar">
+        {headings.length > 0 && (
+          <label className="note-picker shrink-0">
+            <List className="size-3.5" aria-hidden="true" />
+            章节目录
+            <ChevronDown className="size-3" aria-hidden="true" />
+            <select
+              aria-label="跳转到章节"
+              value=""
+              onChange={(e) => {
+                if (body.current) scrollToSection(body.current, headings[Number(e.target.value)]);
+              }}
+            >
+              <option disabled value="">
+                章节目录
+              </option>
+              <option value="-1">回到开头</option>
+              {headings.map((heading, i) => (
+                <option key={i} value={i}>
+                  {"　".repeat(Number(heading.tagName[1]) - 2)}
+                  {heading.innerText}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <div className="ml-auto flex min-w-0 items-center justify-end">{toolbar}</div>
+      </div>
+      <div
+        role="region"
+        aria-label={label}
+        aria-keyshortcuts={turn ? "PageUp PageDown ArrowLeft ArrowRight" : "PageUp PageDown"}
+        ref={body}
+        tabIndex={0}
+        className="reading-body note-body"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          if (visible && markdown !== undefined && el.clientHeight)
+            place.offsets.set(path, el.scrollTop);
+        }}
+      >
+        {markdown === undefined ? (
+          placeholder
+        ) : (
+          <MarkdownRenderer
+            markdown={markdown}
+            onSelectWikiSlug={selectWiki}
+            onOpenExternal={onOpenExternal}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function RawSkeleton({ member }: { member: string }) {
+  return (
+    <div role="status" className="space-y-4 motion-safe:animate-pulse">
+      <span className="sr-only">正在读取 @{member} 的原稿…</span>
+      <div className="mt-2 mb-7 h-5 w-2/5 rounded-md bg-muted" />
+      <div className="h-3 w-full rounded-md bg-muted" />
+      <div className="h-3 w-5/6 rounded-md bg-muted" />
+      <div className="h-3 w-2/3 rounded-md bg-muted" />
+    </div>
+  );
 }
 
 export function NoteCompareView({
   payload,
+  layout,
+  books,
+  place,
   isDark,
   canGoBack,
+  allowCompare = false,
+  allowGaps,
   onBack,
   onSelectRelated,
   onOpenPdf,
-  onFetchRaw,
+  rawNotes,
+  requestRaw,
   onOpenExternal,
+  onAttachContext,
 }: NoteCompareViewProps) {
-  const [activeTab, setActiveTab] = useState<"polished" | "raw">("polished");
-  const [rawIdx, setRawIdx] = useState(0);
-  const [rawCache, setRawCache] = useState<Record<string, RawNoteView>>({});
-  const [rawLoadingPath, setRawLoadingPath] = useState<string | null>(null);
-  const [rawError, setRawError] = useState<string | null>(null);
-
-  const memberMap = useMemo(() => {
-    const map: Record<string, DashboardMember> = {};
-    for (const m of payload.members || []) {
-      map[m.id] = m;
-    }
-    return map;
-  }, [payload.members]);
-
-  const polished = payload.polished;
-
-  const rawSources = useMemo<RawSourceMeta[]>(() => {
-    if (payload.raw_sources && payload.raw_sources.length > 0) {
-      return payload.raw_sources;
-    }
-    if (payload.raw_notes && payload.raw_notes.length > 0) {
-      return payload.raw_notes.map((r) => ({
-        path: r.path,
-        member_id: r.member_id,
-        title: r.title,
-        updated: r.updated,
-        url: r.url ?? null,
-      }));
-    }
-    return [];
-  }, [payload.raw_sources, payload.raw_notes]);
-
-  const preloadedMap = useMemo(() => {
-    const map: Record<string, RawNoteView> = {};
-    for (const r of payload.raw_notes || []) {
-      map[r.path] = r;
-    }
-    return map;
-  }, [payload.raw_notes]);
-
-  const focusKey = polished?.path || rawSources[0]?.path || "";
-
+  const { polished } = payload;
+  const rawSources = payload.raw_sources?.length ? payload.raw_sources : (payload.raw_notes ?? []);
+  const [side, setSide] = useState<Side>(place.side ?? (polished ? "polished" : "raw"));
+  const [sourcePath, setSourcePath] = useState(place.source);
+  const [split, setSplit] = useState(Boolean(place.compare));
+  const [wide, setWide] = useState(() => window.matchMedia("(min-width: 800px)").matches);
   useEffect(() => {
-    setActiveTab("polished");
-    setRawIdx(0);
-    setRawError(null);
-  }, [focusKey]);
+    const media = window.matchMedia("(min-width: 800px)");
+    const resize = () => setWide(media.matches);
+    media.addEventListener("change", resize);
+    return () => media.removeEventListener("change", resize);
+  }, []);
 
-  const activeSource = rawSources[rawIdx] ?? rawSources[0];
+  const activeSource = rawSources.find((source) => source.path === sourcePath) ?? rawSources[0];
+  const path = activeSource?.path;
+  const dual = Boolean(polished && path);
+  const canCompare = Boolean(allowCompare && wide && dual);
+  const compare = canCompare && split;
+  const tab = dual ? side : polished ? "polished" : "raw";
+  const showRaw = compare || tab === "raw";
+  const showWiki = compare || tab === "polished";
+  const raw = rawNotes.get(path);
+  const loadedRaw = payload.raw_notes?.find((note) => note.path === path) ?? raw?.note;
+  useEffect(() => {
+    if (showRaw && path && !loadedRaw && !raw) requestRaw(path);
+  }, [showRaw, path, loadedRaw, raw, requestRaw]);
 
-  const loadRawSource = useCallback(
-    async (path: string) => {
-      if (!path) return;
-      if (rawCache[path] || preloadedMap[path]) {
-        setRawError(null);
-        return;
+  const members = useMemo(() => new Map(payload.members?.map((m) => [m.id, m])), [payload.members]);
+  const citations = useMemo(() => {
+    const items = polished?.citations?.length
+      ? polished.citations
+      : polished?.citation
+        ? [polished.citation]
+        : [];
+    return [...new Set(items)].map((text) => ({ text, target: citedBook(text, books) }));
+  }, [polished, books]);
+  const related = useMemo(() => {
+    const links = new Map((payload.related ?? []).map((node) => [node.id, node]));
+    const current = polished && layout?.byPath.get(polished.path.toLowerCase());
+    if (current && layout) {
+      for (const edge of layout.adjacency[current.node.id] ?? []) {
+        const node = layout.positioned[edge.other]?.node;
+        if (node && !links.has(node.id)) links.set(node.id, node);
       }
-      if (!onFetchRaw) {
-        setRawError("当前环境不支持按需拉取原稿");
-        return;
-      }
-      setRawLoadingPath(path);
-      setRawError(null);
-      try {
-        const fetched = await onFetchRaw(path);
-        setRawCache((prev) => ({ ...prev, [path]: fetched }));
-      } catch (e) {
-        setRawError(e instanceof Error ? e.message : String(e));
-      } finally {
-        setRawLoadingPath((cur) => (cur === path ? null : cur));
-      }
+    }
+    return Array.from(links.values());
+  }, [polished, layout, payload.related]);
+  const openWiki = useCallback(
+    (slug: string, section?: string) => {
+      const key = slug.toLowerCase();
+      const match = related.find((node) => node.slug?.toLowerCase() === key);
+      // Resolve legacy Chinese titles only if unambiguous.
+      const titles = match
+        ? []
+        : related.filter((node) => node.kind === "concept" && node.label.toLowerCase() === key);
+      const path = match?.path || (titles.length === 1 && titles[0].path);
+      onSelectRelated(path || "wiki/" + (match?.slug || slug) + ".md", section);
     },
-    [rawCache, preloadedMap, onFetchRaw],
+    [onSelectRelated, related],
   );
+  // The reader already supplies the title. Preserve formatted headings,
+  // raw Markdown and the complete source used for the download.
+  const polishedBody = useMemo(() => {
+    if (!polished) return "";
+    const first = /^#[ \t]+([^\n\r]+)(?:\r?\n|$)/.exec(polished.markdown);
+    return first && first[1].trim() === polished.title && !/[$*_~\x60\[<]/.test(first[1])
+      ? polished.markdown.slice(first[0].length)
+      : polished.markdown;
+  }, [polished]);
 
-  // Lazy fetch strictly ONLY when user switches to Raw tab
-  useEffect(() => {
-    if (activeTab === "raw" && activeSource?.path) {
-      void loadRawSource(activeSource.path);
-    }
-  }, [activeTab, activeSource?.path, loadRawSource]);
-
-  const loadedRaw: RawNoteView | undefined = activeSource
-    ? rawCache[activeSource.path] ?? preloadedMap[activeSource.path]
+  const title = polished?.title || rawSources[0]?.title || "笔记";
+  const downloadWiki = polished
+    ? () =>
+        downloadMarkdownFile(
+          polished.slug || polished.path.split("/").pop() || "wiki-note.md",
+          buildPolishedDownloadContent(polished, rawSources),
+        )
     : undefined;
-
-  const title = polished?.title || activeSource?.title || "笔记对照";
-
-  const handleOpenGitHub = (url: string) => {
-    if (onOpenExternal) {
-      onOpenExternal(url);
-    } else {
-      window.open(url, "_blank", "noopener,noreferrer");
-    }
+  const downloadRaw = loadedRaw
+    ? () =>
+        downloadMarkdownFile(loadedRaw.path.split("/").pop() || "raw-note.md", loadedRaw.markdown)
+    : undefined;
+  const download = tab === "polished" ? downloadWiki : downloadRaw;
+  const downloadLabel = tab === "polished" ? "下载润色笔记" : "下载原稿";
+  const choose = (value: string) => {
+    const side = value === "raw" ? "raw" : "polished";
+    place.side = side;
+    setSide(side);
+    place.compare = false;
+    setSplit(false);
   };
-
-  const PolishedPane = (
-    <div className="space-y-3">
-      {polished ? (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Badge
-                variant="secondary"
-                className="gap-1 px-2 py-0.5 font-mono text-[10px]"
-              >
-                <Sparkles className="size-3" />
-                {polished.path}
-              </Badge>
-              {(polished.citations?.[0] || polished.citation) && (
-                <span className="font-mono text-[11px] text-muted-foreground">
-                  {polished.citations?.[0] || polished.citation}
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1">
-              {polished.url && (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="h-7 gap-1 px-2 text-[11px] text-muted-foreground"
-                  onClick={() => handleOpenGitHub(polished.url!)}
-                >
-                  <ExternalLink className="size-3" />
-                  GitHub
-                </Button>
-              )}
-              <Button
-                variant="secondary"
-                size="xs"
-                className="h-7 gap-1 px-2 text-[11px]"
-                onClick={() =>
-                  downloadMarkdownFile(
-                    polished.slug || "wiki-note",
-                    buildPolishedDownloadContent(polished, rawSources),
-                  )
-                }
-              >
-                <Download className="size-3" />
-                下载 .md
-              </Button>
-            </div>
-          </div>
-
-          {polished.tags && polished.tags.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {polished.tags.map((tag) => (
-                <Badge
-                  key={tag}
-                  variant="secondary"
-                  className="bg-muted/70 px-2 py-0.5 text-[10px] font-normal text-muted-foreground"
-                >
-                  #{tag}
-                </Badge>
-              ))}
-            </div>
-          )}
-
-          <div className="max-h-[540px] overflow-y-auto rounded-xl bg-card/60 p-4">
-            <MarkdownRenderer
-              markdown={polished.markdown}
-              onSelectWikiSlug={
-                onSelectRelated
-                  ? (slug) => onSelectRelated(`wiki/${slug}.md`)
-                  : undefined
-              }
-              onOpenExternal={onOpenExternal}
-            />
-          </div>
-        </>
-      ) : (
-        <div className="rounded-xl bg-card/45 py-8 text-center text-xs text-muted-foreground">
-          暂无对应的共享 Wiki 概念页
-        </div>
-      )}
-    </div>
-  );
-
-  const RawPane = (
-    <div className="space-y-3">
-      {rawSources.length > 1 && (
-        <div className="flex flex-wrap gap-1.5">
-          {rawSources.map((r, i) => {
-            const m = memberMap[r.member_id];
-            const col = m ? (isDark ? m.dark_color : m.light_color) : "#888";
-            return (
-              <button
-                key={r.path}
-                type="button"
-                onClick={() => setRawIdx(i)}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors",
-                  i === rawIdx
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-muted/70 text-foreground/85 hover:bg-muted",
-                )}
-              >
-                <span
-                  className="size-2 rounded-full"
-                  style={{ background: col }}
-                />
-                <span>@{r.member_id}</span>
-                {r.updated && <span className="opacity-70">({r.updated.slice(5)})</span>}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {activeSource ? (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Badge
-                variant="secondary"
-                className="gap-1 px-2 py-0.5 font-mono text-[10px]"
-              >
-                <FileText className="size-3" />
-                {activeSource.path}
-              </Badge>
-              <Badge variant="secondary" className="font-mono text-[10px]">
-                @{activeSource.member_id}
-              </Badge>
-            </div>
-            <div className="flex items-center gap-1">
-              {activeSource.url && (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="h-7 gap-1 px-2 text-[11px] text-muted-foreground"
-                  onClick={() => handleOpenGitHub(activeSource.url!)}
-                >
-                  <ExternalLink className="size-3" />
-                  GitHub
-                </Button>
-              )}
-              {loadedRaw && (
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  className="h-7 gap-1 px-2 text-[11px]"
-                  onClick={() => {
-                    const fname =
-                      activeSource.path.split("/").pop() || "raw-note.md";
-                    downloadMarkdownFile(fname, loadedRaw.markdown);
-                  }}
-                >
-                  <Download className="size-3" />
-                  下载原稿
-                </Button>
-              )}
-            </div>
-          </div>
-
-          {rawLoadingPath === activeSource.path && !loadedRaw ? (
-            <div className="flex items-center justify-center gap-2 rounded-xl bg-card/50 py-10 text-xs text-muted-foreground">
-              <Loader2 className="size-3.5 animate-spin" />
-              正在按需拉取 @{activeSource.member_id} 的原始笔记…
-            </div>
-          ) : rawError && !loadedRaw ? (
-            <div className="rounded-xl bg-destructive/10 p-3.5 text-xs text-destructive">
-              拉取原始笔记失败：{rawError}
-            </div>
-          ) : loadedRaw ? (
-            <div className="max-h-[540px] overflow-y-auto rounded-xl bg-card/60 p-4">
-              <MarkdownRenderer
-                markdown={loadedRaw.markdown}
-                onSelectWikiSlug={
-                  onSelectRelated
-                    ? (slug) => onSelectRelated(`wiki/${slug}.md`)
-                    : undefined
-                }
-                onOpenExternal={onOpenExternal}
-              />
-            </div>
-          ) : (
-            <div className="rounded-xl bg-card/45 py-8 text-center text-xs text-muted-foreground">
-              等待加载原稿内容…
-            </div>
-          )}
-        </>
-      ) : (
-        <div className="rounded-xl bg-card/45 py-8 text-center text-xs text-muted-foreground">
-          未关联原始投递笔记
-        </div>
-      )}
-    </div>
-  );
+  const reader = useRef<HTMLDivElement>(null);
+  const focusBody = useRef(false);
+  const turn =
+    dual && !compare
+      ? (direction: -1 | 1) => {
+          const next = direction === 1 ? "raw" : "polished";
+          if (next === tab) return;
+          focusBody.current = true;
+          choose(next);
+        }
+      : undefined;
+  useLayoutEffect(() => {
+    if (
+      focusBody.current ||
+      document.activeElement === document.body ||
+      document.activeElement?.matches("[data-node-id],[data-activity],#graph-search")
+    ) {
+      reader.current
+        ?.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden]) .note-body')
+        ?.focus({ preventScroll: true });
+    }
+    focusBody.current = false;
+  }, [tab, compare]);
+  function openRelated(node: DashboardGraphNode) {
+    if (node.kind === "book") {
+      const id = node.id.replace(/^book:/, "");
+      onOpenPdf(id, citations.find((c) => c.target?.book.id === id)?.target?.page);
+    } else onSelectRelated(node.path || "wiki/" + node.slug + ".md");
+  }
+  if (!polished && !path)
+    return (
+      <div className="space-y-3">
+        {canGoBack && (
+          <Button variant="ghost" size="sm" onClick={onBack}>
+            <ArrowLeft />
+            返回
+          </Button>
+        )}
+        <p className="py-8 text-center text-sm text-muted-foreground">暂无可阅读的笔记</p>
+      </div>
+    );
 
   return (
-    <div className="mx-auto w-full max-w-4xl space-y-3">
-      {/* Borderless header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-        <div className="flex min-w-0 items-center gap-2">
-          {canGoBack && (
-            <Button
-              variant="ghost"
-              size="xs"
-              className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-              aria-label="返回"
-              onClick={onBack}
-            >
-              <ArrowLeft className="size-3.5" />
-              <span>返回</span>
-            </Button>
+    <div
+      ref={reader}
+      data-compare={compare}
+      className={cn("note-reader mx-auto w-full min-w-0 self-stretch", !compare && "max-w-4xl")}
+    >
+      <div className="flex min-w-0 items-start">
+        {canGoBack && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="-ml-1.5 mr-1 text-muted-foreground"
+            aria-label="返回"
+            title="返回"
+            onClick={onBack}
+          >
+            <ArrowLeft />
+          </Button>
+        )}
+        <h1
+          title={title}
+          className="min-w-0 flex-1 py-1 text-lg leading-6 font-semibold tracking-tight [overflow-wrap:anywhere]"
+        >
+          {title}
+        </h1>
+        {!compare && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="ml-1 text-muted-foreground"
+            aria-label={downloadLabel}
+            title={downloadLabel}
+            disabled={!download}
+            onClick={download}
+          >
+            <Download />
+          </Button>
+        )}
+        <NoteMenu
+          current={tab === "raw" ? activeSource : polished}
+          polished={polished}
+          source={showRaw ? activeSource : undefined}
+          members={members}
+          dark={isDark}
+          citations={citations}
+          related={related.filter(
+            (node) =>
+              node.kind === "book" ||
+              (node.kind === "concept" && !!(node.path || node.slug)) ||
+              (node.kind === "gap" && allowGaps),
           )}
-          <h1 className="truncate text-sm font-semibold tracking-tight sm:text-base">
-            {title}
-          </h1>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          {(polished?.contributors || []).map((cid) => {
-            const m = memberMap[cid];
-            if (!m) return null;
-            return (
-              <Badge
-                key={cid}
-                variant="secondary"
-                className="gap-1.5 px-2 py-0.5 text-[11px] font-medium"
-              >
-                <span
-                  className="size-2 rounded-full"
-                  style={{
-                    background: isDark ? m.dark_color : m.light_color,
-                  }}
-                />
-                {m.display_name}
-              </Badge>
-            );
-          })}
-        </div>
+          onRelated={openRelated}
+          openBook={onOpenPdf}
+          onOpenExternal={onOpenExternal}
+          onAttachContext={onAttachContext}
+          downloadWiki={compare ? downloadWiki : undefined}
+          downloadRaw={compare ? downloadRaw : undefined}
+        />
       </div>
-
-      {/* Borderless Tabs */}
-      <Tabs
-        value={activeTab}
-        onValueChange={(v) => setActiveTab(v === "raw" ? "raw" : "polished")}
-        className="gap-3"
-      >
-        <TabsList className="grid h-9 w-full grid-cols-2 rounded-xl bg-muted/65 p-1">
-          <TabsTrigger value="polished" className="rounded-lg text-xs">
-            润色笔记
-          </TabsTrigger>
-          <TabsTrigger value="raw" className="rounded-lg text-xs">
-            原始笔记 ({rawSources.length})
-          </TabsTrigger>
-        </TabsList>
-        <TabsContent value="polished">{PolishedPane}</TabsContent>
-        <TabsContent value="raw">{RawPane}</TabsContent>
-      </Tabs>
-
-      {/* Borderless related chips */}
-      {payload.related && payload.related.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-card/45 px-3 py-2.5">
-          <span className="text-[11px] text-muted-foreground">关联：</span>
-          {payload.related.map((node) => {
-            if (node.kind === "book" && onOpenPdf) {
-              const pMatch = polished?.citation?.match(/p\.(\d+)/i);
-              const citedPage = pMatch ? Number.parseInt(pMatch[1], 10) : undefined;
-              return (
-                <Button
-                  key={node.id}
-                  variant="secondary"
-                  size="xs"
-                  className="h-6 gap-1 px-2 text-[11px]"
-                  onClick={() =>
-                    onOpenPdf(node.id.replace(/^book:/, ""), citedPage)
-                  }
-                >
-                  <BookOpen className="size-3" />
-                  {node.label}
-                  {citedPage ? ` p.${citedPage}` : ""}
-                </Button>
-              );
-            }
-            return (
+      <Tabs value={tab} onValueChange={choose} className="gap-3">
+        {dual && (
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <TabsList
+              aria-label="笔记版本"
+              className="note-tabs"
+              title="在正文左右轻扫或按方向键切换版本"
+            >
+              <TabsTrigger value="polished" onClick={() => compare && choose("polished")}>
+                润色笔记
+              </TabsTrigger>
+              <TabsTrigger value="raw" onClick={() => compare && choose("raw")}>
+                原始笔记
+              </TabsTrigger>
+            </TabsList>
+            {canCompare && (
               <Button
-                key={node.id}
-                variant="ghost"
-                size="xs"
-                className="h-6 bg-muted/60 px-2 text-[11px] hover:bg-muted"
-                disabled={!(onSelectRelated && node.kind === "concept" && node.path)}
+                variant={compare ? "secondary" : "ghost"}
+                size="sm"
+                className="text-[13px] font-normal text-muted-foreground aria-pressed:text-foreground"
+                aria-pressed={compare}
+                aria-label="并排对照"
+                title={compare ? "退出并排对照" : "并排对照"}
                 onClick={() => {
-                  if (onSelectRelated && node.kind === "concept" && node.path) {
-                    onSelectRelated(node.path);
-                  }
+                  place.compare = !compare;
+                  setSplit(!compare);
                 }}
               >
-                {node.label}
+                <Columns2 className="size-3.5" />
+                并排对照
               </Button>
-            );
-          })}
+            )}
+          </div>
+        )}
+
+        <div className={cn("grid min-w-0 grid-cols-1 gap-4", compare && "grid-cols-2")}>
+          {polished && (
+            <TabsContent
+              forceMount
+              value="polished"
+              hidden={!showWiki}
+              className="min-w-0"
+              tabIndex={-1}
+            >
+              <NotePane
+                visible={showWiki}
+                label="润色笔记正文"
+                turn={turn}
+                markdown={polishedBody}
+                slug={polished.slug}
+                path={polished.path}
+                section={place.section}
+                place={place}
+                onWiki={openWiki}
+                onOpenExternal={onOpenExternal}
+                toolbar={
+                  citations[0] && (
+                    <CitationLink compact citation={citations[0]} openBook={onOpenPdf} />
+                  )
+                }
+              />
+            </TabsContent>
+          )}
+          {activeSource && (showRaw || loadedRaw) && (
+            <TabsContent forceMount value="raw" hidden={!showRaw} className="min-w-0" tabIndex={-1}>
+              <NotePane
+                key={path}
+                visible={showRaw}
+                label="原始笔记正文"
+                turn={turn}
+                markdown={loadedRaw?.markdown}
+                path={path}
+                place={place}
+                onWiki={openWiki}
+                onOpenExternal={onOpenExternal}
+                toolbar={
+                  <SourceChoice
+                    sources={rawSources}
+                    active={activeSource}
+                    members={members}
+                    dark={isDark}
+                    onChange={(path) => {
+                      place.source = path;
+                      setSourcePath(path);
+                    }}
+                  />
+                }
+                placeholder={
+                  raw?.error ? (
+                    <div
+                      role="alert"
+                      className="flex h-full flex-col items-center justify-center gap-3 text-center text-sm text-destructive"
+                    >
+                      <span className="[overflow-wrap:anywhere]">{raw.error}</span>
+                      <Button variant="secondary" size="sm" onClick={() => requestRaw(path)}>
+                        重试
+                      </Button>
+                    </div>
+                  ) : (
+                    <RawSkeleton member={activeSource.member_id} />
+                  )
+                }
+              />
+            </TabsContent>
+          )}
         </div>
-      )}
+      </Tabs>
     </div>
   );
 }

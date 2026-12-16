@@ -1,0 +1,51 @@
+param(
+  [Parameter(Mandatory=$true)][string]$FilePath,
+  [string]$Title = "",
+  [string]$Kind = ""
+)
+$ErrorActionPreference = "Stop"
+
+if (-not (Test-Path -LiteralPath $FilePath)) {
+  Write-Error "File not found: $FilePath"
+  exit 1
+}
+
+$url = $env:COLIB_URL
+$token = $env:COLIB_TOKEN
+
+$credPaths = @(
+  $env:COLIB_CREDENTIALS,
+  (Join-Path $HOME ".colib\credentials.json"),
+  (Join-Path $PSScriptRoot "..\..\..\credentials.json"),
+  (Join-Path $PSScriptRoot "..\..\..\..\..\credentials.json")
+)
+if ([string]::IsNullOrWhiteSpace($url) -or [string]::IsNullOrWhiteSpace($token)) {
+  foreach ($cp in $credPaths) {
+    if ($cp -and (Test-Path -LiteralPath $cp)) {
+      $creds = Get-Content -LiteralPath $cp -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ([string]::IsNullOrWhiteSpace($url) -and $creds.url) { $url = [string]$creds.url }
+      if ([string]::IsNullOrWhiteSpace($token) -and $creds.token) { $token = [string]$creds.token }
+      break
+    }
+  }
+}
+
+if ([string]::IsNullOrWhiteSpace($url) -or [string]::IsNullOrWhiteSpace($token)) {
+  Write-Error "Missing CoLib credentials. Set COLIB_URL / COLIB_TOKEN or create $HOME\.colib\credentials.json"
+  exit 1
+}
+
+$endpoint = ($url.TrimEnd('/')) + "/api/upload"
+$resolved = (Resolve-Path -LiteralPath $FilePath).ProviderPath.Replace('\','/')
+# curl parses commas and semicolons inside -F itself. Keep the inner quotes
+# across both the legacy Windows command line and modern native argv.
+$form = 'file=@"' + $resolved + '"'
+if (!$PSNativeCommandArgumentPassing -or $PSNativeCommandArgumentPassing -eq 'Legacy') {
+  $form = '"' + $form.Replace('"','""') + '"'
+}
+$curlArgs = @("--ssl-no-revoke", "-fsS", "-X", "POST", $endpoint, "-H", "@-", "-F", $form)
+if (-not [string]::IsNullOrWhiteSpace($Title)) { $curlArgs += @("--form-string", "title=$Title") }
+if (-not [string]::IsNullOrWhiteSpace($Kind)) { $curlArgs += @("--form-string", "kind=$Kind") }
+
+"Authorization: Bearer $token" | & curl.exe @curlArgs
+exit $LASTEXITCODE

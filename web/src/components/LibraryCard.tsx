@@ -1,122 +1,173 @@
-import { Download, Eye } from "lucide-react";
+import {
+  ArrowRight,
+  Bookmark,
+  BookOpen,
+  NotebookText,
+  FileText,
+  Files,
+  Download,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { BookSummary, DashboardMember } from "@/lib/types";
+import { formats, useShelf, type LibraryProps, type Volume } from "@/lib/library";
 import { cn } from "@/lib/utils";
+import "./library.css";
 
-interface LibraryCardProps {
-  books: BookSummary[];
-  memberMap: Record<string, DashboardMember>;
-  isDark: boolean;
-  compact?: boolean;
-  onOpenBook?: (bookId: string) => void;
-  onDownloadBook?: (bookId: string) => void;
+const typeIcons = { book: BookOpen, lecture: NotebookText, paper: FileText, other: Files };
+
+interface ListActions {
+  onOpenBook?: (id: string, page?: number) => void;
+  onDownloadBook?: (id: string) => void;
 }
 
-export function LibraryCard({
-  books,
-  memberMap,
-  isDark,
-  compact = false,
+export function VolumeList({
+  items,
   onOpenBook,
   onDownloadBook,
-}: LibraryCardProps) {
-  const list = compact ? books.slice(0, 4) : books;
-
+  detailed,
+}: ListActions & {
+  items: Volume[];
+  detailed?: boolean;
+}) {
   return (
-    <section aria-label="馆藏书籍" className="space-y-2">
-      {list.length === 0 ? (
+    <ul
+      className={cn(
+        "volume-list min-w-0",
+        detailed ? "panel-surface rounded-xl border" : "volume-preview",
+      )}
+    >
+      {items.map(({ book, uploader, format, page }) => {
+        const Icon = typeIcons[format];
+        const progress = page ? "续读第 " + page + " 页" : "";
+        const name =
+          (page ? "续读" : "预览") + "《" + book.title + "》" + (page ? "第 " + page + " 页" : "");
+        const cover = (
+          <>
+            <Icon
+              className="volume-icon size-[18px] shrink-0 text-muted-foreground"
+              aria-hidden="true"
+              strokeWidth={1.6}
+            />
+            <span className="min-w-0 flex-1 space-y-1 text-left">
+              <span
+                className={cn(
+                  "block text-sm font-medium leading-snug",
+                  detailed ? "line-clamp-2 [overflow-wrap:anywhere]" : "truncate",
+                )}
+              >
+                {book.title}
+              </span>
+              {detailed && (
+                <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs leading-relaxed text-muted-foreground">
+                  <span>{formats[format]}</span>
+                  {book.pages > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">{book.pages} 页</span>
+                    </>
+                  )}
+                  {uploader && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="max-w-28 truncate" title={uploader + " 上传"}>
+                        {uploader}
+                      </span>
+                    </>
+                  )}
+                  {page && (
+                    <span
+                      className="inline-flex items-center gap-0.5 font-medium text-foreground/85"
+                      title={progress}
+                    >
+                      <Bookmark className="size-3" aria-hidden="true" />
+                      续读 {page}/{book.pages}
+                    </span>
+                  )}
+                </span>
+              )}
+            </span>
+            {!detailed && page && (
+              <span
+                className="volume-resume inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
+                title={progress}
+              >
+                <Bookmark className="size-3.5" aria-hidden="true" />
+                <span>续读</span>
+              </span>
+            )}
+            {detailed && book.updated && (
+              <time
+                className="volume-date shrink-0 text-[11px] tabular-nums text-muted-foreground"
+                dateTime={book.updated}
+                title="编目更新"
+              >
+                {book.updated.slice(0, 10)}
+              </time>
+            )}
+          </>
+        );
+        return (
+          <li key={book.id} className="volume-entry">
+            {onOpenBook ? (
+              <button
+                type="button"
+                data-volume={book.id}
+                className="volume-hit"
+                aria-label={name}
+                title={name}
+                onClick={() => onOpenBook(book.id, page)}
+              >
+                {cover}
+              </button>
+            ) : (
+              <div title={book.title} className="volume-hit">
+                {cover}
+              </div>
+            )}
+            {onDownloadBook && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="mr-2 shrink-0 text-muted-foreground sm:mr-3"
+                aria-label={"下载《" + book.title + "》"}
+                title={"下载《" + book.title + "》"}
+                onClick={() => onDownloadBook(book.id)}
+              >
+                <Download className="size-3.5" />
+              </Button>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+export function LibraryCard(props: LibraryProps & ListActions & { onBrowse: () => void }) {
+  const items = useShelf(props, true);
+  return (
+    <section aria-label="馆藏书籍" className="min-w-0 space-y-2">
+      <h2 className="text-sm font-semibold">图书馆</h2>
+      {items.length === 0 ? (
         <div className="rounded-xl bg-card/45 px-4 py-5 text-center text-xs text-muted-foreground">
           暂无馆藏书籍
         </div>
       ) : (
-        list.map((bk) => {
-          const uploader = bk.uploader_id ? memberMap[bk.uploader_id] : undefined;
-          const uploaderColor = uploader
-            ? isDark
-              ? uploader.dark_color
-              : uploader.light_color
-            : undefined;
-
-          return (
-            <div
-              key={bk.id}
-              className={cn(
-                "rounded-xl bg-card/55 transition-colors hover:bg-card/85",
-                compact ? "space-y-2 px-3.5 py-3" : "space-y-2.5 px-4 py-3.5",
-              )}
-            >
-              <div className="flex items-start justify-between gap-2.5">
-                <span className="min-w-0 flex-1 line-clamp-2 text-[14px] font-semibold leading-snug text-foreground">
-                  {bk.title}
-                </span>
-                <span className="mt-0.5 shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
-                  {bk.pages} pp
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                <div className="flex min-w-0 items-center gap-2">
-                  {bk.uploader_id && (
-                    <span className="inline-flex items-center gap-1.5 font-medium text-foreground/85">
-                      {uploaderColor && (
-                        <span
-                          className="size-2.5 shrink-0 rounded-full"
-                          style={{ background: uploaderColor }}
-                        />
-                      )}
-                      <span>{uploader ? uploader.display_name : bk.uploader_id}</span>
-                    </span>
-                  )}
-                  {(bk.readers || []).length > 0 && (
-                    <div className="flex items-center gap-1 pl-0.5">
-                      {bk.readers
-                        .filter((rid) => rid !== bk.uploader_id)
-                        .map((rid) => {
-                          const rm = memberMap[rid];
-                          if (!rm) return null;
-                          return (
-                            <span
-                              key={rid}
-                              title={`共读：${rm.display_name}`}
-                              className="size-2 rounded-full opacity-80"
-                              style={{
-                                background: isDark ? rm.dark_color : rm.light_color,
-                              }}
-                            />
-                          );
-                        })}
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex shrink-0 items-center gap-1">
-                  {onOpenBook && (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      className="h-7 gap-1 px-2 text-xs"
-                      onClick={() => onOpenBook(bk.id)}
-                    >
-                      <Eye className="size-3.5" />
-                      预览
-                    </Button>
-                  )}
-                  {onDownloadBook && (
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      className="h-7 gap-1 px-2 text-xs"
-                      onClick={() => onDownloadBook(bk.id)}
-                    >
-                      <Download className="size-3.5" />
-                      下载
-                    </Button>
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })
+        <div className="panel-surface min-w-0 overflow-hidden rounded-xl border">
+          <VolumeList
+            items={items}
+            onOpenBook={props.onOpenBook}
+            onDownloadBook={props.onDownloadBook}
+          />
+          <Button
+            variant="ghost"
+            className="h-10 w-full gap-1.5 rounded-none border-t border-t-[var(--surface-border)] bg-muted/20 text-[13px] font-medium text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-inset"
+            data-library-launcher=""
+            onClick={props.onBrowse}
+          >
+            更多书籍
+            <ArrowRight className="size-3.5" />
+          </Button>
+        </div>
       )}
     </section>
   );
