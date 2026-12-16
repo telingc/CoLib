@@ -86,6 +86,11 @@ class Invitations(unittest.TestCase):
         code = self.invite("download")
         html, headers = self.call("/join")
         self.assertNotIn(code.encode(), html)
+        self.assertEqual(sha256(html).digest(), sha256((ROOT / "web/dist/join.html").read_bytes()).digest())
+        self.assertIn(b'data-slot="card"', html)
+        self.assertIn(b'href="./install/CoLib.zip"', html)
+        self.assertNotIn(b"<!--join-card-->", html)
+        self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertEqual(headers["Referrer-Policy"], "no-referrer")
         self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
         path = "/install/CoLib.zip"
@@ -96,6 +101,7 @@ class Invitations(unittest.TestCase):
         with ZipFile(BytesIO(public)) as kit:
             self.assertNotIn("invitation.txt", kit.namelist())
             kit_data = json.loads(kit.read("client.json"))
+            self.assertIn(f'>v{kit_data["version"]}</span>'.encode(), html)
             self.assertEqual(kit_data["url"], self.url)
             self.assertEqual(kit_data["skill"]["references/agent-guide.md"],
                              (Path(__file__).resolve().parents[1] / "AGENT_GUIDE.md").read_text("utf-8"))

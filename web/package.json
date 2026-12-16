@@ -1,7 +1,7 @@
 {
   "name": "colib-web",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.5.1",
   "type": "module",
   "scripts": {
     "demo:bounties": "node scripts/demo-bounties.mjs",
@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "build:panel": "vite build --config vite.panel.config.ts",
     "build:pages": "vite build --config vite.pages.config.ts",
-    "build": "npm run build:panel && npm run build:pages"
+    "build:join": "vite build --config vite.join.config.ts",
+    "build": "npm run build:panel && npm run build:pages && npm run build:join"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^2.0.4",

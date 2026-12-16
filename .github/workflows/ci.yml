@@ -23,6 +23,7 @@ jobs:
           npm --prefix web run build
           test -s web/dist/panel.html
           test -s web/dist/pages.html
+          test -s web/dist/join.html
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked

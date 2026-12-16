@@ -9,7 +9,7 @@ interface CoverProps {
 }
 
 // A small repeating print plate. Adjacent tickets cycle through different motifs.
-const plates = [
+export const coverPlates = [
   // Interlocking quarter-circle arches
   [
     "M0 0H48A48 48 0 0 1 0 48ZM48 48A48 48 0 0 1 96 0V48ZM48 48H96A48 48 0 0 1 48 96ZM0 96A48 48 0 0 1 48 48V96Z",
@@ -41,17 +41,17 @@ const plates = [
 
 // Four compound paths replace hundreds of individual dot elements. The wave,
 // omissions and jitter break up the grid without blurring small thumbnails.
-function screen(seed: number) {
+export function halftoneScreen(seed: number, width = 320, height = 160) {
   const random = seededRandom(seed);
   const phase = random() * Math.PI * 2;
   const spacing = 7 + random() * 1.9;
   const paths = ["", "", "", ""];
   const reverse = random() < 0.5;
-  for (let y = 0; y <= 164; y += spacing) {
-    for (let x = 0; x <= 324; x += spacing) {
+  for (let y = 0; y <= height + 4; y += spacing) {
+    for (let x = 0; x <= width + 4; x += spacing) {
       const wave = Math.sin(y / 32 + phase) * 0.11 + Math.sin(x / 44 - y / 64) * 0.075;
-      const u = (reverse ? 320 - x : x) / 320;
-      const distance = Math.min(u + wave, 1.13 - u - wave + (160 - y) / 380);
+      const u = (reverse ? width - x : x) / width;
+      const distance = Math.min(u + wave, 1.13 - u - wave + (height - y) / 380);
       const value = 1 - distance * 1.95 + random() * 0.28;
       if (value < 0.17 || random() < 0.07) continue;
       const jitter = () => (random() - 0.5) * 1.6;
@@ -71,8 +71,8 @@ export const HalftoneGeoCover = memo(function HalftoneGeoCover({
   const hash = visualSeed(seed);
   const pattern = useId().replace(/[^a-z0-9_-]/gi, "");
   const index = Number(seed.match(/^Q-(\d+)/)?.[1]) || hash;
-  const motif = plates[(index - 1) % plates.length];
-  const dots = useMemo(() => screen(hash), [hash]);
+  const motif = coverPlates[(index - 1) % coverPlates.length];
+  const dots = useMemo(() => halftoneScreen(hash), [hash]);
   const mix = (percentage: number, base: string) =>
     "color-mix(in oklab, " + accentColor + " " + percentage + "%, " + base + ")";
   const ground = isDark ? mix(36, "#171c29") : mix(27, "#fffdf9");

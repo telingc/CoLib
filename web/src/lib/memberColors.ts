@@ -9,7 +9,8 @@ const palette = new Map<string, [string, string]>([
   ["#7c3aed/#a78bfa", ["#8860ad", "#bd99e5"]],
 ]);
 
-export const celebrationColors = Array.from(palette.values(), ([, lighter]) => lighter);
+export const memberPalette = Array.from(palette.values());
+export const celebrationColors = memberPalette.map(([, lighter]) => lighter);
 
 export function memberInk(member: DashboardMember | undefined, dark: boolean): string {
   if (member) {

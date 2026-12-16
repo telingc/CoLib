@@ -6,7 +6,7 @@ CoLib 帮学习小组把个人推导整理成可追溯的中文 Wiki。读者可
 
 1. 向管理员索取私人邀请链接，确认站点后下载并完整解压。Windows 双击 `Install-CoLib.cmd`，macOS 或 Linux 运行 `sh install.sh`。
 2. 重启 Codex 或 Antigravity，试着说「带我认识 CoLib」或「打开 CoLib 看板」。只查资料不用初始化笔记目录。
-3. 后续从团队站点的 `/join` 下载通用包更新。私人邀请和带邀请的安装包只供本人使用。
+3. 后续从团队站点的 `/join` 下载通用包更新。页面可切换 Windows 和 macOS / Linux 操作说明，也可复制安装命令和打开看板的提示词。私人邀请和带邀请的安装包只供本人使用。
 
 [安装与排查](src/client/START-HERE.md) · [Agent 使用手册](AGENT_GUIDE.md) · [界面与实现](DESIGN.md)
 
@@ -30,7 +30,7 @@ CoLib 帮学习小组把个人推导整理成可追溯的中文 Wiki。读者可
 
 ## 自建服务
 
-准备 Rust stable、Git、Node.js 24 和 npm。在仓库根目录执行以下命令。Windows 编译请使用 MSVC x64 开发者终端。面板和 Pages 是嵌入二进制的单文件 HTML，修改前端后先构建它们。
+准备 Rust stable、Git、Node.js 24 和 npm。在仓库根目录执行以下命令。Windows 编译请使用 MSVC x64 开发者终端。面板、Pages 和下载页均以单文件 HTML 嵌入二进制，修改前端后先构建它们。
 
 ```sh
 npm --prefix web ci
@@ -53,5 +53,5 @@ cargo build --release --locked
 - `COLIB_DATA_DIR` 默认是 `./data`。请备份 SQLite、资料仓库和 PDF 原件，妥善保管密钥与备份。
 - 配置 `COLIB_GIT_REMOTE` 后默认向资料仓库的 `main` 分支同步，可用 `COLIB_GIT_BRANCH` 更改。`COLIB_GIT_AUTO_PUSH=false` 关闭自动推送。
 - [systemd 示例](deploy/colib.service) 和 [Caddy 示例](deploy/Caddyfile) 用于部署。`/health` 返回服务版本。`/mcp` 需要成员凭据。
-- `npm --prefix web run test:ui` 用 Chrome 验证交互。`cargo build --locked` 后运行 `npm --prefix web run test:transport` 可用两个临时账号在回环地址测试上传、刷新和归档。
+- `npm --prefix web run test:ui` 用 Chrome 验证交互。`cargo build --locked` 后运行 `npm --prefix web run test:transport` 可在回环地址测试安装包下载、邀请重试、上传、刷新和归档。
 - 在前端构建后分别运行 `npm --prefix web run demo:board` 与 `npm --prefix web run demo:bounties`，在 `out/` 生成两份离线演示。前者可模拟同伴改稿、归档通知与断线恢复，后者演示接榜、评阅和归档礼花。演示仅用合成数据，不连接资料库。其余测试、配置和素材来源见 [DESIGN.md](DESIGN.md)。

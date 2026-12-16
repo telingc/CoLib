@@ -55,11 +55,11 @@ pub(super) fn routes(url: &str) -> Router<CoreService> {
 
 async fn landing() -> impl IntoResponse {
     ([
-        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'"),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'"),
         (header::REFERRER_POLICY,"no-referrer"),
         (header::CACHE_CONTROL,"no-store"),
         (header::X_CONTENT_TYPE_OPTIONS,"nosniff"),
-    ],Html(include_str!("../client/join.html")))
+    ],Html(include_str!("../../web/dist/join.html")))
 }
 
 fn attachment(body: Bytes, private: bool) -> Response {

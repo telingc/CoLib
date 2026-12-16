@@ -4,6 +4,8 @@ CoLib 用同一份 Wiki 图谱驱动伴随侧栏、全屏展台、像素地图�
 
 ## 宿主与成员安装
 
+`/join` 使用看板的 shadcn 组件、主题变量、四人配色和悬赏封面图案。`npm --prefix web run build:join` 在构建期将 JSX 渲染为静态 HTML，浏览器只执行下载、主题、系统识别和复制所需的脚本。通用 ZIP 仍可通过普通链接下载。邀请页会清除地址栏中的片段，只有点击个人下载按钮后才向同源接口提交邀请。失效时须主动切换到公共更新页。
+
 管理员在看板右下角邀请新成员，也可以在服务器执行 `colib member invite <id>`。新成员打开 `/join#…`，下载私人邀请包后在本机安装。链接的片段不出现在 HTTP 请求路径中。数据库只存邀请摘要，24 小时内首次兑换成功后失效。激活时由本机生成长期凭据，只将摘要交给注册接口。后续请求使用 HTTPS Bearer 认证。已存在的成员不会被新邀请或 `member add` 覆盖。
 
 全员更新可直接下载站点的 `/install/CoLib.zip`。公共包从内嵌文件生成，不包含服务器自定义提示词、邀请和个人凭据。在线 [Agent 手册](AGENT_GUIDE.md) 通过 `locate(view="guide")` 获取，也随客户端 Skill 分发。离线分发时可从仓库根目录执行下列命令，把示例域名换成团队的 HTTPS 服务地址。
@@ -89,7 +91,7 @@ React、Tailwind CSS 和 shadcn/ui 复用 [index.css](web/src/index.css) 的语�
 
 本仓库的 [Codex 项目配置](.codex/config.toml) 在开发期间提供 shadcn MCP，组件配置位于 [web/components.json](web/components.json)。首次启动需要下载固定版本的 CLI。成员端和线上服务不依赖它。
 
-[地图素材清单](web/src/assets/world/LICENSE.md) 记录了 Pixel Frog 的 [Tiny Swords](https://pixelfrog-assets.itch.io/tiny-swords) 旧版素材来源。建筑、废墟、松树、路牌、羊和礁石取自本地精灵图。岛屿、海岸、桥梁、夜景和标签由 CoLib 绘制。地形按世界坐标连续采样。山脊、浅滩、溪瀑、林地、田垄与小船按位置稳定分布，装饰避让道路和节点。两份 HTML 都随包内嵌素材，23 帧图像共用一张无损索引色 PNG，首次进入地图只解码一次，运行时无需访问图片服务器。位图解码不可用时，以可交互标记代替建筑。
+[地图素材清单](web/src/assets/world/LICENSE.md) 记录了 Pixel Frog 的 [Tiny Swords](https://pixelfrog-assets.itch.io/tiny-swords) 旧版素材来源。建筑、废墟、松树、路牌、羊和礁石取自本地精灵图。岛屿、海岸、桥梁、夜景和标签由 CoLib 绘制。地形按世界坐标连续采样。山脊、浅滩、溪瀑、林地、田垄与小船按位置稳定分布，装饰避让道路和节点。看板和 Pages 都随包内嵌地图素材，23 帧图像共用一张无损索引色 PNG，首次进入地图只解码一次，运行时无需访问图片服务器。位图解码不可用时，以可交互标记代替建筑。
 
 ## 性能边界
 
@@ -114,7 +116,7 @@ MCP 面板按 ES2022 构建，使用当前锁定版本的 PDF.js 压缩模块。
 
 已有知识库可在更新程序后运行 `colib reindex --full`，让已缓存的看板、反向链接及缺口索引同步采用新规则。索引过程只改派生文件和数据库，保留原稿与 Wiki 正文。
 
-Rust 通过 `include_str!` 嵌入两份 HTML。先完成前端构建，再回仓库根目录运行 `cargo check --locked --offline` 和 `cargo test --locked --offline`。Windows 先初始化 MSVC x64 开发环境。
+Rust 通过 `include_str!` 嵌入 `web/dist/` 下的 `panel.html`、`pages.html` 和 `join.html`。先完成前端构建，再回仓库根目录运行 `cargo check --locked --offline` 和 `cargo test --locked --offline`。Windows 先初始化 MSVC x64 开发环境。
 
 构建本机二进制后运行 `python tests/client_setup.py -v` 和 `python tests/invitations.py -v`，在临时主目录验证通用包、邀请竞争、激活重试、升级、配置合并和笔记识别。可用 `COLIB_TEST_BINARY` 指定待测程序。安装了 Codex CLI 时可设置 `COLIB_TEST_PLUGIN=1` 增加真实插件检查。
 
@@ -122,7 +124,7 @@ Rust 通过 `include_str!` 嵌入两份 HTML。先完成前端构建，再回仓
 
 看板资源地址包含服务版本，避免新会话复用旧缓存，同时兼容原来的 `ui://colib/panel.html`。升级后首次使用请重开看板，并从团队站点更新客户端提示词。已打开的旧页面不会自行替换脚本。已有库的 `SCHEMA.md` 保持原样。读到旧版说明时，服务在正文外附加 `compatibility_note`。
 
-看板联调先运行 `cargo build --locked`，然后执行 `npm --prefix web run test:transport`。测试仅在回环地址启动临时服务，用两个临时账号和无头 Chrome 验证页面上传、跨成员刷新、进程重启、回执重放、评阅归档与通知。
+联调先运行 `cargo build --locked`，然后执行 `npm --prefix web run test:transport`。测试仅在回环地址启动临时服务，用临时账号和无头 Chrome 验证公共及私人下载、安装步骤、邀请失效与重试、页面上传、跨成员刷新、进程重启、回执重放、评阅归档与通知。
 
 检索与刷新基准先执行 `cargo build --release --locked`，再运行 [`python tests/benchmark_wiki.py --verify-all`](tests/benchmark_wiki.py)。可追加 `--compare <旧程序路径>`。脚本在临时目录生成 100、500、1038 页合成知识库，逐页检查标签、全文与读取结果，同时测量看板响应字节数与无变化轮询。计时包含同机 stdio 和 JSON 解析，不代表公网时延。
 

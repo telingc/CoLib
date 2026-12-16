@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, realpath, rm, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, readdir } from "node:fs/promises";
 import { createServer } from "node:net";
 import { createServer as httpServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -47,12 +47,15 @@ async function laboratory() {
     GIT_COMMITTER_EMAIL: "test@localhost",
   });
   const options = { cwd, env, windowsHide: true };
-  const identity = (id) => {
-    const result = execFileSync(binary, ["member", "add", id], {
+  const member = (action, id) =>
+    execFileSync(binary, ["member", action, id], {
       ...options,
       encoding: "utf8",
       timeout: 10000,
     });
+  const invite = (id) => member("invite", id).trim().split("\n").at(-1);
+  const identity = (id) => {
+    const result = member("add", id);
     const token = result.match(/clb_[a-z0-9_-]+_[0-9a-f]{40,64}/)?.[0];
     if (!token) throw new Error("Failed to provision disposable member");
     return token;
@@ -110,7 +113,13 @@ async function laboratory() {
     assert.ok(!rpc.error);
     return rpc.result;
   };
-  return { host, start, stop, cleanup, request, identity, cwd };
+  return { host, start, stop, cleanup, request, identity, invite, cwd };
+}
+
+function launchBrowser() {
+  return chromium.launch(
+    process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" },
+  );
 }
 
 async function render(browser, host, rpc) {
@@ -245,11 +254,7 @@ test(
         request_id: "test-join",
         bounty: { action: "claim", bounty_id: id },
       });
-      browser = await chromium.launch(
-        process.env.CHROME_PATH
-          ? { executablePath: process.env.CHROME_PATH }
-          : { channel: "chrome" },
-      );
+      browser = await launchBrowser();
       const student = await render(browser, lab.host, peer);
       const prompt = await browser.newPage();
       await prompt.setContent("<h1>Sample lecture</h1><p>The gradient is zero.</p>");
@@ -360,3 +365,132 @@ test(
     }
   },
 );
+
+async function downloadPage(t) {
+  const lab = await laboratory();
+  t.after(() => lab.cleanup());
+  await lab.start();
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ acceptDownloads: true, reducedMotion: "reduce" });
+  page.setDefaultTimeout(6000);
+  const requests = [];
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.name));
+  page.on("request", (r) => {
+    const url = new URL(r.url());
+    if (url.protocol === "blob:" || url.protocol === "data:") return;
+    if (url.origin !== lab.host || url.search || url.hash || r.headers().referer)
+      errors.push("unexpected request");
+    requests.push(r.method() + " " + url.pathname);
+  });
+  // Never touch the machine clipboard while testing the copy controls.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (text) => {
+          window.copied = text;
+        },
+      },
+    });
+    window.addEventListener("securitypolicyviolation", () => {
+      window.policyViolation = true;
+    });
+  });
+  const download = async (button, privateKit) => {
+    const [zip] = await Promise.all([button.page().waitForEvent("download"), button.click()]);
+    assert.equal(zip.suggestedFilename(), privateKit ? "CoLib-invite.zip" : "CoLib.zip");
+    const bytes = await readFile(await zip.path());
+    // The installer scripts mention invitation.txt even in a public kit.
+    // Inspect names from the ZIP central directory, not the file bodies.
+    const end = bytes.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    assert.ok(end > 0);
+    const directory = bytes.subarray(bytes.readUInt32LE(end + 16), end);
+    assert.ok(directory.includes("client.json"));
+    assert.equal(directory.includes("invitation.txt"), privateKit);
+  };
+  const check = async () => {
+    assert.deepEqual(errors, []);
+    assert.ok(!(await page.evaluate(() => window.policyViolation)));
+    assert.equal(page.url(), lab.host + "/join");
+  };
+  return { page, lab, requests, download, check };
+}
+
+test("The public installer is a self-contained shadcn card with four tiles, OS steps and a plain ZIP link", async (t) => {
+  const { page, lab, requests, download, check } = await downloadPage(t);
+  const join = lab.host + "/join";
+  await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "Win32" }));
+  const response = await page.goto(join);
+  assert.match(response.headers()["cache-control"], /no-store/);
+  assert.deepEqual(requests, ["GET /join"]);
+  assert.equal(await page.locator('[data-slot="card"] .join-cover > g[color]').count(), 4);
+  assert.equal(
+    await page.locator("#version").textContent(),
+    "v" + (await (await fetch(lab.host + "/health")).json()).version,
+  );
+  assert.ok(await page.getByRole("radio", { name: "Windows" }).isChecked());
+  assert.equal(await page.getByText("sh install.sh", { exact: true }).isVisible(), false);
+  await page.locator("#windows").press("ArrowRight");
+  assert.ok(await page.getByRole("radio", { name: "macOS / Linux" }).isChecked());
+  const copy = page.getByRole("button", { name: "复制安装命令" });
+  await copy.click();
+  assert.equal(await page.evaluate(() => window.copied), "sh install.sh");
+  await page.getByRole("button", { name: "复制开场白" }).click();
+  assert.equal(await page.evaluate(() => window.copied), "在标签页打开 CoLib 看板");
+  await page.locator("summary").click();
+  await page.getByText("START-HERE.md").waitFor();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.locator("html.dark").waitFor();
+  for (const width of [1080, 390, 320]) {
+    await page.setViewportSize({ width, height: 720 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  await download(page.getByRole("link", { name: "下载通用安装包" }), false);
+  await check();
+  const basic = await page
+    .context()
+    .browser()
+    .newPage({ javaScriptEnabled: false, acceptDownloads: true });
+  basic.setDefaultTimeout(6000);
+  await basic.goto(join);
+  await download(basic.locator("#download"), false);
+});
+
+test("Private download strips the invitation, retries on failure, never activates and handles a replaced or malformed link", async (t) => {
+  const { page, lab, requests, download, check } = await downloadPage(t);
+  await page.setViewportSize({ width: 320, height: 600 });
+  const id = "u".repeat(32);
+  const link = lab.invite(id);
+  await page.goto(link);
+  await page.getByText("@" + id, { exact: false }).waitFor();
+  assert.ok(!(await page.content()).includes(link.split("#")[1]));
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.deepEqual(requests, ["GET /join"]);
+  await check();
+  const personal = page.locator("#personal");
+  assert.ok(!(await page.locator("#download").isVisible()));
+  await page.route("**/install/CoLib.zip", (route) => route.abort(), { times: 1 });
+  await personal.click();
+  await page.getByText(/请检查网络后重试/).waitFor();
+  await download(personal, true);
+  await page.getByText(/已请求下载/).waitFor();
+  assert.equal(requests.filter((r) => r === "POST /install/CoLib.zip").length, 2);
+  assert.ok(!requests.includes("POST /api/join"));
+  await check();
+  const replacement = lab.invite(id); // would fail if download had activated it
+  await personal.click();
+  await page.getByRole("heading", { name: "邀请已失效" }).waitFor();
+  assert.ok(!(await personal.isVisible()));
+  await page.getByRole("link", { name: "已有账号，前往更新" }).click();
+  await page.locator("#download").waitFor();
+  await page.goto(lab.host + "/join#broken");
+  await page.getByRole("heading", { name: "邀请链接不完整" }).waitFor();
+  assert.ok(!(await personal.isVisible()) && !(await page.locator("#download").isVisible()));
+  await check();
+  await page.goto(replacement);
+  await personal.waitFor();
+  await download(personal, true);
+  await check();
+  assert.ok(!requests.includes("POST /api/join"));
+});
