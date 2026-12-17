@@ -1,5 +1,6 @@
 import type { PositionedNode } from "../graphLayout";
 import { seed, type Art } from "./art";
+import { Surface, type Survey } from "./trails";
 
 type Context = CanvasRenderingContext2D;
 type Noise = (x: number, y: number) => number;
@@ -10,6 +11,7 @@ type Options = {
   width: number;
   dark: boolean;
   art: Art;
+  survey: Survey;
   relief: Noise;
   elevation: Noise;
   climate: Noise;
@@ -44,18 +46,90 @@ function brush(ctx: Context, dark: boolean) {
 
 type Brush = ReturnType<typeof brush>;
 
+type Summit = { x: number; y: number; small: boolean; snowy: boolean };
+
+// Pick the actual foot of a mountain, independently of the nearest building.
+// Non-overlapping world-space cells let neighbouring strips reproduce the
+// entire silhouette even if its snow cap and base land in different strips.
+export function summitSites(options: Omit<Options, "art" | "dark" | "random">): Summit[] {
+  const { top, bottom, width, elevation, relief, climate, survey, clear, points } = options;
+  const sites: Summit[] = [];
+  const lane = width / 3;
+  const air = (x: number, y: number) => climate(x, y) + elevation(x, y) * 0.18;
+  const first = Math.ceil((top - 36) / 88) * 88 + 8;
+  for (let cy = first; cy <= bottom + 56; cy += 88) {
+    for (let col = 0; col < 3; col++) {
+      if (!points.some((p) => p.col === col && p.node.kind !== "gap" && Math.abs(p.y - cy) <= 88))
+        continue;
+      const cx = lane * (col + 0.5);
+      const reach = lane >= 150 ? 68 : 28;
+      let best: Summit | undefined;
+      let score = -Infinity;
+      for (let y = cy - 20; y <= cy + 20; y += 4) {
+        for (let x = cx - reach; x <= cx + reach; x += 4) {
+          const cold = air(x, y);
+          const snowy = cold >= 0.78;
+          // Warm peaks are exposed rock. Keep the lower green hills wooded.
+          if (!snowy && (cold < 0.38 || relief(x, y) < 0.91)) continue;
+          const level = survey(x, y);
+          if (level !== Surface.Plateau && level !== Surface.Ridge) continue;
+          for (const small of [false, true]) {
+            if (!small && (lane < 150 || !snowy)) continue;
+            const radius = small ? 18 : 28;
+            const center = y - (small ? 9 : 13);
+            const half = small ? 15 : 20;
+            if (
+              !clear(x, center, radius + 4, half + 4) ||
+              points.some(
+                (p) =>
+                  Math.abs(p.x - x) < radius + (p.isHub ? 28 : 19) &&
+                  Math.abs(p.y - center) < half + 21,
+              )
+            )
+              continue;
+            // The support must be on one terrace. A summit projecting over
+            // the far horizon is fine, its base hanging over a cliff isn't.
+            let supported = true;
+            for (let dx = -radius; dx <= radius && supported; dx += 4) {
+              for (let dy = -4; dy <= 4; dy += 4) {
+                if (
+                  survey(x + dx, y + dy) !== level ||
+                  elevation(x + dx, y + dy) < 0.25 ||
+                  (snowy && air(x + dx, y + dy) < 0.61)
+                ) {
+                  supported = false;
+                  break;
+                }
+              }
+            }
+            if (!supported) continue;
+            const rank = cold + 0.5 * relief(x, y) + 0.2 * elevation(x, y) + (small ? 0 : 0.19);
+            if (rank > score) {
+              score = rank;
+              best = { x, y, small, snowy };
+            }
+            break;
+          }
+        }
+      }
+      if (best) sites.push(best);
+    }
+  }
+  return sites;
+}
+
 // Detail is lit from the upper left, just like the atlas. Peaks overlap in
 // depth. A few snow channels continue below the main snow line.
-function ridge({ rect, oval }: Brush, x: number, y: number, random: Noise) {
+function ridge({ rect, oval }: Brush, { x, y, small, snowy }: Summit, random: Noise) {
   function peak(cx: number, base: number, height: number, lean: number) {
     const summit = base - height;
     for (let i = 0; i <= height; i++) {
       const a = i / height;
       const axis = cx + Math.floor(lean * (1 - a) + Math.sin(i / 3) * 1.5);
-      const half = Math.floor(1 + i * 0.62 + random(cx, i) * 1.7);
+      const half = i === 0 ? 0 : Math.floor(1 + i * 0.62 + random(cx, i) * 1.7);
       const l = axis - half;
       const r = axis + half;
-      const snow = a < 0.32;
+      const snow = snowy && a < 0.42;
       const shade = a > 0.76;
       const line = summit + i;
       rect("#475665", l - 1, line, half * 2 + 3);
@@ -71,21 +145,33 @@ function ridge({ rect, oval }: Brush, x: number, y: number, random: Noise) {
         );
         rect(snow ? "#eef8ff" : "#87929b", r - fold, line, Math.max(1, fold >> 1));
         rect(snow ? "#ffffff" : shade ? "#c0ae86" : "#ead8b2", l, line, 2);
-        if (!snow && a < 0.46) {
-          rect("#eaf2ea", l + 2, line, Math.ceil((0.46 - a) * 22));
-          rect("#bfd5df", axis, line, a < 0.4 ? 2 : 1);
+        if (snowy && !snow && a < 0.62) {
+          rect("#eaf2ea", l + 2, line, Math.ceil((0.62 - a) * 20));
+          rect("#bfd5df", axis, line, a < 0.53 ? 2 : 1);
         }
         if (shade && i % 3 !== 0) rect("#56666c", axis + 1, line, Math.floor(half * 0.52));
       }
     }
-    rect("#707664", cx - 8, base + 1, 17);
+    rect(snowy ? "#779099" : "#707664", cx - 6, base + 1, 13);
   }
-  oval("#577d48", x + 2, y, 23, 5);
-  peak(x + 12, y - 4, 19, 1);
-  peak(x - 9, y - 2, 23, -1);
-  peak(x + 2, y, 32, 2);
-  peak(x + 12, y + 2, 14, 0);
-  for (const offset of [-16, -11, -7, 3, 12, 18]) {
+  oval(snowy ? "#7fa8b2" : "#577d48", x, y, small ? 18 : 26, 5);
+  if (small) {
+    peak(x - 7, y - 2, 14, -1);
+    peak(x + 2, y, snowy ? 23 : 17, 1);
+    peak(x + 9, y + 1, 10, 0);
+  } else {
+    peak(x + 11, y - 4, 19, 1);
+    peak(x - 9, y - 2, 23, -1);
+    peak(x, y, 32, 2);
+    peak(x + 12, y + 2, 14, 0);
+  }
+  if (snowy) {
+    for (const dx of small ? [-9, 2, 10] : [-16, -5, 1, 15]) {
+      oval("#c1dce0", x + dx, y + 2, 6, 2);
+      oval("#f4fff4", x + dx - 1, y + 1, 5, 1);
+    }
+  }
+  for (const offset of small ? [-13, -8, 5, 12] : [-16, -11, -7, 3, 12, 18]) {
     const h = 4 + Math.floor(random(x + offset, y) * 7);
     const px = x + offset;
     const base = y + 2 + Math.floor(random(y, px) * 3);
@@ -94,7 +180,7 @@ function ridge({ rect, oval }: Brush, x: number, y: number, random: Noise) {
       const r = Math.floor(i * 0.4);
       rect("#255955", px - r, base - h + i, 2 * r + 1);
       rect("#438657", px - r, base - h + i, r + 1);
-      if (i % 3 === 0) rect("#87b959", px - r, base - h + i, r + 1);
+      if (i % 3 === 0) rect(snowy ? "#deeff1" : "#87b959", px - r, base - h + i, r + 1);
     }
   }
 }
@@ -307,6 +393,8 @@ export function paintScenery(ctx: Context, options: Options) {
   const pen = brush(ctx, dark);
   const zones: { x: number; y: number; w: number; h: number }[] = [];
   const reserve = (x: number, y: number, w: number, h: number) => zones.push({ x, y, w, h });
+  const overlap = (x: number, y: number, w: number, h: number) =>
+    zones.some((p) => Math.abs(p.x - x) < p.w + w && Math.abs(p.y - y) < p.h + h);
   // A fixed margin on both sides of a band makes its neighbours reach the
   // same decision for features crossing a seam, in either rendering order.
   const onLand = (x: number, y: number, w: number, h: number) =>
@@ -321,6 +409,10 @@ export function paintScenery(ctx: Context, options: Options) {
       (p) => Math.abs(p.x - x) < rx + (p.isHub ? 27 : 16) && Math.abs(p.y - y) < ry + 20,
     );
   ctx.save();
+  for (const site of summitSites(options)) {
+    ridge(pen, site, random);
+    reserve(site.x, site.y - (site.small ? 9 : 13), site.small ? 19 : 28, site.small ? 15 : 20);
+  }
 
   // Water reaches a beach along a shallow channel, or drops over an
   // exposed headland. Check the mouth, not just the centre of the stream.
@@ -331,7 +423,12 @@ export function paintScenery(ctx: Context, options: Options) {
       const steep = options.relief(x, y) >= 0.64;
       if (options.climate(x, y) > 0.78 || (!steep && random(x, Math.floor(y / 220)) < 0.4))
         continue;
-      if (!onLand(x - 5, y - 22, 16, 9) || !vacant(x - 4, y - 8, 19, 25)) continue;
+      if (
+        !onLand(x - 5, y - 22, 16, 9) ||
+        !vacant(x - 4, y - 8, 19, 25) ||
+        overlap(x - 4, y - 8, 21, 27)
+      )
+        continue;
       let drop = 9;
       while (drop < 18 && elevation(x - 4, y + drop) > 0.01) drop++;
       if (elevation(x - 4, y + drop) > 0.03) continue;
@@ -339,9 +436,7 @@ export function paintScenery(ctx: Context, options: Options) {
       reserve(x - 4, y - 8, 21, 27);
     }
   }
-  const scenes = [ridge, orchard, cropland, pool];
-  const overlap = (x: number, y: number, w: number, h: number) =>
-    zones.some((p) => Math.abs(p.x - x) < p.w + w && Math.abs(p.y - y) < p.h + h);
+  const scenes = [orchard, orchard, cropland, pool];
   for (const p of points) {
     if (p.y < top - 32 || p.y > bottom + 52) continue;
     const hash = seed(p.node.id);
@@ -349,21 +444,21 @@ export function paintScenery(ctx: Context, options: Options) {
     const beside = points.some((q) => q.col === p.col && Math.abs(q.row - p.row) === 1);
     const side = beside ? (p.col === 2 ? 1 : -1) : hash % 2 ? 1 : -1;
     const large = width >= 500;
-    const cold = options.climate(p.x, p.y) > 0.7;
-    const highland = options.relief(p.x, p.y) > 0.68;
-    const kind = large && (cold || (highland && index !== 2)) ? 0 : index === 0 ? 1 : index;
     if (p.node.kind === "gap") continue;
-    // Group a run of neighbouring notes into one landscape, not a row
-    // of identical peaks. This is decided by the stable lane index.
-    if (beside && p.laneIndex % 2 && (cold || kind !== 1)) continue;
-    const radius = kind === 0 ? 22 : 17;
+    if (beside && p.laneIndex % 2 && scenes[index] !== orchard) continue;
     const y = p.y + ((hash >>> 6) % 12) - 5;
     for (const dx of beside ? [side] : [side, -side]) {
       const x = p.x + dx * (large ? 55 : 40);
-      if (!onLand(x, y, radius, 11) || !vacant(x, y, radius, 14) || overlap(x, y, radius, 15))
+      if (
+        !onLand(x, y, 17, 11) ||
+        !vacant(x, y, 17, 14) ||
+        overlap(x, y, 20, 17) ||
+        options.climate(x, y) + elevation(x, y) * 0.18 > 0.68 ||
+        options.relief(x, y) > 0.81
+      )
         continue;
-      scenes[kind](pen, x, y + (kind === 0 ? 10 : 0), random);
-      reserve(x, y, radius + 2, 16);
+      scenes[index](pen, x, y, random);
+      reserve(x, y, 19, 16);
       break;
     }
   }

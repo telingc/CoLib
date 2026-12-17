@@ -25,7 +25,7 @@ pub(super) fn antigravity_manifest() -> serde_json::Value {
             "带我认识 CoLib，讲讲哪些内容会与小组共享",
             "打开 CoLib 看板并查看目前有哪些悬赏问题与藏书",
             "最近组里谁在和我学一样的内容？整理相关笔记给我",
-            "帮我 init CoLib 本地笔记目录并整理提交一篇新笔记"
+            "初始化 CoLib"
         ]
     })
 }

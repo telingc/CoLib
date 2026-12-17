@@ -531,6 +531,41 @@ function freezeMapAnimations() {
   };
 }
 
+test("Older study dates remain reachable past the rolling calendar and activity limits", async (t) => {
+  const earlier_days = ["2018-01-02", "2020-02-29"].map((date) => ({
+    date,
+    entries: [{ member_id: "xavier", summary: "旧笔记 " + date }],
+  }));
+  const { frame, button, calls } = await workspace(
+    t,
+    {
+      ...data,
+      earlier_days,
+      activities: [{ date: data.today, member_id: "xavier", summary: "最新记录" }],
+    },
+    () => null,
+  );
+  const previous = button("查看更早的共学记录");
+  await previous.click();
+  await frame.getByText("旧笔记 2020-02-29", { exact: true }).waitFor();
+  const grid = frame.locator(".study-calendar");
+  assert.equal(
+    await grid
+      .locator('[aria-pressed="true"]')
+      .getAttribute("aria-label")
+      .then((x) => x.startsWith("2020-02-29")),
+    true,
+  );
+  await previous.click();
+  await frame.getByText("旧笔记 2018-01-02", { exact: true }).waitFor();
+  assert.equal(await previous.isDisabled(), true);
+  await button("查看更新的共学记录").click();
+  await frame.getByText("旧笔记 2020-02-29", { exact: true }).waitFor();
+  await button("回到今天").click();
+  await frame.getByText("最新记录", { exact: true }).waitFor();
+  assert.equal(calls.filter((c) => c.name === "commit").length, 0);
+});
+
 test("Latest Wiki changes outrank old sources, same-day edits and undated gaps on both surfaces", async (t) => {
   const nodes = [
     { ...node("unknown", "未标日期", "gap"), created_at: null, meta: "被 8 篇引用" },

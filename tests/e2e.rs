@@ -1156,15 +1156,18 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         count_distinct_members(&[
             HeatmapEntry {
                 member_id: "xavier".into(),
-                summary: "note1".into()
+                summary: "note1".into(),
+                target_path: None,
             },
             HeatmapEntry {
                 member_id: "xavier".into(),
-                summary: "Q-001".into()
+                summary: "Q-001".into(),
+                target_path: None,
             },
             HeatmapEntry {
                 member_id: "conway".into(),
-                summary: "note2".into()
+                summary: "note2".into(),
+                target_path: None,
             },
         ]),
         2
@@ -2421,14 +2424,15 @@ async fn test_one_markdown_upload_one_quota_and_unchanged_graph() {
     let upload = || {
         client.post(format!("{base}/api/upload")).bearer_auth(&token)
         .header("Content-Type","multipart/form-data; boundary=NoteTest")
-        .body(format!("--NoteTest\r\nContent-Disposition: form-data; name=\"file\"; filename=\"lab.md\"\r\nContent-Type: text/markdown\r\n\r\n{note}\r\n--NoteTest--\r\n")).send()
+        .body(format!("--NoteTest\r\nContent-Disposition: form-data; name=\"file\"; filename=\"lab.md\"\r\nContent-Type: text/markdown\r\n\r\n{note}\r\n--NoteTest\r\nContent-Disposition: form-data; name=\"note_date\"\r\n\r\n2020-02-29\r\n--NoteTest--\r\n")).send()
     };
     assert!(service.dashboard_overview().unwrap().activities.is_empty());
     let response = upload().await.unwrap();
     assert_eq!(response.status(), 201);
     let meta: Value = response.json().await.unwrap();
     let path = meta["raw_path"].as_str().unwrap();
-    assert!(path.starts_with("raw/student/"));
+    assert_eq!(path, "raw/student/2020/2020-02-29-lab.md");
+    assert_eq!(meta["note_date"], "2020-02-29");
     assert!(fs::read_to_string(vault.join(path))
         .unwrap()
         .ends_with(note));
@@ -2445,7 +2449,26 @@ async fn test_one_markdown_upload_one_quota_and_unchanged_graph() {
             .as_deref(),
         Some(path)
     );
-    assert_eq!(upload().await.unwrap().status(), 429);
+    let limited = upload().await.unwrap();
+    assert_eq!(limited.status(), 429);
+    let seconds = limited.headers()["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    assert!((1..=3601).contains(&seconds));
+    assert_eq!(
+        limited.json::<Value>().await.unwrap()["retry_after_seconds"],
+        seconds
+    );
+    let req = json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"commit",
+        "arguments":{"raw":{"title":"more","content":"another note"}}}});
+    let reply = process_stdio_line(&service, &member, &req.to_string())
+        .await
+        .unwrap();
+    let error = &reply["result"]["structuredContent"];
+    assert_eq!(error["error_code"], "rate_limited");
+    assert!((1..=seconds).contains(&error["retry_after_seconds"].as_u64().unwrap()));
     assert_eq!(fs::read(vault.join("graph.json")).unwrap(), graph);
     let dashboard_path = vault.join("dashboard-data.json");
     let mut external: Value = serde_json::from_slice(&fs::read(&dashboard_path).unwrap()).unwrap();
@@ -2718,6 +2741,210 @@ fn test_exact_cited_exercises_names_and_incremental_search() {
     assert_eq!(find("新标题")[0].slug, "plane");
     assert_eq!(find("line integral")[0].slug, "long");
     assert_eq!(db.find_wiki_gaps().unwrap()[0].slug, "new-gap");
+}
+
+#[test]
+fn archived_heatmap_retains_note_targets_beyond_the_activity_limit() {
+    let tmp = TempDir::new().unwrap();
+    let vault = tmp.path();
+    init_vault(vault).unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let raw = vault.join("raw/xavier/2001");
+    fs::create_dir_all(&raw).unwrap();
+    for day in 0..122 {
+        let date =
+            chrono::NaiveDate::from_ymd_opt(2001, 1, 1).unwrap() + chrono::Duration::days(day);
+        fs::write(raw.join(format!("{date}-field.md")), "# 原稿").unwrap();
+    }
+    let oldest = "raw/xavier/2001/2001-01-01-field.md";
+    fs::write(
+        vault.join("wiki/field.md"),
+        format!("---\nsources: [{oldest}]\nupdated: '2001-01-01'\n---\n# 电场"),
+    )
+    .unwrap();
+    let mut dash = rebuild_derived_files(vault, &db).unwrap();
+    assert_eq!(dash.activities.len(), 120);
+    assert_eq!(dash.earlier_days.len(), 122);
+    assert_eq!(
+        dash.earlier_days[0].entries[0].target_path.as_deref(),
+        Some("wiki/field.md")
+    );
+    assert_eq!(
+        dash.earlier_days[1].entries[0].target_path.as_deref(),
+        Some("raw/xavier/2001/2001-01-02-field.md")
+    );
+    dash.today.clear();
+    colib::core::vault::refresh_dashboard_activity(&mut dash, &db).unwrap();
+    assert_eq!(dash.earlier_days.len(), 122);
+    assert_eq!(
+        dash.earlier_days[0].entries[0].target_path.as_deref(),
+        Some("wiki/field.md")
+    );
+}
+
+#[tokio::test]
+async fn historical_notes_replay_on_their_own_day_without_rewriting_the_audit_clock() {
+    use chrono::{Duration, Utc};
+    let tmp = TempDir::new().unwrap();
+    let cfg = Arc::new(AppConfig::for_test(tmp.path().join("data")));
+    let vault = &cfg.vault_dir;
+    init_vault(vault).unwrap();
+    git::ensure_repo(vault, &cfg.git_branch, None).unwrap();
+    let open = || {
+        CoreService::new(
+            cfg.clone(),
+            Db::open(&cfg.db_path).unwrap(),
+            Arc::new(PromptStore::embedded()),
+        )
+    };
+    let s = open();
+    let (owner, _) = create_member(&s.db, "xavier", "Xavier", false, None).unwrap();
+    let call = |args: Value| {
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"commit","arguments":args}}).to_string()
+    };
+    let today = Utc::now().date_naive();
+    let recent = (today - Duration::days(19)).to_string();
+    let first = json!({"request_id":"recent","raw":{"title":"field","content":"# 电场\r\n原文  \r\n","note_date":recent},
+        "wiki_updates":[{"slug":"field","tags":["电场","场","electric","field"],"markdown_body":"# 电场\n\n[[potential]] {{colib:raw-citation}}"}]});
+    let committed = process_stdio_line(&s, &owner, &call(first.clone()))
+        .await
+        .unwrap();
+    let receipt = &committed["result"]["structuredContent"];
+    assert_eq!(receipt["note_date"], recent, "{committed}");
+    let path = format!("raw/xavier/{}/{recent}-field.md", &recent[..4]);
+    assert_eq!(receipt["raw_path"], path);
+    let raw = fs::read_to_string(vault.join(&path)).unwrap();
+    assert!(
+        raw.ends_with("# 电场\r\n原文  \r\n") && raw.contains(&format!("updated: \"{recent}\""))
+    );
+    let hash = receipt["commit_hash"].as_str().unwrap();
+    let job = s.db.find_job_by_commit(hash).unwrap().unwrap();
+    assert!(job.created_at.starts_with(&today.to_string()));
+    let wiki = vault.join("wiki/field.md");
+    let citation = format!("[@xavier, {recent} · {path}]");
+    assert!(fs::read_to_string(&wiki).unwrap().contains(&citation));
+    let check = |dash: colib::core::vault::DashboardData| {
+        assert_eq!(dash.heatmap.len(), 252);
+        assert!(dash.heatmap.last().unwrap().entries.is_empty());
+        assert_eq!(
+            dash.heatmap
+                .iter()
+                .find(|d| d.date == recent)
+                .unwrap()
+                .entries
+                .len(),
+            1
+        );
+        assert_eq!(dash.graph.nodes.len(), 2);
+        for n in &dash.graph.nodes {
+            assert_eq!(n.updated_at.as_deref(), Some(recent.as_str()));
+        }
+        assert_eq!(dash.activities[0].date, recent);
+    };
+    check(s.dashboard_overview().unwrap());
+    let older = "2020-02-29";
+    let merged = json!({"raw":{"title":"field","content":"另一份推导","note_date":older},
+      "wiki_updates":[{"slug":"field","tags":["电场","场","electric","field"],"sources":[path],
+      "base_sha":receipt["wiki_pages"][0]["base_sha"],
+      "markdown_body":format!("# 电场\n\n[[potential]] {citation}\n\n另解 {{{{colib:raw-citation}}}}")}]});
+    let result = s
+        .commit_knowledge(&owner, serde_json::from_value(merged).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        result.raw_path.as_deref(),
+        Some("raw/xavier/2020/2020-02-29-field.md")
+    );
+    assert!(fs::read_to_string(&wiki)
+        .unwrap()
+        .contains("[@xavier, 2020-02-29 · raw/xavier/2020/2020-02-29-field.md]"));
+    assert_eq!(
+        s.db.get_wiki_node("field").unwrap().unwrap().updated,
+        recent
+    );
+    // The fast path for raw-only notes also retains years outside 36 weeks.
+    let old = json!({"raw":{"title":"archive","content":"更早的笔记","note_date":"2018-12-31"}});
+    s.commit_knowledge(&owner, serde_json::from_value(old).unwrap())
+        .await
+        .unwrap();
+    let history = s.dashboard_update(false).unwrap().earlier_days;
+    assert_eq!(
+        history.iter().map(|d| d.date.as_str()).collect::<Vec<_>>(),
+        ["2018-12-31", older]
+    );
+    drop(s);
+    let s = open();
+    let mut bad_retry = first.clone();
+    bad_retry["raw"]["note_date"] = json!(older);
+    for (key, code) in [
+        ("recent", "request_id_conflict"),
+        ("retry", "note_date_conflict"),
+    ] {
+        bad_retry["request_id"] = json!(key);
+        let reply = process_stdio_line(&s, &owner, &call(bad_retry.clone()))
+            .await
+            .unwrap();
+        assert_eq!(reply["result"]["structuredContent"]["error_code"], code);
+    }
+    let replay = process_stdio_line(&s, &owner, &call(first)).await.unwrap();
+    assert_eq!(&replay["result"]["structuredContent"], receipt);
+    assert_eq!(fs::read_to_string(vault.join(path)).unwrap(), raw);
+    let rebuilt = rebuild_derived_files(vault, &s.db).unwrap();
+    assert_eq!(
+        serde_json::to_value(&rebuilt.earlier_days).unwrap(),
+        serde_json::to_value(history).unwrap()
+    );
+    for node in &rebuilt.graph.nodes {
+        assert_eq!(node.created_at.as_deref(), Some(older));
+        assert_eq!(node.active_dates, [older, recent.as_str()]);
+    }
+    check(rebuilt);
+    check(s.dashboard_overview().unwrap());
+}
+
+#[tokio::test]
+async fn invalid_or_misplaced_note_dates_fail_before_writing() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = Arc::new(AppConfig::for_test(tmp.path().join("data")));
+    init_vault(&cfg.vault_dir).unwrap();
+    let s = CoreService::new(
+        cfg,
+        Db::open_in_memory().unwrap(),
+        Arc::new(PromptStore::embedded()),
+    );
+    let (member, _) = create_member(&s.db, "student", "Student", false, None).unwrap();
+    let mut cases = vec![
+        json!({"note_date":"2000-01-02","raw":{"title":"a","content":"b"}}),
+        json!({"wiki_updates":[{"note_date":"2000-01-02"}]}),
+    ];
+    for date in [
+        json!(""),
+        json!("0000-01-01"),
+        json!("2021-02-29"),
+        json!("2020-2-09"),
+        json!("9999-12-31"),
+        json!("2020-01-01 "),
+        json!("2020-01-01T00:00:00Z"),
+        json!("../../path"),
+        json!(null),
+        json!(20201231),
+    ] {
+        cases.push(json!({"raw":{"title":"a","content":"b","note_date":date}}));
+    }
+    let before = s.db.revisions().unwrap();
+    for args in cases {
+        let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"commit","arguments":args}});
+        let response = process_stdio_line(&s, &member, &request.to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            response["result"]["structuredContent"]["error_code"], "invalid_note_date",
+            "{response}"
+        );
+    }
+    assert_eq!(before, s.db.revisions().unwrap());
+    assert!(s.db.list_recent_jobs(10).unwrap().is_empty());
+    assert!(!s.config.vault_dir.join("raw/student").exists());
 }
 
 #[tokio::test]

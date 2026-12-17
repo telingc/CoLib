@@ -4,6 +4,7 @@ use super::{
     vault::{content_sha256, render_raw_markdown, safe_vault_path, slugify},
 };
 use anyhow::{ensure, Result};
+use chrono::NaiveDate;
 use std::{fs, path::PathBuf};
 
 pub(super) struct RawArchive {
@@ -21,8 +22,26 @@ impl CoreService {
         &self,
         member: &str,
         raw: &CommitRawInput,
-        today: &str,
+        today: NaiveDate,
     ) -> Result<RawArchive> {
+        let note_date = match raw.note_date.as_deref() {
+            None => today.to_string(),
+            Some(value) => {
+                // Chrono also parses unpadded dates. Only a canonical calendar
+                // day is safe as both a path component and a lexical sort key.
+                ensure!(
+                    value.len() == 10
+                        && !value.starts_with("0000")
+                        && NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                            .is_ok_and(|d| d <= today && d.to_string() == value),
+                    super::reject(
+                        "invalid_note_date",
+                        format!("raw.note_date 须为有效的 YYYY-MM-DD，且不晚于 UTC 今天 {today}")
+                    )
+                );
+                value.to_owned()
+            }
+        };
         let title = raw.title.trim();
         ensure!(
             !title.is_empty() && !title.contains(['\r', '\n']),
@@ -52,6 +71,15 @@ impl CoreService {
             if path.starts_with(&format!("raw/{member}/"))
                 && fs::read_to_string(&full).is_ok_and(|s| s == text)
             {
+                // Preserve pre-note_date fingerprints and cross-day retries.
+                // An explicit, conflicting day must never silently succeed.
+                ensure!(
+                    raw.note_date.is_none() || note_date == day,
+                    super::reject(
+                        "note_date_conflict",
+                        format!("相同原稿已归档于 {day}（{path}），请核对日期。原稿不可改写。")
+                    )
+                );
                 return Ok(RawArchive {
                     path,
                     full,
@@ -63,8 +91,12 @@ impl CoreService {
                 });
             }
         }
-        let stem = format!("raw/{member}/{}/{today}-{}", &today[..4], slugify(title));
-        let text = render(today);
+        let stem = format!(
+            "raw/{member}/{}/{note_date}-{}",
+            &note_date[..4],
+            slugify(title)
+        );
+        let text = render(&note_date);
         let mut path = format!("{stem}.md");
         let mut suffix = 2;
         loop {
@@ -75,7 +107,7 @@ impl CoreService {
                     path,
                     full,
                     text,
-                    day: today.into(),
+                    day: note_date,
                     fingerprint,
                     previous: None,
                     reused,

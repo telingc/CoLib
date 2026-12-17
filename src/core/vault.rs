@@ -100,6 +100,8 @@ pub struct DashboardMember {
 pub struct HeatmapEntry {
     pub member_id: String,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -172,6 +174,9 @@ pub struct DashboardData {
     pub today: String,
     pub members: Vec<DashboardMember>,
     pub heatmap: Vec<HeatmapDay>,
+    /// Before the rolling window, keep only days with actual activity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_days: Vec<HeatmapDay>,
     #[serde(default)]
     pub activities: Vec<ActivityItem>,
     pub bounties: Vec<BountyEntry>,
@@ -247,6 +252,7 @@ pub const DEFAULT_SCHEMA_MD: &str = r#"# CoLib 知识库结构规范（SCHEMA.md
 
 ## 1. 目录与不变性原则
 - `raw/<member>/YYYY/YYYY-MM-DD-<slug>.md`：成员投递的原始笔记与讲义存档，**绝对只读**，严禁覆写或删除。
+- 导入旧笔记用 `raw.note_date` 指定已核实的原稿日期（YYYY-MM-DD）。省略时使用 UTC 当天。Git 和操作回执仍保留实际提交时间。
 - `wiki/<slug>.md`：扁平共享概念页（不再拆分 concepts/topics/sources 子目录），由各成员的本地 Agent 检索定位并在用户确认后通过 `commit` 工具写入或合并。
 - `library/books/<book_slug>/`：PDF 馆藏编目，按需下载或按页预览。
 
@@ -256,7 +262,7 @@ pub const DEFAULT_SCHEMA_MD: &str = r#"# CoLib 知识库结构规范（SCHEMA.md
 - `links`: 关联概念页 slug 列表（用于图谱连边与缺口识别）
 - `sources`: 溯源路径列表（指向 `raw/<member>/...` 或 `library/...`）
 - `citations` 存放已有的教材或论文出处。新稿没有相关引文时填写 `[]`，更新时保留原有有效记录。
-- `updated`: 最近更新日期 `YYYY-MM-DD`
+- `updated` 为最近学习或修订日期 `YYYY-MM-DD`。补入旧稿不会调早已有日期。
 
 ## 3. 以原稿为依据
 - 默认只核对笔记，标明 `[@成员id, YYYY-MM-DD · raw/<成员>/...]`。本次原稿与 Wiki 同交可使用 `{{colib:raw-citation}}`。
@@ -1391,11 +1397,13 @@ pub(super) fn rebuild_scanned(
     let today_str = today_date.format("%Y-%m-%d").to_string();
     let dash_graph = build_dashboard_graph(scanned, &graph.nodes);
 
+    let (heatmap, earlier_days) = rolling_heatmap(today_date, day_map);
     let mut dashboard = DashboardData {
         schema_version: 3,
         today: today_str,
         members,
-        heatmap: rolling_heatmap(today_date, day_map),
+        heatmap,
+        earlier_days,
         activities,
         bounties,
         books,
@@ -1468,6 +1476,7 @@ fn add_activity(
     entries.push(HeatmapEntry {
         member_id: item.member_id.clone(),
         summary,
+        target_path: None,
     });
     activities.push(item);
 }
@@ -1483,8 +1492,8 @@ pub fn count_distinct_members(entries: &[HeatmapEntry]) -> usize {
 fn rolling_heatmap(
     today: NaiveDate,
     mut entries: BTreeMap<String, Vec<HeatmapEntry>>,
-) -> Vec<HeatmapDay> {
-    (0..252)
+) -> (Vec<HeatmapDay>, Vec<HeatmapDay>) {
+    let recent = (0..252)
         .rev()
         .map(|days_ago| {
             let date = (today - Duration::days(days_ago)).to_string();
@@ -1493,7 +1502,14 @@ fn rolling_heatmap(
                 date,
             }
         })
-        .collect()
+        .collect();
+    let end = today.to_string();
+    let earlier = entries
+        .into_iter()
+        .filter(|(date, entries)| date < &end && !entries.is_empty())
+        .map(|(date, entries)| HeatmapDay { date, entries })
+        .collect();
+    (recent, earlier)
 }
 
 // Git determines the commit hash after dashboard-data.json has been staged.
@@ -1511,9 +1527,10 @@ fn advance_calendar(dashboard: &mut DashboardData) {
     if dashboard.today != today.to_string() {
         let old = std::mem::take(&mut dashboard.heatmap)
             .into_iter()
+            .chain(std::mem::take(&mut dashboard.earlier_days))
             .map(|day| (day.date, day.entries))
             .collect();
-        dashboard.heatmap = rolling_heatmap(today, old);
+        (dashboard.heatmap, dashboard.earlier_days) = rolling_heatmap(today, old);
         dashboard.today = today.to_string();
     }
 }
@@ -1521,6 +1538,11 @@ fn advance_calendar(dashboard: &mut DashboardData) {
 fn overlay_jobs(dashboard: &mut DashboardData, db: &Db) -> Result<()> {
     let recent_jobs = db.list_recent_jobs(20)?;
     for job in recent_jobs.iter().filter(|job| job.status == "done") {
+        // The original already contributes on its study day. Receipt times
+        // are audit information and must not light up the day of import.
+        if matches!(job.kind.as_str(), "raw_archive" | "raw_commit") {
+            continue;
+        }
         let Some(date) = job.updated_at.get(..10) else {
             continue;
         };
@@ -1544,6 +1566,7 @@ fn overlay_jobs(dashboard: &mut DashboardData, db: &Db) -> Result<()> {
         entries.push(HeatmapEntry {
             member_id: job.member_id.clone(),
             summary: label.to_string(),
+            target_path: None,
         });
         dashboard.activities.push(ActivityItem {
             date: date.to_string(),
@@ -1558,7 +1581,32 @@ fn overlay_jobs(dashboard: &mut DashboardData, db: &Db) -> Result<()> {
             .then_with(|| a.member_id.cmp(&b.member_id))
             .then_with(|| a.summary.cmp(&b.summary))
     });
-    dashboard.activities.truncate(120);
+    // An old note must remain clickable after leaving the 120-item feed.
+    // Store its target only once, on the matching calendar entry.
+    let cutoff = dashboard.activities.len().min(120);
+    for item in dashboard.activities.drain(cutoff..) {
+        let Some(target) = item.target_path else {
+            continue;
+        };
+        let days = if dashboard
+            .heatmap
+            .first()
+            .is_some_and(|first| item.date < first.date)
+        {
+            &mut dashboard.earlier_days
+        } else {
+            &mut dashboard.heatmap
+        };
+        if let Ok(index) = days.binary_search_by(|day| day.date.cmp(&item.date)) {
+            if let Some(entry) = days[index]
+                .entries
+                .iter_mut()
+                .find(|entry| entry.member_id == item.member_id && entry.summary == item.summary)
+            {
+                entry.target_path = Some(target);
+            }
+        }
+    }
 
     dashboard.latest_receipt = recent_jobs
         .into_iter()
@@ -1566,7 +1614,7 @@ fn overlay_jobs(dashboard: &mut DashboardData, db: &Db) -> Result<()> {
         .map(|j| {
             let text = match j.kind.as_str() {
                 "ingest_pdf" | "catalog_pdf" => "PDF 编目入库".to_string(),
-                "commit" => "共享 Wiki 提交".to_string(),
+                "commit" | "raw_commit" => "共享 Wiki 提交".to_string(),
                 "bounty" => "悬赏更新".to_string(),
                 "lint" => "知识库巡检".to_string(),
                 _ => "归档原始笔记".to_string(),
@@ -1602,14 +1650,27 @@ pub(super) fn refresh_activity_snapshot(
         items.push((item, Some(label)));
     }
     for (item, summary) in items {
-        if let Ok(i) = dash.heatmap.binary_search_by(|d| d.date.cmp(&item.date)) {
-            add_activity(
-                &mut dash.heatmap[i].entries,
-                &mut dash.activities,
-                item,
-                summary,
-            );
-        }
+        let day = match dash.heatmap.binary_search_by(|d| d.date.cmp(&item.date)) {
+            Ok(i) => &mut dash.heatmap[i],
+            Err(0) => {
+                let earlier = &mut dash.earlier_days;
+                let index = earlier
+                    .binary_search_by(|d| d.date.cmp(&item.date))
+                    .unwrap_or_else(|i| {
+                        earlier.insert(
+                            i,
+                            HeatmapDay {
+                                date: item.date.clone(),
+                                entries: Vec::new(),
+                            },
+                        );
+                        i
+                    });
+                &mut earlier[index]
+            }
+            Err(_) => continue,
+        };
+        add_activity(&mut day.entries, &mut dash.activities, item, summary);
     }
     save_dashboard_snapshot(vault_dir, db, &mut dash)
 }
@@ -1671,7 +1732,7 @@ fn extract_section_key(text: &str) -> Option<String> {
     Some(format!("{}§{}", title.to_lowercase(), &section[1]))
 }
 
-fn is_valid_iso_date(s: &str) -> bool {
+pub(super) fn is_valid_iso_date(s: &str) -> bool {
     let trimmed = s.trim();
     trimmed.len() == 10 && NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").is_ok()
 }

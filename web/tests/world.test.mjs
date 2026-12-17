@@ -10,10 +10,67 @@ const vite = await createServer({
   server: { middlewareMode: true, hmr: false, watch: null },
   optimizeDeps: { noDiscovery: true },
 });
-const [{ createTrails, Surface }, { roadProfile }] = await Promise.all([
-  vite.ssrLoadModule("/src/lib/world/trails.ts"),
-  vite.ssrLoadModule("/src/lib/world/roads.ts"),
-]).finally(() => vite.close());
+const [{ createTrails, Surface }, { roadProfile }, { summitSites }, { studyCalendar }] =
+  await Promise.all([
+    vite.ssrLoadModule("/src/lib/world/trails.ts"),
+    vite.ssrLoadModule("/src/lib/world/roads.ts"),
+    vite.ssrLoadModule("/src/lib/world/scenery.ts"),
+    vite.ssrLoadModule("/src/lib/studyCalendar.ts"),
+  ]).finally(() => vite.close());
+
+test("A summit samples the whole snowy shelf, keeps clear of roads and survives strip seams", () => {
+  const shelf = {
+    top: 0,
+    bottom: 220,
+    width: 600,
+    points: [{ x: 500, y: 156, col: 2, isHub: true, node: { kind: "concept" } }],
+    relief: () => 0.74,
+    climate: (x, y) => (x >= 456 && x <= 496 && y >= 200 && y <= 208 ? 0.95 : 0.08),
+    elevation: () => 0.54,
+    survey: () => Surface.Plateau,
+    clear: () => true,
+  };
+  const [peak] = summitSites(shelf);
+  assert.deepEqual(peak, { x: 476, y: 204, small: true, snowy: true });
+  assert.deepEqual(summitSites({ ...shelf, climate: () => 0.25 }), []);
+  assert.deepEqual(summitSites({ ...shelf, clear: () => false }), []);
+  assert.deepEqual(
+    summitSites({ ...shelf, survey: (x) => (x < 462 ? Surface.Face : Surface.Plateau) }),
+    [],
+  );
+  assert.deepEqual(summitSites({ ...shelf, elevation: (x) => (x > 490 ? 0.05 : 0.54) }), []);
+  const crossing = {
+    ...shelf,
+    top: 220,
+    bottom: 440,
+    points: [{ x: 500, y: 456, col: 2, node: { kind: "concept" } }],
+    climate: (x, y) => (y >= 452 && y <= 460 ? 1 : 0.1),
+  };
+  const [below] = summitSites({ ...crossing, top: 440, bottom: 660 });
+  assert.ok(below && below.y - 32 < 440 && below.y >= 440);
+  assert.deepEqual(summitSites(crossing), [below]);
+});
+
+test("Only visible calendar cells are expanded, sparse years jump straight to the next entry", () => {
+  const days = ["1999-12-31", "2020-02-29", "2026-11-30", "2026-12-15"].map((date, i) => ({
+    date,
+    entries: i === 3 ? [] : [{ member_id: "xavier", summary: date }],
+  }));
+  const recent = studyCalendar(days, 12, "");
+  assert.equal(recent.visible.at(-1).date, "2026-12-15");
+  assert.equal(recent.older, "2020-02-29");
+  assert.equal(recent.newer, "");
+  const leap = studyCalendar(days, 12, recent.older);
+  assert.equal(leap.older, "1999-12-31");
+  assert.equal(leap.newer, "2026-11-30");
+  assert.equal(leap.visible.length, 84);
+  assert.deepEqual(
+    leap.visible.filter((d) => d.entries.length),
+    [days[1]],
+  );
+  assert.equal(studyCalendar(days, 24, leap.older).older, "");
+  assert.equal(studyCalendar([], 24, "").visible.length, 0);
+});
 
 function fixture(rows = 2) {
   const from = { x: 100, y: 24, row: 0, col: 0 };

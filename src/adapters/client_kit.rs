@@ -52,7 +52,7 @@ fn setup_files(base_url: &str, prompts: &PromptStore) -> Result<BTreeMap<&'stati
                         "brandColor":"#136e61",
                         "logo":"./assets/logo.svg",
                         "defaultPrompt":[
-                            "在标签页打开 CoLib 看板", "在当前看板的探索地图定位电势", "帮我查看 CoLib 未读通知"
+                            "在标签页打开 CoLib 看板", "初始化 CoLib", "帮我查看 CoLib 未读通知"
                         ]
                     }
                 }

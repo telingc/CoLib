@@ -18,7 +18,7 @@ const LEGACY_PANEL_URI: &str = "ui://colib/panel.html";
 // shipped panel addresses, keeping the requested URI in the MCP response.
 // Discovery always advertises PANEL_URI, never these compatibility aliases.
 const PANEL_RELEASES: &[&str] = &[
-    "0.5.0", "0.5.1", "0.6.0", "0.6.1", "0.6.2", "0.6.3", "0.6.4", "0.6.5", "0.6.6",
+    "0.5.0", "0.5.1", "0.6.0", "0.6.1", "0.6.2", "0.6.3", "0.6.4", "0.6.5", "0.6.6", "0.6.7",
 ];
 
 fn supports_panel(uri: &str) -> bool {
@@ -380,6 +380,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                         "properties": {
                             "title": { "type": "string" },
                             "content": { "type": "string" },
+                            "note_date": { "type": "string", "format":"date", "description": "Original study date (YYYY-MM-DD, no later than UTC today). For historical imports, supply the verified source date and submit oldest first. Omit for normal posts. Never use file modification time." },
                             "kind": { "type": "string", "enum": ["note", "question", "insight"], "default": "note" }
                         },
                         "required": ["title", "content"]
@@ -978,6 +979,17 @@ async fn call_tool(
             }))
         }
         "commit" => {
+            if args.get("note_date").is_some()
+                || args["wiki_updates"]
+                    .as_array()
+                    .is_some_and(|pages| pages.iter().any(|page| page.get("note_date").is_some()))
+                || args["raw"].get("note_date").is_some_and(|v| !v.is_string())
+            {
+                return Err(crate::core::reject(
+                    "invalid_note_date",
+                    "请将笔记日期写在 raw.note_date，格式为 YYYY-MM-DD。日常投稿可省略此字段。",
+                ));
+            }
             let key = args
                 .get("request_id")
                 .map(|s| s.as_str().map(String::from).context("invalid request_id"))
@@ -999,6 +1011,9 @@ async fn call_tool(
                     .unwrap_or_default();
                 if res.raw_reused {
                     out.push_str("已复用相同原稿，未生成重复副本。\n");
+                }
+                if let Some(day) = &res.note_date {
+                    out.push_str(&format!("- 笔记日期 {day}\n"));
                 }
                 out.push_str(&format!("- 原文归档：`{rp}`{url_note}\n"));
             }
@@ -1601,9 +1616,13 @@ fn tool_error(error: &anyhow::Error) -> Value {
     } else {
         "request_failed"
     };
-    json!({
+    let mut result = json!({
         "content": [{ "type": "text", "text": format!("错误：{error}") }],
         "structuredContent": {"error_code":code,"message":error.to_string()},
         "isError": true
-    })
+    });
+    if let Some(limit) = error.downcast_ref::<crate::core::service::SubmissionLimit>() {
+        result["structuredContent"]["retry_after_seconds"] = json!(limit.retry_after_seconds);
+    }
+    result
 }

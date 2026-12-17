@@ -1,5 +1,5 @@
 import { useHoverIntent } from "@/components/useHoverIntent";
-import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import { buildCellBackground, type DashboardMember, type HeatmapDay } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -16,7 +16,9 @@ interface HeatmapGridProps {
 
 const CELL_PX = 11;
 const GAP_PX = 3;
-const STEP_PX = CELL_PX + GAP_PX;
+export function weeksThatFit(width: number) {
+  return Math.max(1, Math.min(36, Math.floor((width - 8 + GAP_PX) / (CELL_PX + GAP_PX))));
+}
 
 function isoWeekdayMondayFirst(dateStr: string): number {
   const parsed = new Date(`${dateStr}T00:00:00Z`);
@@ -36,21 +38,6 @@ export const HeatmapGrid = memo(function HeatmapGrid({
 }: HeatmapGridProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [tip, setTip] = useState<{ text: string; left: number; top: number }>();
-  const [weekCount, setWeekCount] = useState(12);
-
-  useLayoutEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const fit = (width: number) => {
-      if (width > 0)
-        setWeekCount(Math.max(1, Math.min(36, Math.floor((width + GAP_PX) / STEP_PX))));
-    };
-    fit(el.getBoundingClientRect().width - 8);
-    if (typeof ResizeObserver === "undefined") return;
-    const obs = new ResizeObserver(([entry]) => fit(entry.contentRect.width));
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, []);
 
   const preview = useHoverIntent((date, el) => {
     if (!el || !date) {
@@ -71,7 +58,7 @@ export const HeatmapGrid = memo(function HeatmapGrid({
     onHoverDate?.(date);
   });
 
-  const calendar = useMemo(() => {
+  const visibleWeeks = useMemo(() => {
     if (!heatmap.length) return [];
 
     // Align days into 7-row Monday..Sunday calendar columns so weekday rows never shift on resize.
@@ -94,7 +81,6 @@ export const HeatmapGrid = memo(function HeatmapGrid({
 
     return cols;
   }, [heatmap]);
-  const visibleWeeks = useMemo(() => calendar.slice(-weekCount), [calendar, weekCount]);
 
   const days = useMemo(
     () => visibleWeeks.flat().filter((d): d is HeatmapDay => d !== null),

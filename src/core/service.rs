@@ -10,10 +10,10 @@ use crate::core::receipts::RawArchive;
 use crate::core::search::{find_study_peers, sync_wiki_index, StudyPeerTopic};
 use crate::core::vault::{
     append_log_entry, build_pdf_view, content_sha256, derive_contributors, derive_wiki_links,
-    extract_title, extract_wikilinks, inspect_note_on_demand, list_book_catalogs,
-    member_from_raw_path, normalize_rel_path, normalize_wiki_slug, parse_frontmatter,
-    parse_open_questions, read_raw_note_on_demand, read_raw_source_meta, rebuild_derived_files,
-    refresh_activity_snapshot, refresh_book_snapshot, render_wiki_markdown,
+    extract_title, extract_wikilinks, inspect_note_on_demand, is_valid_iso_date,
+    list_book_catalogs, member_from_raw_path, normalize_rel_path, normalize_wiki_slug,
+    parse_frontmatter, parse_open_questions, read_raw_note_on_demand, read_raw_source_meta,
+    rebuild_derived_files, refresh_activity_snapshot, refresh_book_snapshot, render_wiki_markdown,
     resolve_github_blob_url, resolve_wiki_file_path, safe_vault_path, slugify, validate_book_slug,
     validate_wiki_slug, write_book_catalog, BookSummary, BountyEntry, DashboardData,
     DocFrontmatter, InspectPayload, PdfViewPayload, RawNoteView,
@@ -72,6 +72,9 @@ pub struct CommitRawInput {
     pub content: String,
     #[serde(default)]
     pub kind: String,
+    // Omitted fields must keep the request hash used by older clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -120,6 +123,8 @@ pub struct CommitKnowledgeResult {
     pub commit_hash: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_url: Option<String>,
     pub wiki_pages: Vec<CommittedWikiPage>,
@@ -134,6 +139,7 @@ pub struct CommitKnowledgeResult {
 pub struct ArchiveRawResult {
     pub raw_reused: bool,
     pub raw_path: String,
+    pub note_date: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_url: Option<String>,
     pub commit_hash: Option<String>,
@@ -184,11 +190,17 @@ pub struct CoreService {
 }
 
 #[derive(Debug)]
-pub struct SubmissionLimit;
+pub struct SubmissionLimit {
+    pub retry_after_seconds: i64,
+}
 
 impl std::fmt::Display for SubmissionLimit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("hourly submission limit reached")
+        write!(
+            f,
+            "hourly submission limit reached, retry in {} seconds",
+            self.retry_after_seconds
+        )
     }
 }
 
@@ -211,11 +223,14 @@ impl CoreService {
     }
 
     fn reserve_submission(&self, member_id: &str) -> Result<()> {
-        if !self
+        if let Some(retry_after_seconds) = self
             .db
-            .check_and_record_rate_limit(member_id, self.config.member_hourly_limit)?
+            .reserve_write(member_id, self.config.member_hourly_limit)?
         {
-            return Err(SubmissionLimit.into());
+            return Err(SubmissionLimit {
+                retry_after_seconds,
+            }
+            .into());
         }
         Ok(())
     }
@@ -633,9 +648,17 @@ impl CoreService {
         let prepared_raw: Option<RawArchive> = req
             .raw
             .as_ref()
-            .map(|raw| self.plan_raw(&member.id, raw, &today))
+            .map(|raw| self.plan_raw(&member.id, raw, now.date_naive()))
             .transpose()?;
         let staged_raw_rel = prepared_raw.as_ref().map(|raw| raw.path.clone());
+        let note_date = prepared_raw.as_ref().map(|raw| raw.day.clone());
+        // A historical import dates the knowledge, not the actual write.
+        // Ordinary edits (including Wiki-only edits) still count as today.
+        let wiki_day = req
+            .raw
+            .as_ref()
+            .and_then(|raw| raw.note_date.as_deref())
+            .unwrap_or(&today);
         let raw_reused = prepared_raw.as_ref().is_some_and(|raw| raw.reused);
         if req.wiki_updates.is_empty() && req.bounty.is_none() {
             if let Some(raw) = prepared_raw.as_ref().filter(|raw| raw.reused) {
@@ -643,6 +666,7 @@ impl CoreService {
                     raw_reused: true,
                     commit_hash: raw.previous.clone(),
                     raw_path: staged_raw_rel,
+                    note_date,
                     raw_url: resolve_github_blob_url(
                         self.config.git_remote.as_deref(),
                         &self.config.git_branch,
@@ -706,6 +730,7 @@ impl CoreService {
                 None
             };
 
+            let mut updated = wiki_day.to_owned();
             if let Some((ref existing_rel, ref existing_full)) = existing_opt {
                 let existing_raw = fs::read_to_string(existing_full)?;
                 let current_sha = content_sha256(&existing_raw);
@@ -718,7 +743,14 @@ impl CoreService {
                     bail!(super::reject("conflict",format!("conflict: '{existing_rel}' was modified or base_sha is missing (current base_sha: {current_sha}); call read() and merge before retrying")));
                 }
 
-                let (_, old_body) = parse_frontmatter(&existing_raw);
+                let (old_fm, old_body) = parse_frontmatter(&existing_raw);
+                // Backfilling an earlier derivation must not send a newer
+                // concept (or any gap linked by it) backwards on the map.
+                let previous = old_fm.updated.trim();
+                if previous > wiki_day && previous <= today.as_str() && is_valid_iso_date(previous)
+                {
+                    updated = previous.to_owned();
+                }
                 let old_chars = old_body.trim().chars().count();
                 let new_chars = trimmed_body.chars().count();
                 if old_chars > 300 && !upd.allow_shrink && (new_chars * 100) < (old_chars * 65) {
@@ -815,7 +847,7 @@ impl CoreService {
                 links,
                 sources,
                 citations,
-                updated: today.clone(),
+                updated,
                 ..Default::default()
             };
             let rendered_text = render_wiki_markdown(&fm, trimmed_body)?;
@@ -951,7 +983,9 @@ impl CoreService {
 
         self.db.record_commit_receipt(
             &receipt_id,
-            if !wiki_pages.is_empty() {
+            if !wiki_pages.is_empty() && prepared_raw.is_some() {
+                "raw_commit"
+            } else if !wiki_pages.is_empty() {
                 "commit"
             } else if prepared_raw.is_some() {
                 "raw_archive"
@@ -1021,6 +1055,7 @@ impl CoreService {
             raw_reused,
             commit_hash,
             raw_path: staged_raw_rel,
+            note_date,
             raw_url,
             wiki_pages,
             bounty_id,
@@ -1037,16 +1072,29 @@ impl CoreService {
         content: String,
         kind: String,
     ) -> Result<ArchiveRawResult> {
-        let bytes = content.len();
+        self.archive_raw(
+            member,
+            CommitRawInput {
+                title,
+                content,
+                kind,
+                note_date: None,
+            },
+        )
+        .await
+    }
+
+    pub async fn archive_raw(
+        &self,
+        member: &MemberRecord,
+        raw: CommitRawInput,
+    ) -> Result<ArchiveRawResult> {
+        let bytes = raw.content.len();
         let res = self
             .commit_knowledge(
                 member,
                 CommitKnowledgeRequest {
-                    raw: Some(CommitRawInput {
-                        title,
-                        content,
-                        kind,
-                    }),
+                    raw: Some(raw),
                     wiki_updates: Vec::new(),
                     bounty: None,
                     log_summary: None,
@@ -1056,6 +1104,7 @@ impl CoreService {
         Ok(ArchiveRawResult {
             raw_reused: res.raw_reused,
             raw_path: res.raw_path.unwrap_or_default(),
+            note_date: res.note_date.context("missing archive date")?,
             raw_url: res.raw_url,
             commit_hash: res.commit_hash,
             member_id: res.member_id,
@@ -1267,6 +1316,7 @@ impl CoreService {
                 members: vec![],
                 activities: d.activities.clone(),
                 heatmap: d.heatmap.clone(),
+                earlier_days: d.earlier_days.clone(),
                 bounties: d.bounties.clone(),
                 books: d.books.clone(),
                 latest_receipt: None,

@@ -1127,31 +1127,28 @@ impl Db {
         .map_err(Into::into)
     }
 
-    pub fn check_and_record_rate_limit(
-        &self,
-        member_id: &str,
-        max_per_hour: usize,
-    ) -> Result<bool> {
+    /// Reserve one write, or report how many seconds until a slot opens.
+    pub fn reserve_write(&self, member_id: &str, max_per_hour: usize) -> Result<Option<i64>> {
         let now = Utc::now().timestamp();
         let cutoff = now - 3600;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM rate_events WHERE created_at < ?1", [cutoff])?;
-        let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM rate_events WHERE member_id = ?1 AND created_at >= ?2",
+        let (count, oldest): (i64, Option<i64>) = tx.query_row(
+            "SELECT COUNT(*), MIN(created_at) FROM rate_events WHERE member_id = ?1 AND created_at >= ?2",
             params![member_id, cutoff],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         if (count as usize) >= max_per_hour {
             tx.commit()?;
-            return Ok(false);
+            return Ok(Some(oldest.unwrap_or(now) - cutoff + 1));
         }
         tx.execute(
             "INSERT INTO rate_events (member_id, created_at) VALUES (?1, ?2)",
             params![member_id, now],
         )?;
         tx.commit()?;
-        Ok(true)
+        Ok(None)
     }
 }
 

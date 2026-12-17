@@ -1,8 +1,10 @@
 import { memberInk } from "@/lib/memberColors";
+import { studyCalendar } from "@/lib/studyCalendar";
 import { useHoverIntent } from "@/components/useHoverIntent";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { MemberFilter } from "./MemberFilter";
-import { HeatmapGrid } from "@/components/HeatmapGrid";
+import { HeatmapGrid, weeksThatFit } from "@/components/HeatmapGrid";
 import type { ActivityItem, DashboardMember, HeatmapDay } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -45,21 +47,44 @@ export function HeatmapCard({
   const feedRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const dateIntent = useHoverIntent(onHoverDate);
+  const calendarRef = useRef<HTMLDivElement>(null);
+  const [weeks, setWeeks] = useState(12);
+  useLayoutEffect(() => {
+    const el = calendarRef.current;
+    if (!el) return;
+    const fit = (width: number) => {
+      if (width > 0) setWeeks(weeksThatFit(width));
+    };
+    fit(el.getBoundingClientRect().width);
+    if (typeof ResizeObserver === "undefined") return;
+    const obs = new ResizeObserver(([entry]) => fit(entry.contentRect.width));
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+  const { visible, older, newer, past } = useMemo(
+    () => studyCalendar(heatmap, weeks, selectedDate),
+    [heatmap, weeks, selectedDate],
+  );
 
   const feedItems = useMemo<ActivityItem[]>(() => {
-    const source: ActivityItem[] =
-      activities.length > 0
-        ? activities
-        : [...heatmap].reverse().flatMap((day) =>
-            day.entries.map((e) => ({
-              date: day.date,
-              member_id: e.member_id,
-              summary: e.summary,
-              target_path: null,
-            })),
+    // The live stream is capped at 120 items. For earlier windows, include
+    // entries that have fallen out of it and retain known click targets.
+    const source: ActivityItem[] = !past && activities.length ? [...activities] : [];
+    for (const day of [...visible].reverse()) {
+      if (!past && activities.length && day.date !== selectedDate) continue;
+      for (const entry of day.entries) {
+        if (!past && activities.length && !entry.target_path) continue;
+        const recent =
+          !entry.target_path &&
+          activities.find(
+            (a) =>
+              a.date === day.date && a.member_id === entry.member_id && a.summary === entry.summary,
           );
+        source.push(recent || { ...entry, date: day.date });
+      }
+    }
     return source.filter((item) => !filterMemberId || item.member_id === filterMemberId);
-  }, [activities, heatmap, filterMemberId]);
+  }, [activities, visible, past, filterMemberId, selectedDate]);
 
   useEffect(() => {
     if (!selectedDate) return;
@@ -82,9 +107,41 @@ export function HeatmapCard({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold">共学动态</h2>
-        <span className="font-mono text-[11px] text-muted-foreground">
-          {hoveredDate || selectedDate}
-        </span>
+        <div className="flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
+          {older || past ? (
+            <>
+              <button
+                type="button"
+                aria-label="查看更早的共学记录"
+                disabled={!older}
+                className="grid size-6 place-items-center rounded-md hover:bg-muted disabled:opacity-30"
+                onClick={() => onSelectDate(older)}
+              >
+                <ChevronLeft size={14} />
+              </button>
+              <button
+                type="button"
+                title="回到今天"
+                aria-label="回到今天"
+                className="tabular-nums hover:text-foreground"
+                onClick={() => onSelectDate("")}
+              >
+                {hoveredDate || selectedDate}
+              </button>
+              <button
+                type="button"
+                aria-label="查看更新的共学记录"
+                disabled={!newer}
+                className="grid size-6 place-items-center rounded-md hover:bg-muted disabled:opacity-30"
+                onClick={() => onSelectDate(newer)}
+              >
+                <ChevronRight size={14} />
+              </button>
+            </>
+          ) : (
+            hoveredDate || selectedDate
+          )}
+        </div>
       </div>
       <MemberFilter
         allLabel="全部"
@@ -95,9 +152,9 @@ export function HeatmapCard({
         onPreview={onHoverMember}
       />
 
-      <div className="study-calendar min-w-0">
+      <div ref={calendarRef} className="study-calendar min-w-0">
         <HeatmapGrid
-          heatmap={heatmap}
+          heatmap={visible}
           memberMap={memberMap}
           filterMemberId={activeMember}
           selectedDate={selectedDate}

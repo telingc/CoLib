@@ -412,10 +412,17 @@ export function PanelApp() {
     return map;
   }, [activeData.members]);
 
-  const heatmap = useMemo(() => activeData.heatmap || [], [activeData.heatmap]);
+  const heatmap = useMemo(
+    () => [...(activeData.earlier_days ?? []), ...(activeData.heatmap ?? [])],
+    [activeData.earlier_days, activeData.heatmap],
+  );
 
   const effectiveDate = useMemo(() => {
-    if (selectedDate && heatmap.some((d) => d.date === selectedDate)) {
+    if (
+      selectedDate &&
+      selectedDate >= heatmap[0]?.date &&
+      selectedDate <= (heatmap.at(-1)?.date ?? "")
+    ) {
       return selectedDate;
     }
     return activeData.today || heatmap[heatmap.length - 1]?.date || "";

@@ -52,10 +52,17 @@ export function PagesApp() {
     return map;
   }, [data.members]);
 
-  const heatmap = useMemo(() => data.heatmap || [], [data.heatmap]);
+  const heatmap = useMemo(
+    () => [...(data.earlier_days ?? []), ...(data.heatmap ?? [])],
+    [data.earlier_days, data.heatmap],
+  );
 
   const effectiveDate = useMemo(() => {
-    if (selectedDate && heatmap.some((d) => d.date === selectedDate)) {
+    if (
+      selectedDate &&
+      selectedDate >= heatmap[0]?.date &&
+      selectedDate <= (heatmap.at(-1)?.date ?? "")
+    ) {
       return selectedDate;
     }
     return data.today || heatmap[heatmap.length - 1]?.date || "";

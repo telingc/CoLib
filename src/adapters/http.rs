@@ -1,6 +1,6 @@
 use crate::adapters::mcp::{handle_rpc_value, panel_reply_parts, RpcDispatchOutcome};
 use crate::core::db::MemberRecord;
-use crate::core::service::CoreService;
+use crate::core::service::{CommitRawInput, CoreService};
 use axum::body::{Body, Bytes};
 use axum::extract::FromRequestParts;
 use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, State};
@@ -234,12 +234,17 @@ impl Drop for StagedUpload {
 }
 
 fn submission_error(error: anyhow::Error, fallback: StatusCode) -> Response {
-    let status = if error.is::<crate::core::service::SubmissionLimit>() {
-        StatusCode::TOO_MANY_REQUESTS
-    } else {
-        fallback
-    };
-    upload_error(status, error)
+    if let Some(limit) = error.downcast_ref::<crate::core::service::SubmissionLimit>() {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, limit.retry_after_seconds.to_string())],
+            Json(
+                json!({"error":error.to_string(), "retry_after_seconds":limit.retry_after_seconds}),
+            ),
+        )
+            .into_response();
+    }
+    upload_error(fallback, error)
 }
 
 fn upload_error(status: StatusCode, problem: impl ToString) -> Response {
@@ -308,6 +313,7 @@ async fn ingest(
 ) -> Response {
     let mut title_opt = None;
     let mut kind_opt = None;
+    let mut note_date = None;
     let mut upload = None;
     let tmp_dir = service.config.data_dir.join("tmp");
     if let Err(e) = tokio::fs::create_dir_all(&tmp_dir).await {
@@ -380,7 +386,7 @@ async fn ingest(
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or(name);
             upload = Some((pending, is_pdf, fallback));
-        } else if matches!(field_name.as_str(), "title" | "kind") {
+        } else if matches!(field_name.as_str(), "title" | "kind" | "note_date") {
             let mut bytes = Vec::new();
             loop {
                 let chunk = match field.chunk().await {
@@ -399,6 +405,12 @@ async fn ingest(
             let Ok(text) = std::str::from_utf8(&bytes) else {
                 return upload_error(StatusCode::BAD_REQUEST, "invalid UTF-8 metadata");
             };
+            if field_name == "note_date" {
+                if note_date.replace(text.to_owned()).is_some() {
+                    return upload_error(StatusCode::BAD_REQUEST, "duplicate note_date");
+                }
+                continue;
+            }
             let value = text.trim();
             if !value.is_empty() {
                 if field_name == "title" {
@@ -427,7 +439,15 @@ async fn ingest(
         };
         let kind = kind_opt.unwrap_or_else(|| "note".to_string());
         match service
-            .archive_raw_markdown(&member, title, content, kind)
+            .archive_raw(
+                &member,
+                CommitRawInput {
+                    title,
+                    content,
+                    kind,
+                    note_date,
+                },
+            )
             .await
         {
             Ok(res) => (
@@ -436,6 +456,7 @@ async fn ingest(
                     "status": "archived",
                     "kind": "markdown",
                     "raw_path": res.raw_path,
+                    "note_date": res.note_date,
                     "raw_reused":res.raw_reused,
                     "raw_url": res.raw_url,
                     "commit_hash": res.commit_hash,
@@ -447,6 +468,12 @@ async fn ingest(
             Err(e) => submission_error(e, StatusCode::BAD_REQUEST),
         }
     } else {
+        if note_date.is_some() {
+            return upload_error(
+                StatusCode::BAD_REQUEST,
+                "note_date applies to Markdown only",
+            );
+        }
         if manual
             && (title.chars().count() > 120
                 || kind_opt

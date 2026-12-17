@@ -1,7 +1,7 @@
 ---
 name: colib-librarian
 description: >-
-  Use for CoLib shared study tasks, including onboarding, explaining CoLib to new members, local workspace init, Markdown archiving,
+  初始化 CoLib、全量上传历史笔记、按原始日期导入、查库和看板。Use for CoLib shared study tasks, including onboarding, local workspace init, Markdown archiving,
   Chinese Wiki merges, cited study questions, library PDFs, shared bounty reviews, program-managed note trees, dashboard navigation and pixel exploration.
 ---
 
@@ -14,7 +14,8 @@ description: >-
 | 用户意图 | 最短执行路径 |
 | --- | --- |
 | 介绍 CoLib、首次接入、隐私、使用帮助 | 按 [成员使用手册](./references/agent-guide.md) 先说清用户关心的一件事，再给一个可尝试的例子。在线版本用 `locate(view="guide")`。不自动扫描或写库。 |
-| 初始化、映射变更 | 按 [本地测绘](./references/init-workflow.md) 只读检查，确认后写本机 profile。 |
+| 初始化 CoLib | 当前笔记目录直接按 [本地测绘](./references/init-workflow.md) 建立或复用本机映射。简报篇数、日期范围和暂缓项，不投稿。 |
+| 按日期全量上传 | 自动完成缺少的本机映射。按 [投稿流程](./references/upload-transform.md) 汇总预览一次，确认后逐份提交 `raw.note_date`，从最早到最新，凭回执续传。 |
 | 整理、投稿、合并、解题入库 | 按 [投稿流程](./references/upload-transform.md) 做隐私检查、定位、预览、确认、提交和回执核对。只要求整理时提供草稿即可。 |
 | 查概念、比较推导、寻找同伴或悬赏 | 按 [查库与引证](./references/query-and-cite.md) 核对原文。只有明确要求写入才转投稿流程。 |
 | 发榜、多人接榜、退出、评阅解答、查看待归档题目 | 按 [悬赏与本地验收](./references/bounty-review.md) 查题、独立核对证据、给出判定。奖励仅在开题时由发榜人选择。 |
@@ -46,5 +47,5 @@ Codex 优先使用 CoLib 的对话标签页与全局入口。Antigravity 可继�
 ## 每次操作的边界
 
 - 原始 Markdown 和 PDF 只读。先检查 `exclude_globs` 与 `transform.strip_tags`。命中隐私标记时停止该文件的处理，不把私密段落、绝对路径、Token 或凭据发给工具。
-- 本地写入 profile、共享库 `commit`、上传 PDF 分别确认范围。已确认的同一方案只执行一次。不得把一次授权延伸到其他文件。
+- 明确要求初始化即授权新建当前根的本机映射。修改已有个人规则、共享库 `commit`、上传 PDF 分别确认范围。已确认的同一方案只执行一次。不得把一次授权延伸到其他文件。
 - 只根据工具回执说明结果。服务离线可产出本地草稿，明确标注待核对或未提交。工具超时先核对实际状态。

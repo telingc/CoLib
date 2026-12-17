@@ -1,14 +1,16 @@
 import { GRAPH_TOP, GRAPH_WIDTH, visibleRoutes, type GraphLayout } from "../graphLayout";
 import { seed, type Art } from "./art";
 import { paintScenery } from "./scenery";
-import { createTrails, ROAD_PAD, Surface } from "./trails";
+import { createTrails, ROAD_PAD, Surface, type Survey } from "./trails";
 
 // In graph coordinates. Keep a handful of horizontal strips, never a bitmap
 // as tall as the vault. Adjacent strips sample the same world noise and trees.
 const LEFT = -84;
 const BAND = 220;
 const CELL = 4;
-const PAD = 76;
+// A summit may be drawn across two strips. Include the entire search
+// neighbourhood and its road clearance on both sides of every seam.
+const PAD = 104;
 const CACHE_SIZE = 8;
 const PLATEAU = 0.64;
 const RIDGE = 0.81;
@@ -440,6 +442,7 @@ function makeBand(
   dark: boolean,
   art: Art,
   ground: ReturnType<typeof createGround>,
+  survey: Survey,
   trails: ReturnType<typeof createTrails>,
 ) {
   const { data, height, grass, climate, relief, points, stride, surfaces } = ground(top);
@@ -509,6 +512,7 @@ function makeBand(
     bottom: top + BAND,
     width: layout.width,
     art,
+    survey,
     relief: (x, y) => sample(relief, x - LEFT, y - top + PAD, stride),
     climate: (x, y) => sample(climate, x - LEFT, y - top + PAD, stride),
     dark,
@@ -591,7 +595,8 @@ export function createTerrain(layout: GraphLayout, dark: boolean, art: Art) {
   let cancelIdle: (() => void) | undefined;
 
   function band(index: number) {
-    const strip = cache.get(index) ?? makeBand(layout, index * BAND, dark, art, ground, trails);
+    const strip =
+      cache.get(index) ?? makeBand(layout, index * BAND, dark, art, ground, survey, trails);
     cache.delete(index);
     cache.set(index, strip);
     if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);

@@ -247,7 +247,17 @@ test("Saved Codex thread panels and fresh global tabs share the current bundle",
     await lab.start();
     const current = (await rpc("resources/list", {})).resources[0].uri;
     const [panel] = (await rpc("resources/read", { uri: current })).contents;
-    const versions = ["0.5.0", "0.5.1", "0.6.0", "0.6.1", "0.6.2", "0.6.3", "0.6.4", "0.6.5"];
+    const versions = [
+      "0.5.0",
+      "0.5.1",
+      "0.6.0",
+      "0.6.1",
+      "0.6.2",
+      "0.6.3",
+      "0.6.4",
+      "0.6.5",
+      "0.6.6",
+    ];
     for (const uri of [
       "ui://colib/panel.html",
       ...versions.map((v) => "ui://colib/v" + v + "/panel.html"),

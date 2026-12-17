@@ -32,10 +32,80 @@ class Workspace(unittest.TestCase):
         self.state = Path(temp.name) / ".colib"
         self.root.mkdir()
 
-    def inspect(self):
+    def inspect(self, *args):
         source = ROOT / "src/client/inspect_notes.py"
-        raw = subprocess.check_output([sys.executable, "-I", "-B", source, self.root, "--state-dir", self.state])
+        raw = subprocess.check_output([sys.executable, "-I", "-B", source, self.root, "--state-dir", self.state, *args])
         return json.loads(raw)
+
+    def test_quick_init_and_dated_plan_leave_notes_untouched(self):
+        files = {
+            "z.md": "---\ncreated: '2021-05-11T23:00:00+08:00'\nupdated: 2025-11-01\n---\n# 最后",
+            "2020年2月29日-课.md": "---\ndate: 2020-02-29\n---\n# 早课",
+            "2020/02/29-课.md": "# 同日笔记",
+            "a.md": "# 概念\n笔记日期：2019.3.2\n正文有 2021-06-03 的参考文献",
+            "b.md": "# 概念\n笔记日期：2019.3.2\n正文有 2021-06-03 的参考文献",
+            "20210201-conflict.md": "---\nnote_date: 2021-02-03\n---\n# 不一致",
+            "unknown.md": "---\nupdated: 2020-01-20\n---\n# 不要使用修改日\n题目引用 1999-10-01",
+            "bad.md": "---\ndate: 2023-02-29\n---",
+            "9999-01-01.md": "# 超前",
+            "2020-02-16-草图.md": "# 图\n![[missing-image.png]]",
+            "2020-01-01-private.md": "#private",
+            "drafts/never.md": "不能出现",
+        }
+        for path, text in files.items():
+            set_file(self.root / path, text)
+        before = {f: f.read_bytes() for f in self.root.rglob("*") if f.is_file()}
+        basic = self.inspect()
+        self.assertNotIn("plan", basic)
+        self.assertFalse(self.state.exists())
+        result = self.inspect("--init", "--plan")
+        self.assertEqual(result["init"], "created")
+        self.assertEqual(result["dates"], {
+            "ready": 4, "held": 6, "first": "2019-03-02", "last": "2021-05-11",
+            "months": {"2019-03": 1, "2020-02": 2, "2021-05": 1},
+            "issues": {"missing_date": 1, "future_date": 1, "conflicting_dates": 1,
+                       "invalid_date": 1, "attachment": 1, "duplicate": 1},
+        })
+        self.assertEqual([p["path"] for p in result["plan"] if not p["flags"]],
+                         ["a.md", "2020/02/29-课.md", "2020年2月29日-课.md", "z.md"])
+        page = self.inspect("--plan", "--offset", "1", "--limit", "2")
+        self.assertEqual(page["next_offset"], 3)
+        self.assertEqual(page["plan"], result["plan"][1:3])
+        self.assertEqual(page["dates"], result["dates"])
+        for secret in ["missing-image.png", "never.md", "private.md", "早课", str(self.root)]:
+            self.assertNotIn(secret, str(result))
+        profile = self.state / "profiles" / (result["profile_key"] + ".json")
+        data = json.loads(profile.read_text(encoding="utf-8"))
+        self.assertEqual(Path(data["root_dir"]), self.root.resolve())
+        self.assertTrue(data["transform"]["keep_local_files_readonly"])
+        data["exclude_globs"].append("a.md")
+        set_file(profile, json.dumps(data))
+        again = self.inspect("--init", "--plan")
+        self.assertEqual(again["init"], "existing")
+        self.assertNotIn("a.md", [p["path"] for p in again["plan"]])
+        self.assertEqual(json.loads(profile.read_text(encoding="utf-8")), data)
+        self.assertEqual(before, {f: f.read_bytes() for f in self.root.rglob("*") if f.is_file()})
+
+    def test_quick_init_defers_program_sources_and_honors_mapped_inputs(self):
+        set_file(self.root / "build.py", "raise SystemExit('do not run')")
+        set_file(self.root / "src/2018-08-10.md", "# 源文件")
+        set_file(self.root / "other/2018-08-11.md", "# 聚合")
+        self.assertEqual(self.inspect("--init")["init"], "review")
+        self.assertFalse(self.state.exists())
+        set_file(self.state / "profiles/mapped.json", json.dumps({
+            "version": 3, "root_dir": str(self.root),
+            "workflow": {"sources": ["src/*.md"], "metadata": ["build.py"]},
+        }))
+        planned = self.inspect("--plan")
+        self.assertEqual(planned["dates"]["ready"], 1)
+        self.assertEqual(planned["dates"]["issues"], {"unmapped": 1})
+        self.assertEqual(planned["plan"][0]["path"], "src/2018-08-10.md")
+
+    def test_no_implicit_choice_for_ranges_or_conflicting_copies(self):
+        set_file(self.root / "2019-11-22.md", "# 原文")
+        set_file(self.root / "复印/2023-11-22.md", "# 原文")
+        set_file(self.root / "range.md", "---\ndate: 2024-02-26 - 2024-02-27\n---\n# 两次课")
+        self.assertEqual(self.inspect()["dates"]["issues"], {"conflicting_dates": 3})
 
     def test_preflight_counts_without_reading_or_exposing_targets(self):
         set_file(self.root / "one.md", "# 草图\n![[hidden-link.pdf]]\n![](file:///C:/unshared/diagram.png)\nTODO: finish")
@@ -86,7 +156,7 @@ class Setup(unittest.TestCase):
         # Native Codex refuses to create its helper binaries under system TEMP.
         # Use a disposable, ignored home beside the build for this test only.
         parent = None
-        if self._testMethodName == "test_native_marketplace":
+        if self._testMethodName.startswith("test_native_marketplace"):
             parent = ROOT / "target"
             parent.mkdir(exist_ok=True)
         temp = TemporaryDirectory(dir=parent)
@@ -157,6 +227,9 @@ class Setup(unittest.TestCase):
             self.assertTrue((skill / "references/bounty-review.md").is_file())
             self.assertTrue((skill / "references/agent-guide.md").is_file())
             self.assertTrue((skill / "scripts/inspect-notes.py").is_file())
+            self.assertIn("初始化 CoLib", (skill / "SKILL.md").read_text("utf8"))
+            self.assertIn("raw.note_date", (skill / "references/upload-transform.md").read_text("utf8"))
+            self.assertIn("--init", (skill / "scripts/inspect-notes.py").read_text("utf8"))
             for p in skill.rglob("*"):
                 if p.is_file():
                     self.assertNotIn(FAKE.encode(), p.read_bytes())
@@ -319,7 +392,20 @@ try {
                     self.assertEqual(events[i][0], "/api/upload")
                     for value in (content, title.encode(), b"lecture"):
                         self.assertIn(value, events[i][1])
+                    self.assertNotIn(b"note_date", events[i][1])
                     self.assertEqual(events[i+1][0], f"/api/books/{slug}/pdf")
+                events.clear()
+                note = self.base / "2020-02-29 习题.md"
+                set_file(note, "# 电势")
+                if os.name == "nt":
+                    call(*ps, scripts / "upload.ps1", "-FilePath", note, "-NoteDate", "2020-02-29")
+                if bash:
+                    call(bash, (scripts / "upload.sh").as_posix(), note.as_posix(), "电势", "note", "2020-02-29")
+                self.assertEqual(len(events), int(os.name == "nt") + int(bool(bash)))
+                for route, body in events:
+                    self.assertEqual(route, "/api/upload")
+                    self.assertIn(b'name="note_date"\r\n\r\n2020-02-29\r\n', body)
+                    self.assertIn(note.read_bytes(), body)
             finally:
                 server.shutdown()
                 worker.join()

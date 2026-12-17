@@ -10,6 +10,7 @@ export interface DashboardMember {
 export interface HeatmapEntry {
   member_id: string;
   summary: string;
+  target_path?: string | null;
 }
 
 export interface HeatmapDay {
@@ -123,6 +124,7 @@ export interface DashboardData {
   today: string;
   members: DashboardMember[];
   heatmap: HeatmapDay[];
+  earlier_days?: HeatmapDay[];
   activities?: ActivityItem[];
   bounties: BountyEntry[];
   books: BookSummary[];
