@@ -1,4 +1,5 @@
 """Run after cargo build. Only temporary homes and synthetic credentials are used."""
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import hashlib
 import json
@@ -209,6 +210,8 @@ class Setup(unittest.TestCase):
         events = []
 
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
             def log_message(self, *args):
                 pass
 
@@ -216,11 +219,35 @@ class Setup(unittest.TestCase):
                 ok = self.headers.get("Authorization") == "Bearer " + FAKE
                 self.send_response(200 if ok else 401)
                 self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(body)
 
             def do_POST(self):
-                events.append((self.path, self.rfile.read(int(self.headers["Content-Length"]))))
+                # Windows curl versions differ on whether multipart lengths
+                # are known up front. Support both HTTP/1.1 framing modes.
+                if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+                    body = bytearray()
+                    while True:
+                        line = self.rfile.readline(1024)
+                        if not line:
+                            self.close_connection = True
+                            return
+                        size = int(line.split(b";", 1)[0], 16)
+                        if size < 0 or len(body) + size > 1024 * 1024:
+                            self.send_error(413)
+                            return
+                        if size == 0:
+                            while self.rfile.readline(1024) not in (b"", b"\r\n"):
+                                pass
+                            break
+                        body.extend(self.rfile.read(size))
+                        if self.rfile.read(2) != b"\r\n":
+                            self.send_error(400)
+                            return
+                else:
+                    body = self.rfile.read(int(self.headers["Content-Length"]))
+                events.append((self.path, bytes(body)))
                 self.reply(b"{}")
 
             def do_GET(self):
@@ -231,6 +258,16 @@ class Setup(unittest.TestCase):
             worker = Thread(target=server.serve_forever, args=(0.05,), daemon=True)
             worker.start()
             try:
+                # Exercise the streaming branch even on hosts where curl
+                # chooses Content-Length for every file in this fixture.
+                probe = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                try:
+                    probe.request("POST", "/api/upload", iter((content[:5], content[5:])),
+                                  {"Authorization":"Bearer "+FAKE}, encode_chunked=True)
+                    self.assertEqual(probe.getresponse().read(), b"{}")
+                    self.assertEqual(events.pop(), ("/api/upload", content))
+                finally:
+                    probe.close()
                 cred = self.state / "credentials.json"
                 set_file(cred, json.dumps({"url": f"http://127.0.0.1:{server.server_port}", "token": FAKE}))
                 env = dict(self.env, COLIB_CREDENTIALS=cred.as_posix(), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
