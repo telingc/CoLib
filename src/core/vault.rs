@@ -45,7 +45,7 @@ pub struct MigrateReport {
     pub removed_source_wrappers: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphNode {
     pub path: String,
     pub slug: String,
@@ -59,7 +59,7 @@ pub struct GraphNode {
     pub backlinks: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GraphData {
     pub generated_at: String,
     pub nodes: Vec<GraphNode>,
@@ -1260,15 +1260,11 @@ pub(super) fn rebuild_scanned(
     // A wiki date has day precision. Keep a tie-breaker in the Git snapshot
     // so reindexing, copying the vault, or touching a file cannot reorder it.
     // Pages written together share a revision. An old graph starts as one batch.
-    let previous: HashMap<_, _> = load_graph(vault_dir)
-        .map(|g| g.nodes)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|n| (n.slug, (n.content_hash, n.revision)))
-        .collect();
+    let mut graph = load_graph(vault_dir).unwrap_or_default();
+    let previous: HashMap<_, _> = graph.nodes.iter().map(|n| (n.slug.as_str(), n)).collect();
     let next = previous
         .values()
-        .map(|(_, rev)| *rev)
+        .map(|n| n.revision)
         .max()
         .unwrap_or(0)
         .saturating_add(1);
@@ -1279,9 +1275,9 @@ pub(super) fn rebuild_scanned(
             slug: p.slug.clone(),
             content_hash: p.content_hash.clone(),
             revision: previous
-                .get(&p.slug)
-                .filter(|(hash, _)| hash == &p.content_hash)
-                .map_or(next, |(_, rev)| *rev),
+                .get(p.slug.as_str())
+                .filter(|n| n.content_hash == p.content_hash)
+                .map_or(next, |n| n.revision),
             title: p.title.clone(),
             doc_type: "concept".to_string(),
             links: p.links.clone(),
@@ -1294,14 +1290,16 @@ pub(super) fn rebuild_scanned(
         })
         .collect();
 
-    let graph = GraphData {
-        generated_at: Utc::now().to_rfc3339(),
-        nodes,
-    };
-    replace_file(
-        vault_dir.join("graph.json"),
-        serde_json::to_string_pretty(&graph)?,
-    )?;
+    // A startup reindex must leave the tracked snapshot clean. The timestamp
+    // belongs to the last graph change, even when the SQLite index is new.
+    if graph.generated_at.is_empty() || graph.nodes != nodes {
+        graph.nodes = nodes;
+        graph.generated_at = Utc::now().to_rfc3339();
+        replace_file(
+            vault_dir.join("graph.json"),
+            serde_json::to_string_pretty(&graph)?,
+        )?;
+    }
 
     // Flat deterministic INDEX.md
     let mut index_md = String::from("# CoLib 知识库总目录\n\n");
@@ -2147,10 +2145,7 @@ pub fn build_pdf_view(
 pub fn load_graph(vault_dir: &Path) -> Result<GraphData> {
     let p = vault_dir.join("graph.json");
     if !p.exists() {
-        return Ok(GraphData {
-            generated_at: String::new(),
-            nodes: Vec::new(),
-        });
+        return Ok(GraphData::default());
     }
     let text = fs::read_to_string(p).context("failed to read graph.json")?;
     Ok(serde_json::from_str(&text)?)

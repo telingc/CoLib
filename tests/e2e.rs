@@ -255,6 +255,41 @@ fn test_sqlite_wiki_graph_index_locate_and_gaps() {
 }
 
 #[test]
+fn startup_reindex_preserves_unchanged_graph_and_repairs_missing_snapshots() {
+    let tmp = TempDir::new().unwrap();
+    let vault = tmp.path().join("vault");
+    init_vault(&vault).unwrap();
+    let graph = vault.join("graph.json");
+    let page = vault.join("wiki/orbit.md");
+    let reindex = || {
+        let db = Db::open_in_memory().unwrap();
+        rebuild_derived_files(&vault, &db).unwrap();
+        assert_eq!(db.has_wiki_nodes().unwrap(), page.exists());
+        fs::read(&graph).unwrap()
+    };
+    let empty = reindex();
+    assert_eq!(reindex(), empty);
+    fs::write(&page, "# 轨道\n初稿").unwrap();
+    let mut first: serde_json::Value = serde_json::from_slice(&reindex()).unwrap();
+    first["generated_at"] = serde_json::json!("2020-01-01T00:00:00Z");
+    let prior = serde_json::to_vec(&first).unwrap();
+    fs::write(&graph, &prior).unwrap();
+    assert_eq!(reindex(), prior);
+    fs::write(&page, "# 轨道\n修订稿").unwrap();
+    let changed: serde_json::Value = serde_json::from_slice(&reindex()).unwrap();
+    assert_ne!(changed["generated_at"], first["generated_at"]);
+    assert_eq!(changed["nodes"][0]["revision"], 2);
+    fs::write(&graph, b"{").unwrap();
+    let repaired = reindex();
+    assert_eq!(reindex(), repaired);
+    fs::remove_file(&graph).unwrap();
+    assert!(!reindex().is_empty());
+    fs::remove_file(&page).unwrap();
+    let cleared: serde_json::Value = serde_json::from_slice(&reindex()).unwrap();
+    assert_eq!(cleared["nodes"], serde_json::json!([]));
+}
+
+#[test]
 fn dashboard_uses_wiki_edits_not_source_age_and_preserves_same_day_order() {
     let tmp = TempDir::new().unwrap();
     let vault = tmp.path().join("vault");
