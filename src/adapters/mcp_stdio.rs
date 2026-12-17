@@ -31,6 +31,13 @@ pub async fn run_stdio(service: CoreService, member: MemberRecord) -> Result<()>
         if trimmed.is_empty() {
             continue;
         }
+        // A long-lived stdio session must not survive a credential change.
+        if !service.db.get_member(&member.id)?.is_some_and(|m| {
+            !m.revoked && m.token_hash == member.token_hash && m.role == member.role
+        }) {
+            anyhow::bail!("成员凭据已失效，请重新连接");
+        }
+        service.db.record_connection(&member, None)?;
         if let Some(reply) = process_stdio_line(&service, &member, trimmed).await {
             let serialized = serde_json::to_string(&reply)?;
             let stdout = std::io::stdout();

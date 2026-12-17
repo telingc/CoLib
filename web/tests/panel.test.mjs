@@ -2495,6 +2495,8 @@ test("An admin invites privately and cancels only this link, ordinary members se
     t,
     { ...data, can_invite: true },
     (name, args) => {
+      if (name === "app_invite" && args.action === "list")
+        return { content: [], _meta: { members: [], viewer_id: "conway", latest: "0.6.0" } };
       if (name === "app_invite")
         return args.action === "issue"
           ? { content: [], _meta: { invitation_url: url, cancel_id: "receipt" } }
@@ -2505,12 +2507,13 @@ test("An admin invites privately and cancels only this link, ordinary members se
       host: { name: "Codex", capabilities: { message: {}, updateModelContext: { text: {} } } },
     },
   );
+  await button("成员管理").click();
   await button("邀请成员").click();
   const input = frame.getByLabel("新成员 ID");
   await input.fill("Alice 33");
   await button("生成邀请链接").click();
   await frame.getByRole("alert").waitFor();
-  assert.equal(calls.length, 0);
+  assert.ok(calls.every((c) => c.arguments.action === "list"));
   await input.fill("new_user");
   await input.press("Enter");
   const link = frame.getByLabel("私人邀请链接");
@@ -2526,16 +2529,16 @@ test("An admin invites privately and cancels only this link, ordinary members se
   await button("取消邀请").click();
   await frame.getByText("已取消邀请。").waitFor();
   assert.deepEqual(
-    calls.map((c) => c.arguments),
+    calls.filter((c) => c.arguments.action !== "list").map((c) => c.arguments),
     [
       { action: "issue", member_id: "new_user" },
       { action: "cancel", member_id: "new_user", cancel_id: "receipt" },
     ],
   );
   assert.ok(!JSON.stringify(ui).includes(url));
-  await button("关闭邀请").click();
+  await button("关闭成员管理").click();
   await notify({ ...data, can_invite: false });
-  await button("邀请成员").waitFor({ state: "detached" });
+  await button("成员管理").waitFor({ state: "detached" });
 });
 
 const initialClock = { epoch: "test", day: data.today, board: 1, graph: 1, bounties: 1, books: 1 };

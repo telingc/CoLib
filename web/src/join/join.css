@@ -113,12 +113,6 @@ body {
   line-height: 1.35rem;
   margin-top: 0.625rem;
 }
-.join-hint svg {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  margin-top: 3px;
-}
 #feedback[data-error] {
   color: var(--destructive);
 }
@@ -150,6 +144,7 @@ body {
   gap: 1.125rem;
   counter-reset: step;
   margin-top: 1.125rem;
+  padding-bottom: 0.4rem;
   font-size: 0.875rem;
   line-height: 1.5rem;
 }
@@ -209,25 +204,6 @@ code {
 [data-copied] .copy-done {
   display: block;
   color: var(--foreground);
-}
-summary {
-  display: flex;
-  cursor: pointer;
-  align-items: center;
-  gap: 0.45rem;
-  height: 3.5rem;
-  width: fit-content;
-  font-size: 0.8125rem;
-  color: var(--muted-foreground);
-}
-summary::-webkit-details-marker {
-  display: none;
-}
-summary:hover {
-  color: var(--foreground);
-}
-details[open] summary svg:last-child {
-  transform: rotate(180deg);
 }
 @media (max-width: 440px) {
   body {

@@ -2,7 +2,9 @@ import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import { createServer, defineConfig } from "vite";
 import { viteSingleFile } from "vite-plugin-singlefile";
-import { version } from "./package.json";
+import { readFileSync } from "node:fs";
+
+const version = readFileSync(path.resolve(__dirname, "../src/client/VERSION"), "utf8").trim();
 
 const alias = {
   "@": path.resolve(__dirname, "src"),

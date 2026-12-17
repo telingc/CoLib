@@ -13,7 +13,42 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::path::Path;
 use std::sync::Arc;
+
+// Windows releases are produced offline. Only these three public files can
+// ever be served. The signing key never reaches this host.
+struct Release {
+    setup: Bytes,
+    client: Bytes,
+    manifest: Bytes,
+}
+
+impl Release {
+    fn load(root: &Path, url: &str) -> anyhow::Result<Option<Self>> {
+        let dir = root.join("client-release");
+        if !dir.exists() {
+            return Ok(None);
+        }
+        let manifest = Bytes::from(std::fs::read(dir.join("release.json"))?);
+        let details: serde_json::Value = serde_json::from_slice(&manifest)?;
+        let setup = Bytes::from(std::fs::read(dir.join("CoLib-Setup.exe"))?);
+        let client = Bytes::from(std::fs::read(dir.join("client.zip"))?);
+        anyhow::ensure!(
+            details["url"] == url.trim_end_matches('/')
+                && details["signature"].is_string()
+                && details["version"] == crate::CLIENT_VERSION
+                && details["setup_sha256"] == hex::encode(Sha256::digest(&setup))
+                && details["sha256"] == hex::encode(Sha256::digest(&client)),
+            "Windows release mismatch"
+        );
+        Ok(Some(Self {
+            setup,
+            client,
+            manifest,
+        }))
+    }
+}
 
 struct Downloads {
     kit: ClientKit,
@@ -29,7 +64,7 @@ impl Downloads {
     }
 }
 
-pub(super) fn routes(url: &str) -> Router<CoreService> {
+pub(super) fn routes(url: &str, root: &Path) -> Router<CoreService> {
     let downloads = match Downloads::new(url) {
         Ok(downloads) => Arc::new(downloads),
         Err(err) => {
@@ -45,21 +80,66 @@ pub(super) fn routes(url: &str) -> Router<CoreService> {
             );
         }
     };
-    Router::new()
-        .route("/join", get(landing))
+    let mut router = Router::new();
+    let mut page = include_str!("../../web/dist/join.html").to_owned();
+    match Release::load(root, url) {
+        Ok(Some(release)) => {
+            page = page.replacen("<html ", "<html data-windows=\"1\" ", 1);
+            router = router
+                .route(
+                    "/install/CoLib-Setup.exe",
+                    get(move || async move {
+                        (
+                            [
+                                (header::CONTENT_TYPE, "application/octet-stream"),
+                                (
+                                    header::CONTENT_DISPOSITION,
+                                    "attachment; filename=\"CoLib-Setup.exe\"",
+                                ),
+                                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                                (header::CACHE_CONTROL, "no-cache"),
+                            ],
+                            release.setup,
+                        )
+                    }),
+                )
+                .route(
+                    "/install/release.json",
+                    get(move || async move {
+                        (
+                            [
+                                (header::CONTENT_TYPE, "application/json"),
+                                (header::CACHE_CONTROL, "no-store"),
+                            ],
+                            release.manifest,
+                        )
+                    }),
+                )
+                .route(
+                    "/install/client.zip",
+                    get(move || async move { attachment(release.client, false) }),
+                );
+        }
+        Err(err) => tracing::warn!(%err,"Windows release unavailable, keeping ZIP fallback"),
+        _ => (),
+    }
+    let page = Bytes::from(page);
+    router
+        .route("/join", get(move || landing(page)))
         .route("/install/CoLib.zip", get(shared_kit).post(personal_kit))
         .route("/api/join", post(join))
+        .route("/api/pair", post(pair))
         .layer(DefaultBodyLimit::max(1024))
         .layer(Extension(downloads))
 }
 
-async fn landing() -> impl IntoResponse {
+async fn landing(page: Bytes) -> impl IntoResponse {
     ([
         (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'"),
         (header::REFERRER_POLICY,"no-referrer"),
         (header::CACHE_CONTROL,"no-store"),
         (header::X_CONTENT_TYPE_OPTIONS,"nosniff"),
-    ],Html(include_str!("../../web/dist/join.html")))
+    ],Html(page))
 }
 
 fn attachment(body: Bytes, private: bool) -> Response {
@@ -140,6 +220,9 @@ async fn personal_kit(
     Extension(downloads): Extension<Arc<Downloads>>,
     Json(req): Json<Request>,
 ) -> Response {
+    if !req.invite.starts_with("clj_") {
+        return unavailable();
+    }
     match auth::invited_member(&service.db, &req.invite) {
         Ok(Some(_)) => match downloads.kit.zip(Some(&req.invite)) {
             Ok(bytes) => attachment(Bytes::from(bytes), true),
@@ -147,6 +230,108 @@ async fn personal_kit(
         },
         Ok(None) => unavailable(),
         Err(_) => problem(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum PairRequest {
+    Remember {
+        invite: String,
+    },
+    Inspect,
+    Approve {
+        challenge: String,
+        member_id: String,
+    },
+    Claim {
+        proof: String,
+    },
+}
+
+async fn pair(
+    State(service): State<CoreService>,
+    headers: HeaderMap,
+    Json(req): Json<PairRequest>,
+) -> Response {
+    // JSON only, no CORS, no invite, secret or cookie in a URL or redirect.
+    let Ok(base) = crate::core::config::setup_url(&service.config.public_url) else {
+        return problem();
+    };
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        if origin
+            .to_str()
+            .ok()
+            .is_none_or(|o| o != base && !base.strip_prefix(o).is_some_and(|v| v.starts_with('/')))
+        {
+            return private_json(StatusCode::FORBIDDEN, json!({"error":"请从本组站点接入。"}));
+        }
+    }
+    let name = format!("colib_setup_{}", &auth::hash_token(base)[..12]);
+    let cookie = headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| {
+            s.split(';').find_map(|p| {
+                p.trim()
+                    .split_once('=')
+                    .filter(|(k, _)| k == &name)
+                    .map(|(_, v)| v)
+            })
+        });
+    let browser = auth::hash_token(cookie.unwrap_or(""));
+    let db = &service.db;
+    let valid = |s: &str, size| s.len() == size && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let ok = |data| private_json(StatusCode::OK, data);
+    match req {
+        PairRequest::Remember { invite } => {
+            if !invite.starts_with("clj_") {
+                return unavailable();
+            }
+            let secret = hex::encode(rand::random::<[u8; 24]>());
+            match db.remember_browser(&auth::hash_token(&invite), &auth::hash_token(&secret)) {
+                Ok(true) => {
+                    let secure = if base.starts_with("https:") {
+                        "; Secure"
+                    } else {
+                        ""
+                    };
+                    let mut resp = ok(json!({"ready":true}));
+                    resp.headers_mut().insert(header::SET_COOKIE,format!("{name}={secret}; Path=/; HttpOnly; SameSite=Strict; Max-Age=900{secure}").parse().unwrap());
+                    resp
+                }
+                Ok(false) => unavailable(),
+                Err(_) => problem(),
+            }
+        }
+        PairRequest::Inspect => match db.grant_info(&browser, "browser") {
+            Ok(Some((id, kind, _))) => ok(json!({"member_id":id,"kind":kind})),
+            Ok(None) => unavailable(),
+            Err(_) => problem(),
+        },
+        PairRequest::Approve {
+            challenge,
+            member_id,
+        } => {
+            if !valid(&challenge, 64) {
+                return unavailable();
+            }
+            match db.approve_device(&browser, &challenge, &member_id) {
+                Ok(true) => ok(json!({"approved":true})),
+                Ok(false) => unavailable(),
+                Err(_) => problem(),
+            }
+        }
+        PairRequest::Claim { proof } => {
+            if !valid(&proof, 48) {
+                return unavailable();
+            }
+            match db.grant_info(&auth::hash_token(&proof), "device") {
+                Ok(Some((id, kind, _))) => ok(json!({"member_id":id,"kind":kind})),
+                Ok(None) => private_json(StatusCode::ACCEPTED, json!({"pending":true})),
+                Err(_) => problem(),
+            }
+        }
     }
 }
 

@@ -21,7 +21,7 @@ def encode(data):
     return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 
 
-def merge_toml(current, url, token):
+def merge_toml(current, url, token, version):
     # Ignore table-like lines inside developer_instructions and other TOML strings.
     # Keep the original lines (including comments and user tool restrictions).
     strings = re.compile(r'''"{3}.*?(?<!\\)"{3,5}|'{3}.*?'{3,5}|"(?:\\.|[^"\\\n])*"|'[^'\n]*'|#[^\n]*''', re.S)
@@ -40,7 +40,8 @@ def merge_toml(current, url, token):
     )
     eol = "\r\n" if "\r\n" in current else "\n"
     endpoint = f'url = "{url}/mcp"'
-    header = f'Authorization = "Bearer {token}"'
+    header = eol.join((f'Authorization = "Bearer {token}"', 'X-CoLib-Client = "Codex"',
+                       f'X-CoLib-Version = "{version}"'))
     output = []
     section = ""
     seen = set()
@@ -60,7 +61,7 @@ def merge_toml(current, url, token):
                 continue
             if re.match(r"""^\s*["']?(?:command|args|http_headers|env_http_headers)["']?\s*[.=]""", visible):
                 raise ValueError("检测到自定义 CoLib 传输配置，未覆盖原来的连接。")
-        if section == "headers" and re.match(r"""^\s*["']?Authorization["']?\s*=""", visible, re.I):
+        if section == "headers" and re.match(r"""^\s*["']?(?:Authorization|X-CoLib-Client|X-CoLib-Version)["']?\s*=""", visible, re.I):
             continue
         output.append(line)
 
@@ -150,6 +151,7 @@ def main():
         raise ValueError("不支持此版本的安装包。")
     existing = state / "credentials.json"
     source = args.credentials or next((p for p in (existing, root / "credentials.json") if p.is_file()), None)
+    had_private = existing.is_file()
     code = None
     invite_file = root / "invitation.txt"
     invitation = invite_file.read_text("utf-8-sig").strip() if invite_file.is_file() else ""
@@ -159,7 +161,11 @@ def main():
         member, token = creds["member_id"], creds["token"]
         if invitation and (bundle["url"] != url or not re.fullmatch("clj_" + re.escape(member) + "_[0-9a-f]{48}", invitation)):
             raise ValueError("本机已连接其他账号或小组。请使用通用更新包，原配置未改动。")
-    else:
+        if invitation and had_private and (source != existing or existing.is_symlink()):
+            raise ValueError("私人邀请不能与其他凭据同时安装。")
+        if invitation and creds.get("joined_with") != hashlib.sha256(invitation.encode()).hexdigest():
+            source = None
+    if not source:
         url = bundle["url"]
         print("首次接入", url)
         secret = invitation or getpass.getpass("粘贴私人邀请链接或已有 Token（输入隐藏）").strip()
@@ -172,7 +178,13 @@ def main():
             pending = state / ("join-" + hashlib.sha256(code.encode()).hexdigest()[:24] + ".json")
             if pending.is_symlink():
                 raise ValueError("临时凭据不能是符号链接。")
-            token = read_json(pending)["token"] if pending.is_file() else f"clb_{member}_{secrets.token_hex(20)}"
+            if pending.is_file():
+                staged = read_json(pending)
+                if staged["url"] != url or staged["member_id"] != member:
+                    raise ValueError("待激活账号与本机不匹配。")
+                token = staged["token"]
+            else:
+                token = f"clb_{member}_{secrets.token_hex(20)}"
         else:
             token = secret
             match = re.fullmatch(r"clb_([a-z0-9_-]{1,32})_[0-9a-f]{40}", token)
@@ -205,7 +217,7 @@ def main():
             raise ValueError("未找到 Codex CLI 或已有独立 Skill，使用 --codex-mode skill 避免重复安装。")
         if mode == "skill" and plugin:
             raise ValueError("已安装 Codex 插件，请使用插件模式更新。")
-        merged = merge_toml(toml, url, token)
+        merged = merge_toml(toml, url, token, bundle["version"])
         print("Codex ·", mode)
     if use_gemini:
         print("Antigravity · plugin")
@@ -224,7 +236,8 @@ def main():
             exchange(url, code, member)
             state.mkdir(parents=True, exist_ok=True)
             with pending.open("x", encoding="utf-8") as out:
-                out.write(encode({"member_id": member, "url": url, "token": token}))
+                out.write(encode({"member_id": member, "url": url, "token": token,
+                                  "joined_with": hashlib.sha256(code.encode()).hexdigest()}))
         verified = False
         try:
             exchange(url, code, member, token)
@@ -233,9 +246,10 @@ def main():
                 raise
             check_connection(url, token)
             verified = True
-        if existing.exists() or existing.is_symlink():
-            raise ValueError("检测到另一项安装，请重新运行。")
-        pending.rename(existing)
+        if (existing.is_symlink() or had_private != existing.exists()
+                or had_private and read_json(existing)["token"] != creds["token"]):
+            raise ValueError("账号在安装期间发生变化，已保留待恢复凭据。")
+        os.replace(pending, existing)
         source = existing
         print("已激活本机账号。若后续插件安装中断，直接重试即可。")
         if not verified:
@@ -283,7 +297,8 @@ def main():
             write(state, "state", "credentials.json", encode({"member_id": member, "url": url, "token": token}))
         if use_gemini:
             base = gemini / "config/plugins/colib"
-            auth = {"url": url + "/mcp", "headers": {"Authorization": "Bearer " + token}}
+            auth = {"url": url + "/mcp", "headers": {"Authorization": "Bearer " + token,
+                    "X-CoLib-Client": "Antigravity", "X-CoLib-Version": bundle["version"]}}
             write(base, "antigravity", "plugin.json", encode(bundle["antigravity"]))
             write(base, "antigravity", "assets/logo.svg", bundle["logo"])
             write(base, "antigravity", "rules/AGENTS.md", bundle["skill"]["references/constitution.md"])
@@ -304,7 +319,9 @@ def main():
                     raise ValueError("本地插件目录未生效。")
                 if codex("add", "colib@colib-team")["pluginId"] != "colib@colib-team":
                     raise ValueError("未收到 Codex 插件安装回执。")
-        write(state, "state", "installation.json", encode({"version": bundle["version"], "bundle": digest, "member_id": member}))
+        target = "Both" if use_gemini and use_codex else "Codex" if use_codex else "Antigravity"
+        write(state, "state", "installation.json", encode({"version": bundle["version"], "bundle": digest,
+              "member_id": member, "client": target, "codex_mode": mode.title()}))
     except Exception:
         for dest, backup in reversed(list(changes.items())):
             if backup:

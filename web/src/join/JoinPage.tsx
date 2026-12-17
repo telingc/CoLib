@@ -1,18 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardFooter, CardHeader } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { tabsListVariants } from "@/components/ui/tabs";
-import {
-  Check,
-  ChevronDown,
-  Copy,
-  Download,
-  LoaderCircle,
-  LockKeyhole,
-  ShieldCheck,
-} from "lucide-react";
+import { Check, Copy, Download, LoaderCircle } from "lucide-react";
 import { JoinCover } from "./JoinCover";
 
 function CopyText({ text, label }: { text: string; label: string }) {
@@ -54,15 +46,16 @@ function Instructions() {
       </div>
       <ol className="join-steps">
         <li>
-          将 <code id="filename">CoLib.zip</code> 完整解压到新文件夹。
-        </li>
-        <li>
           <span className="for-windows">
-            双击 <code>Install-CoLib.cmd</code>，按提示完成安装。
+            <span id="zip-steps">
+              解压后双击 <code>Install-CoLib.cmd</code>。
+            </span>
+            <span id="exe-steps" hidden>
+              双击 <code>CoLib-Setup.exe</code>，按提示确认。
+            </span>
           </span>
           <span className="for-unix">
-            在解压目录打开终端，运行以下命令。
-            <span className="text-muted-foreground">需要 Python 3.9 或更高版本。</span>
+            解压后在该目录运行命令。需要 Python 3.9 或更高版本。
             <CopyText text="sh install.sh" label="复制安装命令" />
           </span>
         </li>
@@ -83,7 +76,7 @@ export function renderJoin(version: string) {
         <CardHeader className="join-inner gap-2">
           <div className="flex items-center gap-3">
             <h1 id="heading" className="text-2xl font-semibold tracking-tight">
-              安装共学助手
+              CoLib
             </h1>
             <Badge
               id="version"
@@ -94,25 +87,54 @@ export function renderJoin(version: string) {
             </Badge>
           </div>
           <CardDescription id="lead" className="leading-relaxed">
-            在 Codex 或 Antigravity 中和同伴一起读笔记、查教材、解题。
+            by Fundamental Fysiks Group
           </CardDescription>
         </CardHeader>
         <CardContent className="join-inner">
+          <p id="welcome" className="mb-3 text-sm font-medium [overflow-wrap:anywhere]" hidden />
           <Button asChild size="lg" className="join-download">
             <a id="download" href="./install/CoLib.zip" download="CoLib.zip">
               <Download aria-hidden="true" />
-              下载通用安装包
+              Join now
             </a>
           </Button>
           <Button id="personal" type="button" size="lg" className="join-download" hidden>
             <Download data-idle="" />
             <LoaderCircle data-busy="" className="animate-spin" />
-            <span id="action">下载我的邀请包</span>
+            <span id="action">Join now</span>
           </Button>
-          <p id="privacy" className="join-hint text-muted-foreground">
-            <LockKeyhole aria-hidden="true" />
-            <span>更新时沿用本机账号。首次加入请打开管理员私发的邀请链接。</span>
-          </p>
+          <div id="pair" className="space-y-3" hidden>
+            <div id="pair-check" className="space-y-3" hidden>
+              <p className="text-sm text-muted-foreground">
+                请核对本机安装器的配对码。只有两边一致时才确认。
+              </p>
+              <p
+                id="digits"
+                className="rounded-xl bg-muted py-3 text-center font-mono text-2xl font-medium tracking-[0.23em]"
+              />
+              <p id="replace" className="text-sm text-muted-foreground" hidden>
+                本机成功激活后，旧凭据将在所有设备上失效。
+              </p>
+              <Button id="approve" className="join-download" type="button">
+                确认接入这台电脑
+              </Button>
+            </div>
+            <div id="pair-recover" className="space-y-3" hidden>
+              <label className="block text-sm">
+                未找到本次邀请，请在这里粘贴管理员私发的完整链接。
+                <input
+                  id="private-link"
+                  autoComplete="off"
+                  type="password"
+                  spellCheck={false}
+                  className="mt-3 h-10 w-full rounded-xl border bg-muted/40 px-3 text-sm"
+                />
+              </label>
+              <Button id="recover" type="button" className="join-download">
+                核对邀请
+              </Button>
+            </div>
+          </div>
           <p
             id="feedback"
             className="join-hint"
@@ -122,7 +144,7 @@ export function renderJoin(version: string) {
           />
           <Button asChild variant="outline" className="mt-1">
             <a hidden id="return" href="./join">
-              已有账号，前往更新
+              返回下载页
             </a>
           </Button>
           <noscript>私人邀请需要启用 JavaScript。启用后请重新打开邀请链接。</noscript>
@@ -131,26 +153,6 @@ export function renderJoin(version: string) {
           <Separator className="mb-5" />
           <Instructions />
         </CardContent>
-        <CardFooter className="join-inner flex-col items-stretch">
-          <Separator />
-          <div className="relative">
-            <details>
-              <summary>
-                <ShieldCheck className="size-4" aria-hidden="true" />
-                安装与隐私
-                <ChevronDown className="size-3.5" aria-hidden="true" />
-              </summary>
-              <p className="pb-5 text-[13px] leading-6 text-muted-foreground">
-                仅配置当前用户已安装的 Codex 和 Antigravity，凭据保存在本机。安装不会上传笔记。
-                旧配置会备份到 <code>~/.colib/backups/</code>。
-                如需只配置一个客户端，请查看压缩包内的 <code>START-HERE.md</code>。
-              </p>
-            </details>
-            <span className="absolute top-0 right-0 flex h-14 items-center text-xs font-semibold tracking-tight text-muted-foreground">
-              CoLib
-            </span>
-          </div>
-        </CardFooter>
       </Card>
       <span id="copy-status" className="sr-only" role="status" aria-live="polite" />
     </main>,

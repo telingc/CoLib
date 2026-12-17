@@ -14,7 +14,7 @@ use std::{
 };
 use zip::{write::SimpleFileOptions, ZipWriter};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = crate::CLIENT_VERSION;
 
 fn setup_files(base_url: &str, prompts: &PromptStore) -> Result<BTreeMap<&'static str, String>> {
     let url = crate::core::config::setup_url(base_url)?;

@@ -44,7 +44,10 @@ pub fn build_router(service: CoreService) -> Router {
         .route("/api/books/{book_id}/pdf", get(download_book_pdf_handler))
         .layer(DefaultBodyLimit::max(max_upload))
         .layer(CorsLayer::permissive())
-        .merge(super::join::routes(&service.config.public_url))
+        .merge(super::join::routes(
+            &service.config.public_url,
+            &service.config.data_dir,
+        ))
         .with_state(service)
 }
 
@@ -52,7 +55,8 @@ async fn health_handler() -> impl IntoResponse {
     Json(json!({
         "status": "ok",
         "service": "colib",
-        "version": env!("CARGO_PKG_VERSION")
+        "version": env!("CARGO_PKG_VERSION"),
+        "client_version": crate::CLIENT_VERSION
     }))
 }
 
@@ -70,7 +74,15 @@ impl FromRequestParts<CoreService> for Authenticated {
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok());
         match service.authenticate_bearer(auth_header) {
-        Ok(Some(m)) => Ok(Self(m)),
+        Ok(Some(mut m)) => {
+            let header=|name:&str|parts.headers.get(name).and_then(|v|v.to_str().ok());
+            let client=header("x-colib-client").filter(|s|matches!(*s,"Codex"|"Antigravity"));
+            m.client_version=header("x-colib-version").filter(|s|valid_version(s)).map(str::to_owned);
+            if let Err(err)=service.db.record_connection(&m,client) {
+                tracing::warn!(%err,"failed to record client activity");
+            }
+            Ok(Self(m))
+        }
         Ok(None) => Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({
@@ -87,6 +99,13 @@ impl FromRequestParts<CoreService> for Authenticated {
             .into_response()),
     }
     }
+}
+
+fn valid_version(s: &str) -> bool {
+    s.len() <= 26
+        && s.split('.').count() == 3
+        && s.split('.')
+            .all(|p| p.len() <= 8 && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 async fn mcp_get_handler() -> Response {

@@ -144,6 +144,187 @@ class Invitations(unittest.TestCase):
         self.assertTrue(rpc(admin, "cancel", second["cancel_id"])["structuredContent"]["cancelled"])
         self.call("/api/join", {"invite": code}, 410)
 
+    def rpc(self, token, action, member=None, **extra):
+        args = {"action": action, **extra}
+        if member:
+            args["member_id"] = member
+        reply, _ = self.call("/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": {"name": "app_invite", "arguments": args}},
+                              Authorization="Bearer " + token)
+        return json.loads(reply)["result"]
+
+    def add(self, member, *flags):
+        return self.cli("add", member, *flags).split("bearer_token : ")[1].split()[0]
+
+    def authorized(self, token, status=200, **headers):
+        return self.call("/mcp", {"jsonrpc":"2.0", "id":1, "method":"tools/list"},
+                         status, Authorization="Bearer " + token, **headers)
+
+    def test_admin_renew_disable_and_restore(self):
+        admin = self.add("owner", "--admin")
+        name = "rejoined"
+        previous = self.add(name, "--name", "Old Name", "--color", "#123456")
+        for action in ("list", "disable", "reinvite", "restore"):
+            self.assertTrue(self.rpc(previous, action, name)["isError"])
+        for action in ("disable", "reinvite", "restore"):
+            self.assertTrue(self.rpc(admin, action, "owner")["isError"])
+        self.assertTrue(self.rpc(admin,"reinvite","unknown")["isError"])
+        self.assertTrue(self.rpc(admin,"restore",name)["isError"])
+        self.assertTrue(self.rpc(admin,"issue",name)["isError"])
+
+        def status():
+            reply = self.rpc(admin,"list")
+            self.assertNotIn("clb_",str(reply))
+            self.assertNotIn("clj_",str(reply))
+            self.assertNotIn("token_hash",str(reply))
+            self.assertNotIn(digest(previous),str(reply))
+            self.assertNotIn("structuredContent",reply)
+            self.assertEqual(reply["content"],[])
+            return next(m for m in reply["_meta"]["members"] if m["id"]==name)
+
+        self.authorized(previous, **{"X-CoLib-Client":"Codex","X-CoLib-Version":"0.5.99"})
+        member = status()
+        self.assertEqual(member["client"], "Codex")
+        self.assertEqual(member["version"], "0.5.99")
+        self.assertIsInstance(member["last_seen"],int)
+        self.assertIsNone(member["activated_at"])
+        self.assertEqual(member["color"], "#123456")
+        first = self.rpc(admin,"reinvite",name)["_meta"]
+        self.assertEqual(status()["pending"],"replace")
+        second = self.rpc(admin,"reinvite",name)["_meta"]
+        self.assertFalse(self.rpc(admin,"cancel",name,cancel_id=first["cancel_id"])["structuredContent"]["cancelled"])
+        self.call("/api/join", {"invite":first["invitation_url"].split("#")[1]},410)
+        self.authorized(previous)
+        self.assertTrue(self.rpc(admin,"cancel",name,cancel_id=status()["cancel_id"])["structuredContent"]["cancelled"])
+        self.call("/api/join", {"invite":second["invitation_url"].split("#")[1]},410)
+        self.authorized(previous)
+        expiring=self.cli("reinvite",name).strip().split("#")[-1]
+        with sqlite3.connect(self.store / "state.db") as db:
+            db.execute("UPDATE member_invitations SET expires_at=1 WHERE member_id=?", (name,))
+        db.close()
+        self.call("/api/join",{"invite":expiring},410)
+        self.authorized(previous)
+
+        code = self.rpc(admin,"reinvite",name)["_meta"]["invitation_url"].split("#")[1]
+        self.call("/api/join", {"invite":code,"token_hash":digest(previous)},410)
+        self.authorized(previous)
+        self.call("/install/CoLib.zip",{"invite":code})
+        self.authorized(previous)
+        new = f"clb_{name}_" + "a"*40
+        self.call("/api/join",{"invite":code,"token_hash":digest(new)})
+        self.authorized(previous,401)
+        self.authorized(new)
+        member = status()
+        self.assertEqual((member["display_name"],member["role"],member["color"]),("Old Name","member","#123456"))
+        self.assertIsNone(member["pending"])
+        self.assertIsInstance(member["activated_at"],int)
+        code = self.rpc(admin,"reinvite",name)["_meta"]["invitation_url"].split("#")[1]
+        self.assertTrue(self.rpc(admin,"disable",name)["structuredContent"]["disabled"])
+        self.authorized(new,401)
+        self.call("/api/join", {"invite":code},410)
+        self.assertTrue(status()["revoked"])
+        self.assertTrue(self.rpc(admin,"reinvite",name)["isError"])
+        restore = self.rpc(admin,"restore",name)["_meta"]["invitation_url"].split("#")[1]
+        self.authorized(new,401)
+        self.assertTrue(status()["revoked"])
+        restored=f"clb_{name}_"+"b"*40
+        self.call("/api/join",{"invite":restore,"token_hash":digest(restored)})
+        self.authorized(new,401)
+        self.authorized(restored)
+        self.assertFalse(status()["revoked"])
+        pending=self.cli("reinvite",name).strip().split("#")[-1]
+        self.cli("rotate",name)
+        self.call("/api/join",{"invite":pending},410)
+
+    def test_legacy_database_preserves_identities_and_outstanding_links(self):
+        # Simulate the exact 0.5.1 table, including a live, unconsumed link.
+        folder = self.base / "migration"
+        folder.mkdir()
+        old_link = "clj_legacy_" + "d" * 48
+        db = sqlite3.connect(folder / "state.db")
+        try:
+            with db:
+                db.execute("""CREATE TABLE member_invitations (
+                        member_id TEXT PRIMARY KEY,display_name TEXT NOT NULL,
+                        invite_hash TEXT NOT NULL UNIQUE,expires_at INTEGER NOT NULL)""")
+                db.execute("INSERT INTO member_invitations VALUES(?,?,?,?)",
+                           ("legacy", "Old invite", digest(old_link), int(time.time())+3600))
+            for _ in range(2):
+                proc = subprocess.run([BIN, "--data-dir", folder, "member","list"],
+                                      cwd=folder,env=self.env,capture_output=True,timeout=12)
+                self.assertEqual(proc.returncode,0)
+            record = db.execute("SELECT invite_hash,kind FROM member_invitations WHERE member_id='legacy'").fetchone()
+            self.assertEqual(record,(digest(old_link),"join"))
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(),[])
+        finally:
+            db.close()
+
+    def test_scoped_live_guides_and_version_hints(self):
+        token=self.add("guide_user")
+        def tool(name,args,version=None):
+            headers={"Authorization":"Bearer "+token}
+            if version:
+                headers["X-CoLib-Version"]=version
+            reply,_=self.call("/mcp",{"jsonrpc":"2.0","id":9,"method":"tools/call",
+                "params":{"name":name,"arguments":args}},**headers)
+            return json.loads(reply)["result"]
+
+        for section in ("overview","init","constitution","query","upload","bounty"):
+            info=tool("locate",{"view":"guide","section":section})
+            self.assertEqual(info["structuredContent"]["section"],section)
+            self.assertTrue(info["content"][0]["text"])
+        self.assertTrue(tool("locate",{"view":"guide","section":"../secret"})["isError"])
+        override=self.store/"prompts/skill/init-workflow.md"
+        override.write_text("dynamic init",encoding="utf8")
+        self.assertEqual(tool("locate",{"view":"guide","section":"init"})["content"][0]["text"],"dynamic init")
+        override.unlink()
+        legacy=tool("app_sync",{},"0.5.1")["structuredContent"]
+        self.assertEqual(legacy["client_update"]["url"],self.url+"/join")
+        fresh=tool("app_sync",{"since":legacy["revision"]},legacy["client_update"]["version"])["structuredContent"]
+        self.assertNotIn("client_update",fresh)
+        self.assertNotIn("patch",fresh)
+        self.assertNotIn("last_seen",str(legacy))
+
+    def test_pairing_is_scoped_and_does_not_consume_an_invite(self):
+        name="device_user"
+        old=self.add(name)
+        def pair(action,status=200,cookie="",**extra):
+            result,headers=self.call("/api/pair",{"action":action,**extra},status,Cookie=cookie,Origin=self.url)
+            self.assertIn("no-store",headers["Cache-Control"])
+            return json.loads(result),headers.get("Set-Cookie","")
+        self.call("/api/pair",{"action":"inspect"},403,Origin="https://example.invalid")
+        pair("inspect",410)
+        for i in range(2):
+            code=self.cli("reinvite",name).strip().split("#")[-1]
+            proof=str(i+1)*48
+            challenge=digest(proof)
+            _,cookie=pair("remember",invite=code)
+            self.assertIn("HttpOnly",cookie)
+            self.assertNotIn(code,cookie)
+            cookie=cookie.split(";")[0]
+            info,_=pair("inspect",cookie=cookie)
+            self.assertEqual(info,{"member_id":name,"kind":"replace"})
+            pair("approve",410,cookie,challenge=challenge,member_id="other")
+            pair("claim",202,proof=proof)
+            pair("approve",200,cookie,challenge=challenge,member_id=name)
+            pair("approve",410,cookie,challenge=challenge,member_id=name)
+            pair("claim",202,proof="a"*48)
+            self.assertEqual(pair("claim",proof=proof)[0]["member_id"],name)
+            alias=f"clp_{name}_{proof}"
+            self.call("/api/join",{"invite":alias})
+            self.call("/api/join",{"invite":"clp_wrong_"+proof},410)
+            self.call("/install/CoLib.zip",{"invite":alias},410)
+            self.authorized(old)
+            if i==0:
+                self.cli("reinvite",name)
+                self.call("/api/join",{"invite":alias},410)
+        new=f"clb_{name}_"+"e"*40
+        self.call("/api/join",{"invite":alias,"token_hash":digest(new)})
+        self.authorized(old,401)
+        self.authorized(new)
+        self.call("/api/join",{"invite":alias},410)
+        self.call("/api/join",{"invite":code},410)
+
     def test_renew_expire_cancel(self):
         old = self.invite("pending")
         code = self.invite("pending")
@@ -249,6 +430,21 @@ class Invitations(unittest.TestCase):
         run(other=original / "second", ok=False)
         self.assertFalse((original / "second/.colib/credentials.json").exists())
         self.call("/api/join", {"invite": code}, 410)
+        # Re-inviting the same local user must not silently reuse an old credential.
+        wrong = self.invite(name+"_other")
+        (kit / "invitation.txt").write_text(wrong,encoding="utf8")
+        run(ok=False)
+        self.authorized(token)
+        replacement = self.cli("reinvite",name).strip().split("#")[-1]
+        (kit / "invitation.txt").write_text(replacement,encoding="utf8")
+        run(check=True)
+        self.authorized(token)
+        run()
+        self.authorized(token,401)
+        token = json.loads(creds.read_text("utf8"))["token"]
+        self.authorized(token)
+        self.assertIn(token,config.read_text("utf8"))
+        run()
         (kit / "invitation.txt").unlink()
         run()
         self.assertEqual(json.loads(creds.read_text(encoding="utf8"))["token"], token)

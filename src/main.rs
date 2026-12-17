@@ -112,6 +112,12 @@ enum MemberAction {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Reconnect an ordinary member. The current credential survives until activation.
+    Reinvite {
+        id: String,
+        #[arg(long)]
+        restore: bool,
+    },
     /// Explicitly replace an existing credential, reactivating a revoked account
     Rotate { id: String },
     /// Create a new member and print the raw token once (manual setup)
@@ -140,6 +146,7 @@ fn cli_admin_actor(id: &str) -> MemberRecord {
         token_hash: String::new(),
         revoked: false,
         created_at: String::new(),
+        client_version: None,
     }
 }
 
@@ -196,6 +203,12 @@ async fn main() -> Result<()> {
                     println!(
                         "请将下方链接私发给 @{id}，24 小时内可激活一次。重新生成会使旧链接失效。"
                     );
+                    println!("{link}");
+                }
+                MemberAction::Reinvite { id, restore } => {
+                    let link =
+                        colib::core::auth::reinvite_member(&db, &config.public_url, &id, restore)?;
+                    println!("请仅私发给 @{id}。链接 24 小时内有效，成功激活时才切换凭据。");
                     println!("{link}");
                 }
                 MemberAction::Rotate { id } => {

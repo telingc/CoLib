@@ -21,7 +21,7 @@ import { KnowledgeGraphCard } from "@/components/KnowledgeGraphCard";
 import { LibraryFullView } from "@/components/LibraryFullView";
 import { PdfUpload, UploadDialog } from "@/components/PdfUpload";
 import { useDashboardReturn } from "@/components/useDashboardReturn";
-import { MemberInvite } from "@/components/MemberInvite";
+import { MemberManager } from "@/components/MemberManager";
 import { LibraryCard } from "@/components/LibraryCard";
 import { InlineReader, type ReaderTarget } from "@/components/InlineReader";
 import { PixelWorldExplore } from "@/components/PixelWorldExplore";
@@ -76,7 +76,8 @@ function ReceiptBar({
   receipt?: LatestReceipt | null;
   onRevert?: (commit: string) => Promise<void>;
 }) {
-  const [confirm, setConfirm] = useState(false);
+  const [confirmHash, setConfirm] = useState<string>();
+  const confirm = Boolean(receipt && receipt.commit_hash === confirmHash);
   const [busy, setBusy] = useState(false);
   return (
     <footer
@@ -97,7 +98,12 @@ function ReceiptBar({
             !receipt.reverted &&
             (confirm ? (
               <div className="flex items-center gap-1">
-                <Button variant="ghost" size="xs" disabled={busy} onClick={() => setConfirm(false)}>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => setConfirm(undefined)}
+                >
                   取消
                 </Button>
                 <Button
@@ -110,7 +116,7 @@ function ReceiptBar({
                       await onRevert(receipt.commit_hash);
                     } finally {
                       setBusy(false);
-                      setConfirm(false);
+                      setConfirm(undefined);
                     }
                   }}
                 >
@@ -122,7 +128,7 @@ function ReceiptBar({
                 variant="ghost"
                 size="xs"
                 className="text-muted-foreground hover:text-destructive"
-                onClick={() => setConfirm(true)}
+                onClick={() => setConfirm(receipt.commit_hash)}
               >
                 <RotateCcw />
                 回滚
@@ -131,7 +137,7 @@ function ReceiptBar({
         </>
       )}
       <div className="ml-auto flex items-center gap-2">
-        {inviteApp && <MemberInvite app={inviteApp} />}
+        {inviteApp && <MemberManager app={inviteApp} />}
         <span className="text-xs font-semibold tracking-tight text-muted-foreground">CoLib</span>
       </div>
     </footer>
@@ -1262,12 +1268,32 @@ export function PanelApp() {
     />
   );
   const receipt = (
-    <ReceiptBar
-      key={activeData.latest_receipt?.commit_hash}
-      receipt={activeData.latest_receipt}
-      inviteApp={activeData.can_invite && !standalone ? appRef.current : undefined}
-      onRevert={activeData.can_revert ? handleDirectRevert : undefined}
-    />
+    <>
+      {sync.update && !standalone && (
+        <div
+          className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border bg-muted/30 p-2 text-xs"
+          role="status"
+        >
+          <span className="mr-auto">本地组件 v{sync.update.version} 可用</span>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => void openExternalUrl(sync.update!.url)}
+          >
+            查看更新
+          </Button>
+          <Button size="xs" variant="ghost" onClick={sync.dismissUpdate}>
+            稍后
+          </Button>
+        </div>
+      )}
+      <ReceiptBar
+        key={activeData.viewer_id}
+        receipt={activeData.latest_receipt}
+        inviteApp={activeData.can_invite && !standalone ? appRef.current : undefined}
+        onRevert={activeData.can_revert ? handleDirectRevert : undefined}
+      />
+    </>
   );
   const shelves = (
     <div className={cn("grid min-w-0 items-start gap-4", !isGlobal && "lg:grid-cols-[7fr_5fr]")}>

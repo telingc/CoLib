@@ -4,9 +4,9 @@ CoLib 帮学习小组把个人推导整理成可追溯的中文 Wiki。读者可
 
 ## 作为成员加入
 
-1. 向管理员索取私人邀请链接，确认站点后下载并完整解压。Windows 双击 `Install-CoLib.cmd`，macOS 或 Linux 运行 `sh install.sh`。
-2. 重启 Codex 或 Antigravity，试着说「带我认识 CoLib」或「打开 CoLib 看板」。只查资料不用初始化笔记目录。
-3. 后续从团队站点的 `/join` 下载通用包更新。页面可切换 Windows 和 macOS / Linux 操作说明，也可复制安装命令和打开看板的提示词。私人邀请和带邀请的安装包只供本人使用。
+1. 打开管理员私发的邀请，核对站点和成员 ID 后点击 **Join now**。Windows 运行 `CoLib-Setup.exe`，核对安装器与浏览器的配对码，确认接入。macOS 或 Linux 解压后运行 `sh install.sh`。
+2. 重启 Codex 或 Antigravity，试着说「带我认识 CoLib」或「在标签页打开 CoLib 看板」。只查资料不用初始化笔记目录。
+3. 看板和在线工作流随服务发布。Windows 可以在每天首次登录时自动更新本地组件，安装时可关闭。旧版 Windows 用户运行一次新版安装器，选择「沿用本机账号」。其他平台按需更新本地包。
 
 [安装与排查](src/client/START-HERE.md) · [Agent 使用手册](AGENT_GUIDE.md) · [界面与实现](DESIGN.md)
 
@@ -48,7 +48,9 @@ cargo build --release --locked
 ./target/release/colib serve
 ```
 
-管理员通过 `/join` 下载通用包，在安装器的隐藏输入框里使用自己的凭据。随后在看板右下角邀请新成员。也能在服务器的同一数据目录执行 `colib member invite <id>`。邀请 24 小时内有效，成功激活后失效。旧账号继续使用已有凭据。
+管理员首次可从 `/install/CoLib.zip` 获取通用包，在安装器的隐藏输入框使用自己的凭据。看板右下角「成员管理」可邀请、重新邀请、取消、停用或恢复普通成员。新成员用 `colib member invite <id>`，已有成员用 `colib member reinvite <id>`，已停用成员需追加 `--restore`。私人邀请 24 小时内可激活一次。重新邀请直到激活才切换凭据，停用和命令行 `rotate` 会立即撤销旧凭据。
+
+Windows 正式安装器和自动更新包需要发布端签名。未配置签名包的站点直接使用 ZIP。详见 [发布与回滚](deploy/RELEASE.md)。在本机构建调试版后，可双击 [Xavier 演练](scripts/Xavier-Lab.cmd) 测试独立的管理员看板、浏览器配对和升级。演练使用临时账号和目录，完成后点「结束并清理」。
 
 - `COLIB_DATA_DIR` 默认是 `./data`。请备份 SQLite、资料仓库和 PDF 原件，妥善保管密钥与备份。
 - 配置 `COLIB_GIT_REMOTE` 后默认向资料仓库的 `main` 分支同步，可用 `COLIB_GIT_BRANCH` 更改。`COLIB_GIT_AUTO_PUSH=false` 关闭自动推送。

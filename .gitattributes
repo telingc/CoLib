@@ -1,0 +1,8 @@
+# These files are embedded verbatim into the server and/or the signed kit.
+# The Windows launcher is converted to CRLF explicitly by client_kit.rs.
+AGENT_GUIDE.md text eol=lf
+src/prompts/**/*.md text eol=lf
+src/client/** text eol=lf
+web/src/colib.svg text eol=lf
+web/dist/*.html text eol=lf
+scripts/*.cmd text eol=crlf

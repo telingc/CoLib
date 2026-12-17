@@ -18,6 +18,8 @@ pub struct MemberRecord {
     pub token_hash: String,
     pub revoked: bool,
     pub created_at: String,
+    #[serde(skip)]
+    pub client_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -243,6 +245,7 @@ impl Db {
         )?;
 
         super::live::migrate(&conn)?;
+        super::members::migrate(&conn)?;
         let migrate = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM wiki_nodes n
             LEFT JOIN wiki_names d ON n.slug=d.slug WHERE d.slug IS NULL)",
@@ -273,14 +276,18 @@ impl Db {
     }
 
     pub fn rotate_token(&self, id: &str, token_hash: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure!(
-            conn.execute(
+            tx.execute(
                 "UPDATE members SET token_hash=?1, revoked=0 WHERE id=?2",
                 [token_hash, id]
             )? == 1,
             "没有找到要更新的成员"
         );
+        tx.execute("DELETE FROM member_invitations WHERE member_id=?1", [id])?;
+        tx.execute("UPDATE member_activity SET client=NULL,version=NULL,last_seen=NULL,activated_at=NULL WHERE member_id=?1",[id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -318,24 +325,39 @@ impl Db {
         name: &str,
         hash: &str,
         expires: i64,
+        kind: &str,
     ) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = tx
+            .query_row("SELECT role,revoked FROM members WHERE id=?1", [id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+            })
+            .optional()?;
+        match (kind, current) {
+            ("join", None) => (),
+            ("join", Some(_)) => {
+                anyhow::bail!("该 ID 已有账号，请在成员列表中选择重新邀请或恢复。")
+            }
+            ("replace", Some((role, false))) | ("restore", Some((role, true)))
+                if role == "member" =>
+            {
+                ()
+            }
+            _ => anyhow::bail!(
+                "无法操作该账号，请刷新列表并确认成员状态。管理员账号须在服务器管理。"
+            ),
+        }
+        // Delete + insert also invalidates all browser/device tickets for the old link.
         tx.execute(
-            "DELETE FROM member_invitations WHERE expires_at<=?1",
-            [Utc::now().timestamp()],
+            "DELETE FROM member_invitations WHERE expires_at<=?1 OR member_id=?2",
+            params![Utc::now().timestamp(), id],
         )?;
-        let inserted = tx.execute(
-            "INSERT INTO member_invitations(member_id,display_name,invite_hash,expires_at)
-            SELECT ?1,?2,?3,?4 WHERE NOT EXISTS(SELECT 1 FROM members WHERE id=?1)
-            ON CONFLICT(member_id) DO UPDATE SET display_name=excluded.display_name,
-            invite_hash=excluded.invite_hash, expires_at=excluded.expires_at",
-            params![id, name, hash, expires],
+        tx.execute(
+            "INSERT INTO member_invitations(member_id,display_name,invite_hash,expires_at,kind)
+            VALUES (?1,?2,?3,?4,?5)",
+            params![id, name, hash, expires, kind],
         )?;
-        ensure!(
-            inserted == 1,
-            "该 ID 已有成员，邀请不会覆盖或恢复已有账号。"
-        );
         tx.commit()?;
         Ok(())
     }
@@ -359,7 +381,7 @@ impl Db {
     }
 
     /// Serialize with CLI writes as well as parallel HTTP installations.
-    /// A failed INSERT rolls back the DELETE, so a valid invite is not lost.
+    /// A failed credential change rolls back the invitation and its device grants.
     pub(super) fn redeem_invitation(
         &self,
         hash: &str,
@@ -370,17 +392,38 @@ impl Db {
         let invite = tx
             .query_row(
                 "DELETE FROM member_invitations WHERE invite_hash=?1 AND expires_at>?2
-            RETURNING member_id,display_name",
+            RETURNING member_id,display_name,kind",
                 params![hash, Utc::now().timestamp()],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((id, name)) = invite else {
+        let Some((id, name, kind)) = invite else {
             return Ok(None);
         };
         let count = tx.query_row("SELECT COUNT(*) FROM members", [], |row| row.get(0))?;
         let member = make(id, name, count);
-        insert_member(&tx, &member)?;
+        if kind == "join" {
+            insert_member(&tx, &member)?;
+        } else if tx.execute(
+            "UPDATE members SET token_hash=?1,revoked=0 WHERE id=?2 AND role='member'
+             AND revoked=?3 AND token_hash<>?1",
+            params![member.token_hash, member.id, kind == "restore"],
+        )? != 1
+        {
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO member_activity(member_id,activated_at) VALUES(?1,?2)
+            ON CONFLICT(member_id) DO UPDATE SET activated_at=excluded.activated_at,
+            last_seen=NULL,client=NULL,version=NULL",
+            params![member.id, Utc::now().timestamp()],
+        )?;
         tx.commit()?;
         Ok(Some(member.id))
     }
@@ -1122,6 +1165,7 @@ fn map_member(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemberRecord> {
         token_hash: row.get(5)?,
         revoked: row.get(6)?,
         created_at: row.get(7)?,
+        client_version: None,
     })
 }
 

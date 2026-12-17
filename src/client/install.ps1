@@ -5,6 +5,7 @@ param(
   [ValidateSet("Auto","Plugin","Skill")][string]$CodexMode = "Auto",
   [string]$Credentials,
   [string]$HomeDir,
+  [switch]$UpdateOnly,
   [switch]$Offline,
   [switch]$CheckOnly
 )
@@ -88,7 +89,7 @@ function Get-CoLibToml([string]$Current) {
   $table = '^\s*\[\s*["'']?mcp_servers["'']?\s*\.\s*["'']?colib["'']?(\s*\.\s*["'']?http_headers["'']?)?\s*\]\s*(?:#[^\n]*)?$'
   $eol = if ($Current.Contains(([string][char]13+[char]10))) { [Environment]::NewLine } else { [string][char]10 }
   $endpoint = 'url = "' + $url + '/mcp"'
-  $auth = 'Authorization = "Bearer ' + $token + '"'
+  $auth = @(('Authorization = "Bearer ' + $token + '"'), 'X-CoLib-Client = "Codex"', ('X-CoLib-Version = "' + $bundle.version + '"')) -join $eol
   $output = New-Object Text.StringBuilder
   $lines = [regex]::Split($Current,"(?<=\n)")
   $code = [regex]::Split($visible,"(?<=\n)")
@@ -114,7 +115,7 @@ function Get-CoLibToml([string]$Current) {
         throw "检测到自定义 CoLib 传输配置，未覆盖原来的连接。"
       }
     }
-    if ($section -eq "headers" -and $active -match '^\s*["'']?Authorization["'']?\s*=') { continue }
+    if ($section -eq "headers" -and $active -match '^\s*["'']?(?:Authorization|X-CoLib-Client|X-CoLib-Version)["'']?\s*=') { continue }
     [void]$output.Append($line)
   }
   $result = $output.ToString()
@@ -152,15 +153,28 @@ try {
   $code = $null
   $invitationFile = Join-Path $PSScriptRoot "invitation.txt"
   $invitation = if ([IO.File]::Exists($invitationFile)) { [IO.File]::ReadAllText($invitationFile).Trim() } else { "" }
+  $hadPrivate = [IO.File]::Exists($privateFile)
+  if ($UpdateOnly) {
+    if (!$hadPrivate -or $Credentials -ne $privateFile -or $invitation -or $Offline) { throw "自动更新需要本机已激活的在线账号。" }
+    $installed = Read-CoLibJson (Join-Path $state "installation.json")
+    if ([version]$installed.version -ge [version]$bundle.version) { Write-Host "本机已是最新版本。"; exit 0 }
+    if (!$installed.client) { throw "缺少安装目标，请运行一次新版安装程序。" }
+    $Client = $installed.client
+    if ($installed.codex_mode) { $CodexMode = $installed.codex_mode }
+  }
   if ($Credentials) {
     $creds = Read-CoLibJson $Credentials
     $member = [string]$creds.member_id
     $url = ([string]$creds.url).TrimEnd("/")
     $token = [string]$creds.token
-    if ($invitation -and ($url -cne $bundle.url -or $invitation -cnotmatch ('^clj_'+[regex]::Escape($member)+'_[0-9a-f]{48}$'))) {
+    if ($UpdateOnly -and ($url -cne $bundle.url -or $member -cne $installed.member_id)) { throw "安装来源或账号已变化，未自动更新。" }
+    if ($invitation -and ($url -cne $bundle.url -or $invitation -cnotmatch ('^cl[jp]_'+[regex]::Escape($member)+'_[0-9a-f]{48}$'))) {
       throw "本机已连接其他账号或小组。请使用通用更新包，原配置未改动。"
     }
-  } else {
+    if ($invitation -and $hadPrivate -and $Credentials -ne $privateFile) { throw "私人邀请不能与其他凭据同时安装。" }
+    if ($invitation -and $creds.joined_with -cne (Get-CoLibDigest $invitation)) { $Credentials = $null }
+  }
+  if (!$Credentials) {
     $url = $bundle.url
     Write-Host "首次接入 $url"
     if (!$invitation) {
@@ -169,13 +183,17 @@ try {
     }
     $prefix = "$url/join#"
     if ($invitation.StartsWith($prefix, [StringComparison]::Ordinal)) { $invitation = $invitation.Substring($prefix.Length) }
-    if ($invitation -cmatch '^clj_([a-z0-9_-]{1,32})_[0-9a-f]{48}$') {
+    if ($invitation -cmatch '^cl[jp]_([a-z0-9_-]{1,32})_[0-9a-f]{48}$') {
       if ($Offline) { throw "首次激活邀请必须联网。" }
       $member = $Matches[1]
       $code = $invitation
       $pending = Join-Path $state ("join-"+(Get-CoLibDigest $code).Substring(0,24)+".json")
       $retry = [IO.File]::Exists($pending)
-      if ($retry) { $token = [string](Read-CoLibJson $pending).token }
+      if ($retry) {
+        $staged = Read-CoLibJson $pending
+        if ($staged.url -cne $url -or $staged.member_id -cne $member) { throw "待激活账号与本机不匹配。" }
+        $token = [string]$staged.token
+      }
       else {
         $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
         $bytes = New-Object byte[] 20
@@ -201,6 +219,13 @@ try {
   $toml = if ([IO.File]::Exists($config)) { [IO.File]::ReadAllText($config) } else { "" }
   $skillPath = Join-Path $codexRoot "skills/colib-librarian/SKILL.md"
   $hadPlugin = $toml.Contains("colib@colib-team")
+  if ($UpdateOnly) {
+    # Never recreate a client the user removed or overwrite another account.
+    if ($useCodex -and (!$toml.Contains("Bearer $token") -or ($CodexMode -eq "Plugin" -and !$hadPlugin) -or ($CodexMode -eq "Skill" -and ![IO.File]::Exists($skillPath)))) { $useCodex = $false }
+    $geminiConfig = Join-Path $gemini "config/plugins/colib/mcp_config.json"
+    if ($useGemini -and (![IO.File]::Exists($geminiConfig) -or (Read-CoLibJson $geminiConfig).mcpServers.colib.headers.Authorization -cne "Bearer $token")) { $useGemini = $false }
+    if (!$useCodex -and !$useGemini) { throw "未找到仍在使用的 CoLib 连接，已跳过更新。" }
+  }
   if ($useCodex) {
     if ($CodexMode -eq "Auto") {
       $CodexMode = if ($hadPlugin -or ($cli -and ![IO.File]::Exists($skillPath))) { "Plugin" } else { "Skill" }
@@ -223,7 +248,7 @@ try {
     if (!$retry) {
       Invoke-CoLibJoin
       [IO.Directory]::CreateDirectory($state) | Out-Null
-      $body = [ordered]@{member_id=$member;url=$url;token=$token} | ConvertTo-Json
+      $body = [ordered]@{member_id=$member;url=$url;token=$token;joined_with=(Get-CoLibDigest $code)} | ConvertTo-Json
       $stream = [IO.File]::Open($pending, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
       try { $raw = $utf8.GetBytes($body); $stream.Write($raw, 0, $raw.Length) }
       finally { $stream.Dispose() }
@@ -235,7 +260,11 @@ try {
       Test-CoLibConnection
       $verified = $true
     }
-    [IO.File]::Move($pending,$privateFile)
+    if ($hadPrivate) {
+      if ((Read-CoLibJson $privateFile).token -cne $creds.token) { throw "账号在安装期间发生变化，已保留待恢复凭据。" }
+      [IO.Directory]::CreateDirectory($archive) | Out-Null
+      [IO.File]::Replace($pending,$privateFile,(Join-Path $archive "previous-credentials.json"))
+    } else { [IO.File]::Move($pending,$privateFile) }
     $Credentials = $privateFile
     Write-Host "已激活本机账号。若后续插件安装中断，直接重试即可。"
     if (!$verified) { Test-CoLibConnection }
@@ -248,7 +277,7 @@ try {
     Write-CoLibFile $plugin "plugin.json" ($bundle.antigravity | ConvertTo-Json -Depth 10) "antigravity"
     Write-CoLibFile $plugin "assets/logo.svg" $bundle.logo "antigravity"
     Write-CoLibFile $plugin "rules/AGENTS.md" $bundle.skill.'references/constitution.md' "antigravity"
-    $mcp = [ordered]@{mcpServers=[ordered]@{colib=[ordered]@{url="$url/mcp";headers=@{Authorization="Bearer $token"}}}}
+    $mcp = [ordered]@{mcpServers=[ordered]@{colib=[ordered]@{url="$url/mcp";headers=@{Authorization="Bearer $token";"X-CoLib-Client"="Antigravity";"X-CoLib-Version"=$bundle.version}}}}
     Write-CoLibFile $plugin "mcp_config.json" ($mcp | ConvertTo-Json -Depth 10) "antigravity"
     Install-CoLibSkill $plugin "antigravity"
   }
@@ -268,7 +297,8 @@ try {
       if ($added.pluginId -ne "colib@colib-team") { throw "未收到 Codex 插件安装回执。" }
     }
   }
-  Write-CoLibFile $state "installation.json" ([ordered]@{version=$bundle.version;bundle="__BUNDLE_HASH__";member_id=$member} | ConvertTo-Json) "state"
+  $target = if ($useCodex -and $useGemini) { "Both" } elseif ($useCodex) { "Codex" } else { "Antigravity" }
+  Write-CoLibFile $state "installation.json" ([ordered]@{version=$bundle.version;bundle="__BUNDLE_HASH__";member_id=$member;client=$target;codex_mode=$CodexMode} | ConvertTo-Json) "state"
   if ([IO.Directory]::Exists($archive)) { Write-Host "旧文件仅在本机备份至 $archive" }
   Write-Host "安装完成。重启已打开的客户端，在新对话中说「打开 CoLib 看板」。"
 } catch {

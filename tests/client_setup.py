@@ -1,5 +1,6 @@
 """Run after cargo build. Only temporary homes and synthetic credentials are used."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -290,6 +291,29 @@ class Setup(unittest.TestCase):
             self.assertFalse((self.home / ".codex/skills/colib-librarian/SKILL.md").exists())
             self.assertIn("colib@colib-team", self.config.read_text("utf8"))
             self.assertNotIn(FAKE, (cache / "plugin.json").read_text("utf8"))
+
+    @unittest.skipUnless(shutil.which("codex") and os.environ.get("COLIB_TEST_PLUGIN"), "optional native CLI check")
+    def test_native_marketplace_version_change(self):
+        # Check the actual CLI's plugin cache in a disposable profile, not
+        # just the source marketplace used for registration.
+        win = os.name == "nt"
+        setup=self.kit/("install.ps1" if win else "install.py")
+        normal=setup.read_bytes()
+        bundle=self.kit/"client.json"
+        current=bundle.read_bytes()
+        version=json.loads(current)["version"]
+        prior=current.replace(f'"version": "{version}"'.encode(), b'"version": "0.5.99"')
+        self.assertNotEqual(current,prior)
+        setup.write_bytes(normal.replace(hashlib.sha256(current).hexdigest().encode(),hashlib.sha256(prior).hexdigest().encode()))
+        bundle.write_bytes(prior)
+        self.install(win,mode="plugin")
+        bundle.write_bytes(current)
+        setup.write_bytes(normal)
+        self.install(win,mode="auto",with_creds=False)
+        cache=self.home/".codex/plugins/cache/colib-team/colib"
+        versions=[json.loads(path.read_text("utf8"))["version"] for path in cache.glob("*/plugin.json")]
+        self.assertIn(version,versions)
+        self.assertEqual(self.config.read_text("utf8").count("X-CoLib-Version"),1)
 
 
 if __name__ == "__main__":

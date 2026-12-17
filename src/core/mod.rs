@@ -5,6 +5,7 @@ pub mod db;
 pub mod git;
 pub mod live;
 pub mod lookup;
+pub mod members;
 pub mod pdf;
 mod receipts;
 pub mod search;

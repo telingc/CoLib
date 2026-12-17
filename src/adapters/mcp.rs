@@ -311,6 +311,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                         "enum": ["wiki","books","bounties","peers","guide","receipt"],
                         "default": "wiki"
                     },
+                    "section":{"type":"string","enum":["overview","constitution","init","upload","query","bounty"],"description":"Current server workflow for view=guide. Fetch just the section needed."},
                     "request_id":{"type":"string","description":"Your own request ID for view=receipt."},
                     "source_prefix":{"type":"string","description":"Restrict Wiki results to a vault-relative source prefix."},
                     "exclude_tags":{"type":"array","items":{"type":"string"},"description":"Omit these exact tags, e.g. a synthetic dataset tag."},
@@ -550,15 +551,15 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
     if is_admin {
         tools.push(json!({
             "name":"app_invite",
-            "description":"Admin panel only. Create a private 24-hour invitation for a new ordinary member or cancel this specific pending link.",
+            "description":"Admin panel only. List members, invite, reconnect, restore or disable an ordinary member, or cancel a specific pending invitation.",
             "inputSchema":{
                 "type":"object",
                 "properties":{
-                    "action":{"type":"string","enum":["issue","cancel"]},
+                    "action":{"type":"string","enum":["list","issue","reinvite","restore","disable","cancel"]},
                     "member_id":{"type":"string","pattern":"^[a-z0-9_-]{1,32}$"},
                     "cancel_id":{"type":"string","description":"Receipt for the specific link being cancelled"}
                 },
-                "required":["action","member_id"]
+                "required":["action"]
             },
             "_meta":{"ui":{"visibility":["app"]}}
         }));
@@ -626,10 +627,20 @@ async fn call_tool(
                         json!({"content":[{"type":"text","text":if result.is_some(){"已找到本成员的原回执"}else{"未找到该请求，请核对目标后再决定是否重试"}}],"structuredContent":{"receipt":result}}),
                     )
                 }
-                "guide" => Ok(json!({
-                    "content": [{"type":"text", "text":service.prompts.agent_guide()}],
-                    "structuredContent": {"view":"guide", "version":env!("CARGO_PKG_VERSION")}
-                })),
+                "guide" => {
+                    let section = args["section"].as_str().unwrap_or("overview");
+                    let text = match section {
+                        "overview" => service.prompts.agent_guide(),
+                        "constitution" => service.prompts.skill_constitution(),
+                        "init" => service.prompts.skill_init_workflow(),
+                        "upload" => service.prompts.skill_upload_transform(),
+                        "query" => service.prompts.skill_query_and_cite(),
+                        "bounty" => service.prompts.skill_bounty_review(),
+                        _ => return Err(anyhow!("未知手册章节")),
+                    };
+                    Ok(json!({"content": [{"type":"text","text":text}],
+                        "structuredContent":{"view":"guide","section":section,"version":env!("CARGO_PKG_VERSION")}}))
+                }
                 "wiki" => {
                     let queries: Option<Vec<String>> = args
                         .get("queries")
@@ -1326,14 +1337,33 @@ async fn call_tool(
         "app_invite" => {
             use crate::core::auth;
             if member.role != "admin" {
-                return Err(anyhow!("只有管理员可以邀请新成员。"));
+                return Err(anyhow!("只有管理员可以管理成员。"));
+            }
+            let action = args["action"].as_str().unwrap_or("");
+            if action == "list" {
+                return Ok(
+                    json!({"content":[],"_meta":{"members":service.db.member_statuses()?,
+                    "viewer_id":member.id,"latest":crate::CLIENT_VERSION}}),
+                );
             }
             let id = args["member_id"].as_str().unwrap_or("").trim();
             auth::validate_member_id(id)?;
-            match args["action"].as_str() {
-                Some("issue") => {
-                    let link =
-                        auth::invite_member(&service.db, &service.config.public_url, id, None)?;
+            match action {
+                "disable" => {
+                    service.db.disable_ordinary(id)?;
+                    Ok(json!({"content":[],"structuredContent":{"disabled":true}}))
+                }
+                "issue" | "reinvite" | "restore" => {
+                    let link = if action == "issue" {
+                        auth::invite_member(&service.db, &service.config.public_url, id, None)?
+                    } else {
+                        auth::reinvite_member(
+                            &service.db,
+                            &service.config.public_url,
+                            id,
+                            action == "restore",
+                        )?
+                    };
                     let code = link.split_once('#').context("invalid invite")?.1;
                     // App-only metadata stays out of messages and model context.
                     Ok(json!({
@@ -1341,7 +1371,7 @@ async fn call_tool(
                         "_meta":{"invitation_url":link,"cancel_id":auth::hash_token(code)}
                     }))
                 }
-                Some("cancel") => {
+                "cancel" => {
                     let hash = args["cancel_id"].as_str().context("缺少邀请回执")?;
                     let cancelled = service.db.cancel_invitation(id, hash)?;
                     Ok(json!({"content":[],"structuredContent":{"cancelled":cancelled}}))
@@ -1411,6 +1441,18 @@ async fn call_tool(
             let focus = service.get_member_focus(&member.id)?;
             let mut data =
                 json!({"revision":rev,"inbox":inbox,"focus":focus,"viewer_id":member.id});
+            let current = member.client_version.as_deref().unwrap_or("0.0.0");
+            let numbers = |s: &str| {
+                s.split('.')
+                    .filter_map(|n| n.parse::<u32>().ok())
+                    .collect::<Vec<_>>()
+            };
+            if numbers(current) < numbers(crate::CLIENT_VERSION) {
+                if let Ok(base) = crate::core::config::setup_url(&service.config.public_url) {
+                    data["client_update"] =
+                        json!({"version":crate::CLIENT_VERSION,"url":format!("{base}/join")});
+                }
+            }
             if full || old["board"] != rev.board || old["day"] != rev.day {
                 let graph = full || old["graph"] != rev.graph;
                 let dash = service.dashboard_update(graph)?;

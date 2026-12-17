@@ -22,6 +22,7 @@ export interface Notice {
 }
 type Inbox = { cursor: string; unread: number; items: Notice[] };
 interface Changes {
+  client_update?: { version: string; url: string };
   viewer_id: string;
   revision: Revisions;
   inbox: Inbox;
@@ -44,6 +45,8 @@ export function useBoardSync(
   const [inbox, setInbox] = useState(empty);
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [update, setUpdate] = useState<Changes["client_update"]>();
+  const [dismissed, setDismissed] = useState("");
   const check = useRef<(manual: boolean) => void>(() => {});
   const inboxRef = useRef(empty);
   useLayoutEffect(() => {
@@ -58,6 +61,8 @@ export function useBoardSync(
   const seenRequest = useRef(0);
   useLayoutEffect(() => {
     seenRequest.current++;
+    setUpdate(undefined);
+    setDismissed("");
     saveInbox(empty);
     setOffline(false);
     setBusy(false);
@@ -105,6 +110,11 @@ export function useBoardSync(
           throw new Error("无法确认同步状态");
         }
         failures = 0;
+        const release = delta.client_update;
+        if (!release || /^https:\/\/|^http:\/\/(127\.0\.0\.1|localhost)(:|\/)/.test(release.url))
+          setUpdate((old) =>
+            old?.version === release?.version && old?.url === release?.url ? old : release,
+          );
         setOffline(false);
         if (delta.inbox.items && inboxRef.current === inboxAtStart) saveInbox(delta.inbox);
         if (current.current !== initial) return;
@@ -180,7 +190,15 @@ export function useBoardSync(
       if (sequence === seenRequest.current) setOffline(true);
     }
   };
-  return { inbox, busy, offline, refresh: () => check.current(true), mark };
+  return {
+    inbox,
+    busy,
+    offline,
+    refresh: () => check.current(true),
+    mark,
+    update: update && update.version !== dismissed ? update : undefined,
+    dismissUpdate: () => setDismissed(update?.version ?? ""),
+  };
 }
 
 export type BoardSync = ReturnType<typeof useBoardSync>;

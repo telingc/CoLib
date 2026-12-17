@@ -1,13 +1,15 @@
 {
   "name": "colib-web",
   "private": true,
-  "version": "0.5.1",
+  "version": "0.6.0",
   "type": "module",
   "scripts": {
     "demo:bounties": "node scripts/demo-bounties.mjs",
     "demo:board": "node scripts/demo-bounties.mjs --board",
     "test:ui": "node --test tests/panel.test.mjs",
     "test:transport": "node --test tests/transport.test.mjs",
+    "test:windows": "node --test tests/windows.test.mjs",
+    "demo:xavier": "node scripts/xavier-lab.mjs --open",
     "typecheck": "tsc --noEmit",
     "build:panel": "vite build --config vite.panel.config.ts",
     "build:pages": "vite build --config vite.pages.config.ts",

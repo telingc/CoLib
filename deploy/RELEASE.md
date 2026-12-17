@@ -1,0 +1,43 @@
+# 发布 CoLib
+
+服务版本使用 Cargo 和前端 package 版本。Windows 本地组件版本在 `src/client/VERSION`。只改服务、看板、在线宪章和工作流时，沿用现有签名包。确实需要升级本机 Skill、插件、传输脚本或安装逻辑时，递增组件版本并发布新包。
+
+## Windows 发布电脑
+
+先构建前端、调试版和发行版。使用项目的 Windows 开发终端，在仓库根目录运行。
+
+```powershell
+npm --prefix web ci
+npm --prefix web run typecheck
+npm --prefix web run build
+cargo build --locked
+cargo test --locked
+python tests/invitations.py -v
+python tests/client_setup.py -v
+npm --prefix web run test:windows
+cargo build --release --locked
+```
+
+Windows 演练和 CI 仅使用临时签名密钥。手动演练可双击 `scripts/Xavier-Lab.cmd`，它使用本地调试程序和系统 .NET Framework 编译器，启动回环服务、临时管理员看板和空白用户目录。演练版内置模拟旧版 v0.5.99，使用独立服务的签名包做真实升级。点「模拟下次登录」调用更新器。关闭安装器后点「结束并清理」，也可以在终端按 Ctrl+C。浏览器下载目录里的演练版 EXE 没有账号信息，结束后可删除。
+
+### 发布签名
+
+正式站点的更新签名在发布电脑上生成。仅首次建立站点时在下列命令末尾加 `-InitializePublisher`，之后用同一 Windows 用户构建。把示例地址替换为站点 HTTPS 根地址。
+
+```powershell
+powershell.exe -NoProfile -File scripts\Build-Windows.ps1 -Url https://colib.example.org -OutDir target\client-release
+```
+
+- 站点独立的 RSA 私钥由 Windows DPAPI 保护，保存在发布者的 `~/.colib-publisher/`。将该 Windows 用户配置与密钥纳入加密备份。不要提交、上传到服务或发给成员。失去密钥时旧安装器无法信任新签名，需要通过可信渠道重新分发安装器。
+- 发布脚本将站点和公钥编进 EXE，用 RSA/SHA-256 签署站点、版本、组件包与程序摘要。客户端只从固定站点下载，拒绝重定向、无效签名、旧版和文件摘要不匹配。签名验证用于组件更新。EXE 本身没有 Windows Authenticode 证书，系统可能提示未知发布者。首次运行前核对站点与通过可信渠道取得的文件摘要。
+- 只上传 `CoLib-Setup.exe`、`client.zip`、`release.json` 三个公开文件。禁止上传 `.colib`、个人导出目录、密钥或演练产物。
+
+## 上线和回滚
+
+1. 推送通过测试的代码和版本标签。下载 GitHub Actions 对应提交的 `colib-linux-x86_64`，核对工作流、提交及归档摘要。独立的 Windows 签名步骤由发布者保管，GitHub 不持有正式签名私钥。
+2. 在独立目录准备新二进制与上述签名包。先用临时数据目录和回环端口试运行，关闭自动推送。确认 `/health`、`/join` 和三个公开下载可用。
+3. 保留上一版二进制和签名目录。暂停服务，通过 SQLite 备份接口保存数据库。将三件套放进 `$COLIB_DATA_DIR/client-release/`，切换二进制后重启。权限仅授予服务读取公开工件所需的范围。缺包或校验不匹配时服务会回退到兼容 ZIP。
+4. 核对公开 HTTPS 站点的 `/health`、`/join`、`/install/CoLib-Setup.exe`、`/install/release.json` 与 `/install/client.zip`。确认下载文件摘要一致、未认证 MCP 被拒绝，保留既有用户和邀请。测试使用独立账号或隔离演练。
+5. 出现问题时先还原服务二进制和上一组签名文件。升级后的数据库只新增表和有默认值的列。旧服务不支持重新邀请，回退前先取消尚未激活的重新邀请及配对。不要用旧备份直接覆盖已有新写入的数据库。要撤回已安装的组件，发布版本号更高的修正版。
+
+Windows 通过当前用户启动目录中可见的 `CoLib Update` 快捷方式运行 `~/.colib/updater/CoLib-Setup.exe --auto`。当天成功检查后退出，网络或验签失败时不改凭据，可在下次登录重试。通过本机更新器可关闭登录更新或立即检查。旧安装器自身的更新须重新下载受信任的 EXE。ZIP 和 macOS/Linux 用户按需手动更新本地组件。

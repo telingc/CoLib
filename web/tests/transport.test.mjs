@@ -427,7 +427,7 @@ test("The public installer is a self-contained shadcn card with four tiles, OS s
   assert.equal(await page.locator('[data-slot="card"] .join-cover > g[color]').count(), 4);
   assert.equal(
     await page.locator("#version").textContent(),
-    "v" + (await (await fetch(lab.host + "/health")).json()).version,
+    "v" + (await (await fetch(lab.host + "/health")).json()).client_version,
   );
   assert.ok(await page.getByRole("radio", { name: "Windows" }).isChecked());
   assert.equal(await page.getByText("sh install.sh", { exact: true }).isVisible(), false);
@@ -438,15 +438,16 @@ test("The public installer is a self-contained shadcn card with four tiles, OS s
   assert.equal(await page.evaluate(() => window.copied), "sh install.sh");
   await page.getByRole("button", { name: "复制开场白" }).click();
   assert.equal(await page.evaluate(() => window.copied), "在标签页打开 CoLib 看板");
-  await page.locator("summary").click();
-  await page.getByText("START-HERE.md").waitFor();
+  assert.equal(await page.locator("#heading").textContent(), "CoLib");
+  assert.equal(await page.locator("#lead").textContent(), "by Fundamental Fysiks Group");
+  assert.equal(await page.locator("summary, [data-slot=card-footer], #privacy").count(), 0);
   await page.emulateMedia({ colorScheme: "dark" });
   await page.locator("html.dark").waitFor();
   for (const width of [1080, 390, 320]) {
     await page.setViewportSize({ width, height: 720 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   }
-  await download(page.getByRole("link", { name: "下载通用安装包" }), false);
+  await download(page.getByRole("link", { name: "Join now" }), false);
   await check();
   const basic = await page
     .context()
@@ -474,7 +475,7 @@ test("Private download strips the invitation, retries on failure, never activate
   await personal.click();
   await page.getByText(/请检查网络后重试/).waitFor();
   await download(personal, true);
-  await page.getByText(/已请求下载/).waitFor();
+  await page.getByText(/私人邀请包仅供本人使用/).waitFor();
   assert.equal(requests.filter((r) => r === "POST /install/CoLib.zip").length, 2);
   assert.ok(!requests.includes("POST /api/join"));
   await check();
@@ -482,7 +483,7 @@ test("Private download strips the invitation, retries on failure, never activate
   await personal.click();
   await page.getByRole("heading", { name: "邀请已失效" }).waitFor();
   assert.ok(!(await personal.isVisible()));
-  await page.getByRole("link", { name: "已有账号，前往更新" }).click();
+  await page.getByRole("link", { name: "返回下载页" }).click();
   await page.locator("#download").waitFor();
   await page.goto(lab.host + "/join#broken");
   await page.getByRole("heading", { name: "邀请链接不完整" }).waitFor();

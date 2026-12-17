@@ -58,6 +58,7 @@ fn member_record(
         dark_color: dark.into(),
         revoked: false,
         created_at: Utc::now().to_rfc3339(),
+        client_version: None,
     }
 }
 
@@ -88,6 +89,26 @@ pub fn create_member(
 }
 
 pub fn invite_member(db: &Db, public_url: &str, id: &str, name: Option<&str>) -> Result<String> {
+    issue_link(db, public_url, id, name, "join")
+}
+
+pub fn reinvite_member(db: &Db, public_url: &str, id: &str, restore: bool) -> Result<String> {
+    issue_link(
+        db,
+        public_url,
+        id,
+        None,
+        if restore { "restore" } else { "replace" },
+    )
+}
+
+fn issue_link(
+    db: &Db,
+    public_url: &str,
+    id: &str,
+    name: Option<&str>,
+    kind: &str,
+) -> Result<String> {
     validate_member_id(id)?;
     let name = name.map(str::trim).filter(|v| !v.is_empty()).unwrap_or(id);
     ensure!(
@@ -103,6 +124,7 @@ pub fn invite_member(db: &Db, public_url: &str, id: &str, name: Option<&str>) ->
         name,
         &hash_token(&invite),
         Utc::now().timestamp() + 86400,
+        kind,
     )?;
     // The browser requests only /join. Keep the code out of query strings,
     // server access logs, referrers and the unpersonalised installer.
@@ -110,21 +132,39 @@ pub fn invite_member(db: &Db, public_url: &str, id: &str, name: Option<&str>) ->
 }
 
 pub fn invited_member(db: &Db, invite: &str) -> Result<Option<String>> {
-    if !invite.starts_with("clj_") || invite.len() > 85 {
+    let Some(hash) = grant_hash(db, invite)? else {
+        return Ok(None);
+    };
+    db.pending_invitation(&hash)
+}
+
+fn grant_hash(db: &Db, invite: &str) -> Result<Option<String>> {
+    if invite.len() > 85 {
         return Ok(None);
     }
-    db.pending_invitation(&hash_token(invite))
+    if invite.starts_with("clj_") {
+        return Ok(Some(hash_token(invite)));
+    }
+    let Some((id, proof)) = invite.strip_prefix("clp_").and_then(|s| s.rsplit_once('_')) else {
+        return Ok(None);
+    };
+    if proof.len() != 48 || !proof.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(None);
+    }
+    Ok(db
+        .grant_info(&hash_token(proof), "device")?
+        .filter(|g| g.0 == id)
+        .map(|g| g.2))
 }
 
 pub fn redeem_invitation(db: &Db, invite: &str, token_hash: &str) -> Result<Option<String>> {
-    if !invite.starts_with("clj_")
-        || invite.len() > 85
-        || token_hash.len() != 64
-        || !token_hash.as_bytes().iter().all(u8::is_ascii_hexdigit)
-    {
+    if token_hash.len() != 64 || !token_hash.as_bytes().iter().all(u8::is_ascii_hexdigit) {
         return Ok(None);
     }
-    db.redeem_invitation(&hash_token(invite), |id, name, index| {
+    let Some(hash) = grant_hash(db, invite)? else {
+        return Ok(None);
+    };
+    db.redeem_invitation(&hash, |id, name, index| {
         // Admin rights, name, ID and colours are never client supplied.
         member_record(id, name, token_hash.to_ascii_lowercase(), index)
     })

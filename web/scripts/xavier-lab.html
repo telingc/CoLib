@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CoLib · Xavier 本地演练</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      font:
+        14px/1.6 "Segoe UI",
+        "Microsoft YaHei UI",
+        sans-serif;
+      background: #f6f7fa;
+      color: #222c3c;
+    }
+    main {
+      height: 100vh;
+      display: grid;
+      grid-template-columns: minmax(275px, 320px) 1fr;
+      gap: 16px;
+      padding: 16px;
+    }
+    aside {
+      overflow: auto;
+      padding: 8px 12px;
+    }
+    h1 {
+      font-size: 21px;
+      margin: 12px 0 4px;
+    }
+    h2 {
+      font-size: 14px;
+      margin: 0 0 5px;
+    }
+    p {
+      margin: 0 0 12px;
+      color: #556376;
+    }
+    b {
+      font-weight: 600;
+    }
+    section {
+      border-top: 1px solid #dde2e8;
+      padding: 16px 0 6px;
+    }
+    button,
+    a {
+      background: white;
+      border-radius: 8px;
+      border: 1px solid #d9dfe7;
+      padding: 8px 14px;
+      cursor: pointer;
+      color: inherit;
+      display: inline-block;
+      font: inherit;
+      text-decoration: none;
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    button:hover:not(:disabled),
+    a:hover {
+      background: #e9edf4;
+    }
+    a,
+    #login {
+      background: #222c3c;
+      color: #fff;
+    }
+    a:hover,
+    #login:hover:not(:disabled) {
+      background: #354964;
+    }
+    iframe {
+      width: 100%;
+      height: 100%;
+      border: 1px solid #e4e6ed;
+      box-shadow: 0 2px 8px #2636570a;
+      border-radius: 12px;
+      background: white;
+    }
+    small {
+      font-size: 12px;
+      color: #6c788a;
+    }
+    #status {
+      padding: 10px 12px;
+      font-size: 13px;
+      border-radius: 10px;
+      background: #e7eef7;
+      margin: 15px 0;
+      white-space: pre-line;
+    }
+    #status.done {
+      background: #e3f1eb;
+      color: #115d40;
+    }
+    #letter {
+      display: flex;
+      gap: 3px;
+    }
+    i {
+      height: 7px;
+      width: 30px;
+      border-radius: 3px;
+    }
+    [hidden] {
+      display: none;
+    }
+    @media (max-width: 750px) {
+      main {
+        grid-template-columns: 1fr;
+        grid-template-rows: 40% 60%;
+      }
+    }
+  </style>
+  <main>
+    <aside>
+      <div id="letter">
+        <i style="background: #428362"></i><i style="background: #447cc1"></i
+        ><i style="background: #d58551"></i><i style="background: #8960b4"></i>
+      </div>
+      <h1>Xavier · 本地演练</h1>
+      <small>仅本机有效，数据和系统启动项均与正式环境隔离。</small>
+      <div id="status" role="status">正在核对模拟账号…</div>
+      <section>
+        <h2>1　以 Conway 重新邀请</h2>
+        <p>在右侧看板底部打开「成员管理」，选择 Xavier，点击「重新邀请」并生成链接。</p>
+        <a id="join" href="#" target="_blank" rel="noopener noreferrer" hidden
+          >以 Xavier 打开邀请</a
+        >
+      </section>
+      <section>
+        <h2>2　以 Xavier 安装</h2>
+        <p>
+          点击 Join
+          now，运行下载的演练版安装器。核对配对码并确认，保留模拟自动更新开关。安装成功后回到这里。
+        </p>
+        <p>本次先安装演练用的 v0.5.99，旧凭据会在激活时失效。</p>
+      </section>
+      <section>
+        <h2>3　验证自动更新</h2>
+        <p>模拟下次登录会运行刚安装的更新器，验证签名并升级组件。</p>
+        <button id="login" disabled>模拟下次登录</button>
+        <p id="message" role="status"></p>
+      </section>
+      <section>
+        <p>关闭演练安装器，再清理临时账号和配置。下载目录里的 EXE 可自行删除。</p>
+        <button id="finish">结束并清理</button>
+      </section>
+    </aside>
+    <iframe title="本地管理员看板"></iframe>
+  </main>
+  <script>
+    const ui = document.querySelector("iframe"),
+      get = (id) => document.getElementById(id);
+    const origin = "{{origin}}";
+    const post = async (path, data = {}) => {
+      const r = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      if (!r.ok) throw Error("演练服务暂时不可用");
+      return r.json();
+    };
+    let busy = false;
+    const refresh = async () => {
+      const data = await post("status");
+      const updated = data.active && data.installed === data.latest;
+      get("status").textContent =
+        "旧凭据　" +
+        (data.old ? "可用" : "已失效") +
+        "\n新凭据　" +
+        (data.active ? "可用" : "未激活") +
+        "\n本机组件　" +
+        (data.installed ? "v" + data.installed : "未安装");
+      get("status").classList.toggle("done", updated && !data.old);
+      get("login").disabled = busy || !data.enabled || !data.active || updated;
+      if (updated) get("message").textContent = "更新完成，已验证新账号可用。";
+      else if (data.active && !data.enabled)
+        get("message").textContent = "自动更新未开启，请在演练更新器中开启。";
+      if (data.active) get("join").hidden = true;
+    };
+    const timer = setInterval(() => refresh().catch(() => {}), 2500);
+    refresh();
+    get("login").onclick = async () => {
+      busy = true;
+      get("login").disabled = true;
+      get("message").textContent = "更新中…";
+      try {
+        await post("login");
+        await refresh();
+      } catch {
+        get("message").textContent = "请关闭安装器后重试。";
+      } finally {
+        busy = false;
+        await refresh();
+      }
+    };
+    get("finish").onclick = async () => {
+      if (busy) return;
+      clearInterval(timer);
+      await post("finish");
+      document.body.innerHTML =
+        "<main><aside><h1>演练已结束</h1><p>正在清理临时数据。终端自动退出后即可关闭此页。</p></aside></main>";
+    };
+    window.onmessage = async (e) => {
+      if (e.source !== ui.contentWindow || e.origin !== location.origin) return;
+      const { method, id, params } = e.data || {};
+      const send = (data) =>
+        ui.contentWindow.postMessage({ jsonrpc: "2.0", ...data }, location.origin);
+      try {
+        if (method === "ui/initialize")
+          return send({
+            id,
+            result: {
+              protocolVersion: params.protocolVersion,
+              hostInfo: { name: "Codex", version: "simulation" },
+              hostContext: { displayMode: "fullscreen", theme: "light" },
+              hostCapabilities: { serverTools: {} },
+            },
+          });
+        if (method === "ui/notifications/initialized")
+          return send({
+            method: "ui/notifications/tool-result",
+            params: await post("tool", { name: "dashboard", arguments: {} }),
+          });
+        if (method === "tools/call") {
+          const result = await post("tool", params);
+          if (params.name === "app_invite" && params.arguments.member_id === "xavier") {
+            const link = result?._meta?.invitation_url;
+            if (link?.startsWith(origin + "/join#clj_xavier_")) {
+              get("join").href = link;
+              get("join").hidden = false;
+            } else if (result.structuredContent?.cancelled || result.structuredContent?.disabled)
+              get("join").hidden = true;
+          }
+          send({ id, result });
+        }
+      } catch {
+        send({ id, error: { code: -32000, message: "仅支持本地成员演练" } });
+      }
+    };
+    ui.src = "app";
+  </script>
+</html>

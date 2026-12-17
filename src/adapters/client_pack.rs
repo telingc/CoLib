@@ -18,7 +18,7 @@ pub(super) fn antigravity_manifest() -> serde_json::Value {
     json!({
         "name": "colib",
         "displayName": "CoLib",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::CLIENT_VERSION,
         "description": "Markdown + Git collaborative study knowledge base with pure-logic SQLite graph engine, Remote MCP, on-demand reader, and PDF library.",
         "logo": "assets/logo.svg",
         "suggestedPrompts": [

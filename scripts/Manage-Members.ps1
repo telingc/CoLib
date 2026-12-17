@@ -11,13 +11,21 @@ function Invoke-CoLibMember {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-Write-Host '本机 CoLib 成员。线上团队请在管理员看板右下角邀请成员。'
+Write-Host '本机 CoLib 成员。线上团队请在管理员看板右下角选择「成员管理」。'
 Invoke-CoLibMember -Arguments @('list')
-Write-Host '仅限新成员。重新邀请同一个 ID 会让旧邀请失效。'
-$memberId = (Read-Host '新成员 ID，留空退出').Trim()
+Write-Host '1 邀请新成员   2 重新邀请现有成员   3 邀请恢复已停用的成员'
+$choice = (Read-Host '选择操作，留空退出').Trim()
+if ($choice -notin '1','2','3') { exit 0 }
+$memberId = (Read-Host '成员 ID，留空退出').Trim()
 if (!$memberId) { exit 0 }
 if ($memberId -cnotmatch '^[a-z0-9_-]{1,32}$') {
     throw '请使用 1 至 32 位小写英文字母、数字、短横线或下划线。'
+}
+if ($choice -ne '1') {
+    $commandArgs = @('reinvite')
+    if ($choice -eq '3') { $commandArgs += '--restore' }
+    Invoke-CoLibMember -Arguments ($commandArgs + @('--', $memberId))
+    exit 0
 }
 $displayName = (Read-Host '显示名，可留空').Trim()
 if ($displayName -match '[\p{Cc}"]' -or $displayName.Length -gt 64) {
