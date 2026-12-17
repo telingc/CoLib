@@ -1,5 +1,5 @@
 import type { PositionedNode } from "../graphLayout";
-import { seed } from "./art";
+import { seed, type Art } from "./art";
 
 type Context = CanvasRenderingContext2D;
 type Noise = (x: number, y: number) => number;
@@ -9,6 +9,8 @@ type Options = {
   bottom: number;
   width: number;
   dark: boolean;
+  art: Art;
+  relief: Noise;
   elevation: Noise;
   climate: Noise;
   clear: (x: number, y: number, rx: number, ry: number) => boolean;
@@ -219,9 +221,9 @@ function orchard({ rect, oval }: Brush, x: number, y: number, random: Noise) {
   }
 }
 
-function cascade(brush: Brush, x: number, y: number, drop: number) {
+function outlet(brush: Brush, x: number, y: number, drop: number, steep: boolean) {
   const { rect, oval } = brush;
-  // A stream drains a small tarn and spills over the south-facing cliff.
+  // Both a gentle stream and a short waterfall drain from the same tarn.
   oval("#5f9144", x - 4, y - 19, 11, 9);
   oval("#308a91", x - 4, y - 19, 10, 7);
   oval("#40bad0", x - 4, y - 18, 9, 6);
@@ -248,6 +250,18 @@ function cascade(brush: Brush, x: number, y: number, drop: number) {
     if (i % 4 === 0) rect("#deffeb", cx - 3, cy, 3);
   }
   const px = x - 4;
+  if (!steep) {
+    for (let i = 0; i <= drop; i++) {
+      const bend = Math.round(Math.sin(i / 4) * 3);
+      const cx = px + bend;
+      const radius = 4 + Math.floor((i * 3) / drop);
+      if (i < drop - 2) rect("#e7d17f", cx - radius - 2, y + i, radius * 2 + 4);
+      rect(i < drop / 2 ? "#62d3c5" : "#8cddd1", cx - radius, y + i, radius * 2);
+      if (i < drop - 1) rect(i < drop / 2 ? "#3fb1bc" : "#63c5c8", cx - 2, y + i, 6);
+      if (i % 5 === 2) rect("#d1fae1", cx - radius + 1, y + i, 4);
+    }
+    return;
+  }
   oval("#287f9e", px + 2, y + drop + 1, 12, 4);
   oval("#68d7da", px, y + drop, 11, 3);
   rect("#286e88", px - 7, y, 15, drop);
@@ -265,34 +279,27 @@ function cascade(brush: Brush, x: number, y: number, drop: number) {
   }
 }
 
-function skiff({ rect, oval }: Brush, x: number, y: number) {
-  oval("#1b648c", x + 1, y + 1, 14, 3);
-  for (let i = 0; i < 6; i++) {
-    rect("#4b3e40", x - 13 + i, y - 5 + i, 27 - 2 * i);
-    if (i > 0 && i < 5) rect(i === 1 ? "#ffd494" : "#b66a40", x - 12 + i, y - 5 + i, 25 - 2 * i);
+const headings = ["w", "se", "sw", "e", "ne", "nw"] as const;
+
+// Leave a short, broken wake behind the stern. All six ship frames are
+// drawn at native resolution on the same pixel grid as the coast.
+function ship(ctx: Context, pen: Brush, options: Options, x: number, y: number) {
+  const dir = headings[Math.floor(options.random(x + 517, y) * headings.length)];
+  const sprite = options.art["ship-" + dir];
+  if (!sprite) return;
+  const dx = dir.endsWith("e") ? -1 : 1;
+  const dy = dir.startsWith("n") ? 1 : dir.startsWith("s") ? -1 : 0;
+  pen.oval("#216f94", x, y, 7, 2);
+  pen.rect("#85d7df", x - 7, y + 1, 14);
+  for (let i = 5; i < 18; i++) {
+    const cy = y + Math.round(dy * i * 0.46);
+    if (options.random(x + i, y) * 22 < i) continue;
+    pen.rect(i < 9 ? "#e6ffff" : "#91d6df", x + i * dx, cy + 1 + (i >> 3), 2);
+    pen.rect("#77c6d5", x + i * dx, cy - 1 - (i >> 3), 2);
   }
-  rect("#513e34", x - 1, y - 28, 2, 24);
-  rect("#e85b42", x - 7, y - 28, 7, 3);
-  rect("#ff9564", x - 5, y - 28, 4);
-  for (let i = 0; i < 17; i++) {
-    const w = 1 + Math.floor(i * 0.67);
-    rect("#c79860", x + 1, y - 23 + i, w);
-    rect(i === 12 ? "#efa96b" : i === 13 ? "#e86746" : "#ffefcd", x + 1, y - 23 + i, w - 1);
-    if (i > 3) rect(i === 13 ? "#ed6d4f" : "#fffbee", x - w, y - 23 + i, w - 1);
-  }
-  rect("#8deadf", x - 22, y, 11);
-  rect("#defbf4", x - 17, y - 2, 7);
-  rect("#b0e9ee", x - 10, y + 4, 17);
-  rect("#d6fbef", x + 9, y + 2, 5);
-  for (const [dx, dy] of [
-    [10, -33],
-    [21, -29],
-    [26, -37],
-  ]) {
-    rect("#f6fbe8", x + dx - 3, y + dy - 1, 3);
-    rect("#efffff", x + dx, y + dy, 2);
-    rect("#fffbe9", x + dx + 2, y + dy - 1, 2);
-  }
+  ctx.globalAlpha = options.dark ? 0.76 : 1;
+  sprite.draw(ctx, x - 8, y - 13, 16, 16);
+  ctx.globalAlpha = 1;
 }
 
 export function paintScenery(ctx: Context, options: Options) {
@@ -315,14 +322,20 @@ export function paintScenery(ctx: Context, options: Options) {
     );
   ctx.save();
 
-  // Seek a real cliff over the sea, never draw a waterfall into a meadow.
+  // Water reaches a beach along a shallow channel, or drops over an
+  // exposed headland. Check the mouth, not just the centre of the stream.
   for (let x = 48; x < width - 8; x += 200) {
     for (let y = top - 26; y <= bottom + 40; y += 2) {
       if (elevation(x, y) < 0.165 || elevation(x, y + 2) >= 0.165 || elevation(x, y + 18) > 0.01)
         continue;
-      if (random(x, Math.floor(y / 220)) < 0.34 || options.climate(x, y) > 0.72) continue;
+      const steep = options.relief(x, y) >= 0.64;
+      if (options.climate(x, y) > 0.78 || (!steep && random(x, Math.floor(y / 220)) < 0.4))
+        continue;
       if (!onLand(x - 5, y - 22, 16, 9) || !vacant(x - 4, y - 8, 19, 25)) continue;
-      cascade(pen, x, y, 18);
+      let drop = 9;
+      while (drop < 18 && elevation(x - 4, y + drop) > 0.01) drop++;
+      if (elevation(x - 4, y + drop) > 0.03) continue;
+      outlet(pen, x, y, drop, steep);
       reserve(x - 4, y - 8, 21, 27);
     }
   }
@@ -337,7 +350,8 @@ export function paintScenery(ctx: Context, options: Options) {
     const side = beside ? (p.col === 2 ? 1 : -1) : hash % 2 ? 1 : -1;
     const large = width >= 500;
     const cold = options.climate(p.x, p.y) > 0.7;
-    const kind = !large && index === 0 ? 1 : cold && large ? 0 : index;
+    const highland = options.relief(p.x, p.y) > 0.68;
+    const kind = large && (cold || (highland && index !== 2)) ? 0 : index === 0 ? 1 : index;
     if (p.node.kind === "gap") continue;
     // Group a run of neighbouring notes into one landscape, not a row
     // of identical peaks. This is decided by the stable lane index.
@@ -353,25 +367,32 @@ export function paintScenery(ctx: Context, options: Options) {
       break;
     }
   }
-  // Small sails in open water are scenery. They never occupy a node or link.
-  for (let row = Math.floor((top - 10) / 186); row * 186 <= bottom + 42; row++) {
-    for (let col = -1; col * 210 < width; col++) {
-      const x = col * 210 + 40 + Math.floor(100 * random(row, col + 5));
-      const y = 186 * row + 83 + Math.floor(66 * random(row + 112, col));
-      if (
-        x < -52 ||
-        x > width + 52 ||
-        y < top - 10 ||
-        y > bottom + 42 ||
-        elevation(x, y) > -0.27 ||
-        elevation(x - 14, y) > -0.19 ||
-        elevation(x + 14, y) > -0.19 ||
-        elevation(x, y - 22) > -0.18 ||
-        !clear(x, y - 10, 19, 18)
-      )
-        continue;
-      skiff(pen, x, y);
-      reserve(x, y - 12, 18, 16);
+  // A full tile and its wake must clear the shallows and every road.
+  if (options.art["ship-w"]) {
+    const spacing = 186;
+    const first = 126;
+    const spread = 47;
+    const start = Math.ceil((top - 10 - first - spread) / spacing);
+    for (let row = start; row * spacing + first <= bottom + 14; row++) {
+      for (let col = -1; col * 210 < width; col++) {
+        const x = col * 210 + 40 + Math.floor(100 * random(row, col + 5));
+        const y = row * spacing + first + Math.floor(spread * random(row + 112, col));
+        if (
+          x < -52 ||
+          x > width + 52 ||
+          y < top - 10 ||
+          y > bottom + 14 ||
+          elevation(x, y) > -0.27 ||
+          elevation(x - 14, y) > -0.19 ||
+          elevation(x + 14, y) > -0.19 ||
+          elevation(x, y - 12) > -0.18 ||
+          elevation(x, y + 9) > -0.18 ||
+          !clear(x, y - 4, 18, 12)
+        )
+          continue;
+        ship(ctx, pen, options, x, y);
+        reserve(x, y - 5, 15, 9);
+      }
     }
   }
   ctx.restore();

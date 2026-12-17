@@ -28,8 +28,8 @@ import { PixelWorldExplore } from "@/components/PixelWorldExplore";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useGraphLayout } from "@/components/useGraphLayout";
-import { FALLBACK_DASHBOARD } from "@/lib/sampleData";
 import {
+  EMPTY_DASHBOARD,
   type BountyEntry,
   type DashboardData,
   type DashboardMember,
@@ -301,7 +301,7 @@ export function PanelApp() {
     let disposed = false;
 
     if (window.parent === window) {
-      setDashData(FALLBACK_DASHBOARD);
+      setDashData(EMPTY_DASHBOARD);
       return;
     }
 
@@ -404,7 +404,7 @@ export function PanelApp() {
     };
   }, [applyStructuredContent]);
 
-  const activeData = dashData ?? FALLBACK_DASHBOARD;
+  const activeData = dashData ?? EMPTY_DASHBOARD;
 
   const memberMap = useMemo(() => {
     const map: Record<string, DashboardMember> = {};
@@ -458,10 +458,31 @@ export function PanelApp() {
   );
 
   const live = !standalone && !!(dashData?.revision || reader?.preloaded?.revision);
+  const epoch = dashData?.revision?.epoch ?? reader?.preloaded?.revision?.epoch;
+  const lastEpoch = useRef(epoch);
   useLayoutEffect(() => {
     lastSyncedRevRef.current = null;
     setUploadFor(null);
-  }, [dashData?.viewer_id, dashData?.revision?.epoch]);
+    const previous = lastEpoch.current;
+    lastEpoch.current = epoch;
+    if (!previous || !epoch || previous === epoch) return;
+    // A restored or reinitialised vault can reuse slugs, book IDs and ticket
+    // numbers. Close old readers and discard their pending responses together.
+    navigation.current++;
+    setOpening(false);
+    setStatusNotice(null);
+    setStatusError(null);
+    setHandoff(undefined);
+    setReader(null);
+    setGapModalSlug(null);
+    setActiveBountyId(null);
+    setSelectedNodeId(null);
+    setSelectedDate("");
+    setFilterMemberId(null);
+    setInitialQuery(undefined);
+    setViewSession((session) => session + 1);
+    setActiveMode(homeModeRef.current);
+  }, [dashData?.viewer_id, epoch]);
   const sync = useBoardSync(appRef, dashData, setDashData, live, (focus) => {
     if (!focus) {
       lastSyncedRevRef.current = 0;
@@ -1215,6 +1236,7 @@ export function PanelApp() {
   );
   const graph = (
     <KnowledgeGraphCard
+      key={epoch}
       {...shared}
       exploring={exploring}
       hoveredMemberId={hoveredMemberId}
@@ -1337,7 +1359,10 @@ export function PanelApp() {
       >
         <div className={cn("mx-auto w-full space-y-3", isGlobal ? "max-w-7xl" : "max-w-6xl")}>
           {opening && (
-            <p role="status" className="text-xs text-muted-foreground">
+            <p
+              role="status"
+              className="board-opening pointer-events-none fixed top-3 left-1/2 z-30 -translate-x-1/2 rounded-full border bg-background px-3 py-1.5 text-xs text-muted-foreground shadow-sm"
+            >
               正在打开…
             </p>
           )}

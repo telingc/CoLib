@@ -151,7 +151,8 @@ export function LibraryCard(props: LibraryProps & ListActions & { onBrowse: () =
         {props.uploadAction}
       </header>
       {items.length === 0 ? (
-        <div className="rounded-xl bg-card/45 px-4 py-5 text-center text-xs text-muted-foreground">
+        <div className="panel-surface flex flex-col items-center justify-center gap-2 rounded-xl border px-4 py-6 text-center text-xs text-muted-foreground">
+          <BookOpen aria-hidden="true" className="size-4 opacity-70" />
           暂无馆藏书籍
         </div>
       ) : (

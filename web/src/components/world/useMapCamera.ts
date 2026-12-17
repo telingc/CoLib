@@ -35,6 +35,8 @@ export function useMapCamera(
   const [camera, setCamera] = useState<Camera>(initial);
   const current = useRef(camera);
   const frame = useRef(0);
+  const direct = useRef(false);
+  const zoomGoal = useRef<{ from: Camera; to: Camera; start: number } | null>(null);
   const pointers = useRef(new Map<number, Point>());
   const press = useRef<{ id: string | null; start: Point } | null>(null);
   const previous = useRef({ layout, size });
@@ -42,34 +44,57 @@ export function useMapCamera(
   const stop = useCallback(() => {
     if (frame.current) cancelAnimationFrame(frame.current);
     frame.current = 0;
+    direct.current = false;
+    zoomGoal.current = null;
   }, []);
   useLayoutEffect(() => stop, [stop]);
 
   const move = useCallback(
-    (destination: Camera, animate = true) => {
+    (destination: Camera, animate = true, zooming = false) => {
       const from = current.current;
       const to = limitCamera(destination, size, layout);
       if (!frame.current && from.x === to.x && from.y === to.y && from.scale === to.scale) return;
-      stop();
       // Long jumps skip intermediate chunks. Do not build an entire vault on
       // the way to a search result hundreds of screens away.
       if (!animate || reducedMotion() || Math.abs(to.y - from.y) * from.scale > size.height * 1.4) {
+        // Consume all pointer samples, but post just one render per frame.
+        // Repeated cancel/reschedule can starve paints on fast trackpads.
+        if (!direct.current) stop();
         current.current = to;
+        if (direct.current) return;
+        direct.current = true;
         frame.current = requestAnimationFrame(() => {
           frame.current = 0;
-          setCamera(to);
+          direct.current = false;
+          setCamera(current.current);
         });
         return;
       }
       const start = performance.now();
+      if (zooming && zoomGoal.current) {
+        // A burst of wheel deltas or repeated button presses changes the
+        // destination. Keep the scheduled frame and accumulate every step.
+        zoomGoal.current = { from, to, start: start - 8 };
+        return;
+      }
+      stop();
+      const pan = { from, to, start };
+      if (zooming) zoomGoal.current = pan;
       const step = (time: number) => {
-        const t = Math.min(1, Math.max(0, (time - start) / 250));
+        const { from, to, start } = zoomGoal.current ?? pan;
+        const t = Math.min(1, Math.max(0, (time - start) / (zooming ? 138 : 214)));
         const k = 1 - (1 - t) ** 3;
-        current.current = {
-          x: from.x + (to.x - from.x) * k,
-          y: from.y + (to.y - from.y) * k,
-          scale: from.scale + (to.scale - from.scale) * k,
-        };
+        // Interpolating the world-space viewport width (1 / scale) keeps
+        // the exact point under the cursor pinned throughout the movement.
+        current.current =
+          t === 1
+            ? to
+            : {
+                x: from.x + (to.x - from.x) * k,
+                y: from.y + (to.y - from.y) * k,
+                scale: 1 / ((1 - k) / from.scale + k / to.scale),
+              };
+        if (t === 1) zoomGoal.current = null;
         setCamera(current.current);
         frame.current = t < 1 ? requestAnimationFrame(step) : 0;
       };
@@ -92,9 +117,16 @@ export function useMapCamera(
     if (prev.size.width === size.width && prev.size.height === size.height) {
       // A background sync isn't a resize or a request to center the selected
       // building. Keep a manually zoomed and panned camera in place.
-      const shift = verticalShift(prev.layout, layout, old.y);
+      const home = homeCamera(prev.layout, prev.size);
+      const atTop = !selected && old.x === home.x && old.y === home.y && old.scale === home.scale;
       stop();
-      current.current = limitCamera({ ...old, y: old.y + shift }, size, layout);
+      current.current = atTop
+        ? homeCamera(layout, size)
+        : limitCamera(
+            { ...old, y: old.y + verticalShift(prev.layout, layout, old.y) },
+            size,
+            layout,
+          );
       setCamera(current.current);
       return;
     }
@@ -113,10 +145,11 @@ export function useMapCamera(
   }, [layout, size, selected, stop]);
 
   const zoom = useCallback(
-    (factor: number, cursor?: Point) => {
+    (factor: number, cursor?: Point, smooth = true) => {
       onMove();
       const anchor = cursor ?? { x: size.width / 2, y: size.height / 2 };
-      move(gesture(current.current, anchor, anchor, factor, size, layout), !cursor);
+      const base = zoomGoal.current?.to ?? current.current;
+      move(gesture(base, anchor, anchor, factor, size, layout), smooth, true);
     },
     [size, layout, move, onMove],
   );
@@ -126,15 +159,22 @@ export function useMapCamera(
     if (!el) return;
     const wheel = (event: WheelEvent) => {
       event.preventDefault();
-      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : 1);
-      zoom(Math.exp(-Math.max(-200, Math.min(200, delta)) * 0.0017), {
-        x: event.clientX,
-        y: event.clientY,
-      });
+      if (!event.deltaY) return;
+      const delta =
+        event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? size.height : 1);
+      const detent = !event.ctrlKey && (event.deltaMode !== 0 || Math.abs(delta) >= 90);
+      zoom(
+        Math.exp(-Math.max(-200, Math.min(200, delta)) * 0.0017),
+        {
+          x: event.clientX,
+          y: event.clientY,
+        },
+        detent,
+      );
     };
     el.addEventListener("wheel", wheel, { passive: false });
     return () => el.removeEventListener("wheel", wheel);
-  }, [zoom, stage]);
+  }, [zoom, stage, size.height]);
 
   const cancel = (event: Pointer) => {
     if (!pointers.current.delete(event.pointerId)) return;
@@ -144,6 +184,7 @@ export function useMapCamera(
   const bindings = {
     onPointerDown(event: Pointer) {
       if (event.button !== 0 || pointers.current.size >= 2) return;
+      if (direct.current) setCamera(current.current);
       stop();
       event.currentTarget.setPointerCapture(event.pointerId);
       const start = { x: event.clientX, y: event.clientY };

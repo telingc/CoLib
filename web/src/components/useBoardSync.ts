@@ -116,8 +116,12 @@ export function useBoardSync(
             old?.version === release?.version && old?.url === release?.url ? old : release,
           );
         setOffline(false);
-        if (delta.inbox.items && inboxRef.current === inboxAtStart) saveInbox(delta.inbox);
         if (current.current !== initial) return;
+        const replaced = !!initial?.revision && initial.revision.epoch !== delta.revision.epoch;
+        if (replaced) {
+          seenRequest.current++;
+          saveInbox(delta.inbox.items ? delta.inbox : empty);
+        } else if (delta.inbox.items && inboxRef.current === inboxAtStart) saveInbox(delta.inbox);
         if (delta.patch) {
           const { mode: _mode, ...patch } = delta.patch;
           // Keep the shape of the current screen, including its deep link.
@@ -126,14 +130,14 @@ export function useBoardSync(
             old !== initial
               ? old
               : ({
-                  ...old,
+                  ...(replaced ? {} : old),
                   ...patch,
                   mode: old?.mode ?? "overview",
                   revision: delta.revision,
                 } as DashboardData),
           );
         }
-        if (!document.hidden) navigate.current(delta.focus ?? null);
+        if (!document.hidden && !replaced) navigate.current(delta.focus ?? null);
       } catch {
         failures++;
         if (!disposed && (manual || failures > 1)) setOffline(true);

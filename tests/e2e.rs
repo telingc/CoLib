@@ -255,6 +255,48 @@ fn test_sqlite_wiki_graph_index_locate_and_gaps() {
 }
 
 #[test]
+fn dashboard_uses_wiki_edits_not_source_age_and_preserves_same_day_order() {
+    let tmp = TempDir::new().unwrap();
+    let vault = tmp.path().join("vault");
+    init_vault(&vault).unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let write = |slug: &str, day: &str, text: &str| {
+        fs::write(
+            vault.join(format!("wiki/{slug}.md")),
+            format!("---\nupdated: \"{day}\"\nsources: [raw/xavier/2020/2020-01-01-old.md]\n---\n# {slug}\n{text}\n[[field]]"),
+        )
+        .unwrap()
+    };
+    let snapshot = |db: &Db| {
+        rebuild_derived_files(&vault, db)
+            .unwrap()
+            .graph
+            .nodes
+            .into_iter()
+            .map(|n| (n.slug.clone().unwrap(), n))
+            .collect::<std::collections::HashMap<_, _>>()
+    };
+    write("first", "2026-12-17", "初版");
+    let first = snapshot(&db);
+    assert_eq!(first["first"].created_at.as_deref(), Some("2020-01-01"));
+    assert_eq!(first["first"].updated_at.as_deref(), Some("2026-12-17"));
+    write("second", "2026-12-17", "新笔记");
+    let second = snapshot(&db);
+    assert!(second["second"].revision > second["first"].revision);
+    assert_eq!(second["field"].revision, second["second"].revision);
+    write("first", "2026-12-17", "再版");
+    let edited = snapshot(&db);
+    assert!(edited["first"].revision > edited["second"].revision);
+    assert_eq!(edited["first"].revision, edited["field"].revision);
+    write("older", "2025-04-01", "较早的引用");
+    let restored = snapshot(&Db::open_in_memory().unwrap());
+    assert_eq!(restored["first"].revision, edited["first"].revision);
+    assert_eq!(restored["second"].revision, second["second"].revision);
+    assert_eq!(restored["field"].revision, edited["first"].revision);
+    assert_eq!(restored["field"].updated_at.as_deref(), Some("2026-12-17"));
+}
+
+#[test]
 fn test_dashboard_gap_aliases_preserve_links_and_replace_with_real_title() {
     let tmp = TempDir::new().unwrap();
     let vault = tmp.path().join("vault");
@@ -1716,7 +1758,8 @@ fn test_export_antigravity_plugin_bundle() {
     let manifest: Value =
         serde_json::from_str(&fs::read_to_string(plugin_dir.join("plugin.json")).unwrap()).unwrap();
     assert_eq!(manifest["name"], "colib");
-    assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+    // A server-only dashboard update keeps the signed client release.
+    assert_eq!(manifest["version"], colib::CLIENT_VERSION);
     assert_eq!(manifest["logo"], "assets/logo.svg");
     assert!(plugin_dir.join("assets").join("logo.svg").is_file());
     assert!(plugin_dir.join("rules").join("AGENTS.md").is_file());

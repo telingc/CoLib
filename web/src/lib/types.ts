@@ -81,6 +81,8 @@ export interface DashboardGraphNode {
   citation?: string | null;
   meta?: string | null;
   created_at?: string | null;
+  updated_at?: string | null;
+  revision?: number;
   active_dates?: string[];
 }
 
@@ -131,6 +133,19 @@ export interface DashboardData {
   can_manage_bounties?: boolean;
   graph?: DashboardGraph;
 }
+
+// Production panels and incomplete Pages exports must never show demo
+// notes. The offline demos provide their own fixtures through a mock host.
+export const EMPTY_DASHBOARD: DashboardData = {
+  schema_version: 3,
+  today: "",
+  members: [],
+  books: [],
+  heatmap: [],
+  activities: [],
+  bounties: [],
+  graph: { nodes: [], edges: [] },
+};
 
 export interface PolishedNoteView {
   slug?: string;

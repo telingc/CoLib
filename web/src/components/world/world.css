@@ -87,6 +87,10 @@ html:has(.world-root) {
   background: var(--map-paper);
   border: 1px solid var(--map-stroke);
   border-radius: 8px;
+  transition:
+    color 130ms ease-out,
+    background-color 130ms ease-out,
+    box-shadow 130ms ease-out;
 }
 .world-landmark[data-side] .world-label {
   top: 50%;
@@ -233,7 +237,8 @@ html:has(.world-root) {
   scroll-snap-align: start;
   transition:
     background-color 140ms ease,
-    box-shadow 140ms ease;
+    box-shadow 140ms ease,
+    scale 115ms ease;
 }
 .world-member-dot {
   width: 8px;
@@ -269,12 +274,12 @@ html:has(.world-root) {
   }
 }
 .world-drawer {
-  animation: drawer-in 200ms ease-out;
+  animation: drawer-in 180ms cubic-bezier(0.2, 0.72, 0.28, 1);
 }
 @keyframes drawer-in {
   from {
     opacity: 0;
-    transform: translateX(20px);
+    transform: translateX(12px);
   }
 }
 @container (max-width: 639px) {

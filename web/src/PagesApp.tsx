@@ -11,21 +11,20 @@ import { LibraryCard } from "@/components/LibraryCard";
 import { PixelWorldExplore } from "@/components/PixelWorldExplore";
 import { Button } from "@/components/ui/button";
 import { useGraphLayout } from "@/components/useGraphLayout";
-import { FALLBACK_DASHBOARD } from "@/lib/sampleData";
-import { type DashboardData, type DashboardMember } from "@/lib/types";
+import { EMPTY_DASHBOARD, type DashboardData, type DashboardMember } from "@/lib/types";
 
 function readEmbeddedDashboard(): DashboardData {
   const el = document.getElementById("colib-data");
-  if (!el || !el.textContent) return FALLBACK_DASHBOARD;
+  if (!el || !el.textContent) return EMPTY_DASHBOARD;
   try {
     const parsed = JSON.parse(el.textContent) as Partial<DashboardData>;
     if (parsed && Array.isArray(parsed.heatmap) && Array.isArray(parsed.members)) {
       return parsed as DashboardData;
     }
   } catch {
-    // Fallback to preview data
+    // Invalid or unpopulated template. Keep the production board empty.
   }
-  return FALLBACK_DASHBOARD;
+  return EMPTY_DASHBOARD;
 }
 
 export function PagesApp() {
@@ -89,6 +88,13 @@ export function PagesApp() {
       onClose={() => setActiveBountyId(null)}
     />
   );
+  if (data === EMPTY_DASHBOARD) {
+    return (
+      <p role="status" className="p-8 text-center text-sm text-muted-foreground">
+        未能加载看板数据，请刷新页面重试。
+      </p>
+    );
+  }
   if (catalog === "library") {
     return (
       <LibraryFullView

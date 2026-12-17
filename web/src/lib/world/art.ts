@@ -40,6 +40,10 @@ async function decodeAtlas(): Promise<Art> {
         width,
         height,
         draw: (ctx, x, y, w, h) => {
+          if (w === width && h === height) {
+            ctx.drawImage(bitmap, left, top, width, height, x, y, w, h);
+            return;
+          }
           const size = Math.round(h);
           let frame = scales.get(size);
           if (!frame) {

@@ -431,6 +431,26 @@ test("Read-only Pages supports map keyboard navigation without a host", async (t
   await page.getByRole("button", { name: "概念 · 电势" }).waitFor();
 });
 
+test("A standalone panel and an unfilled Pages template never display demonstration data", async (t) => {
+  for (const html of [panel, pages]) {
+    const page = await browser.newPage({ reducedMotion: "reduce" });
+    t.after(() => page.close());
+    await page.route("**/*", (route) =>
+      route.request().url() === origin
+        ? route.fulfill({ contentType: "text/html", body: html })
+        : route.abort(),
+    );
+    await page.goto(origin);
+    await page
+      .getByText(html === pages ? "未能加载看板数据，请刷新页面重试。" : "还没有 Wiki 页面")
+      .waitFor({ timeout: 4000 });
+    assert.equal(
+      await page.locator("[data-node-id], .bounty-tile, [data-library-launcher]").count(),
+      0,
+    );
+  }
+});
+
 function mapFixture(count = 8) {
   const nodes = Array.from({ length: count }, (_, i) => ({
     ...node("wiki-" + i, "示例 " + i, i === count - 1 ? "gap" : "concept"),
@@ -461,6 +481,78 @@ function freezeMapAnimations() {
     return animation;
   };
 }
+
+test("Latest Wiki changes outrank old sources, same-day edits and undated gaps on both surfaces", async (t) => {
+  const nodes = [
+    { ...node("unknown", "未标日期", "gap"), created_at: null, meta: "被 8 篇引用" },
+    { ...node("second", "较早整理"), updated_at: data.today, revision: 1 },
+    { ...node("older", "旧页"), meta: "2026-01-05", created_at: "2025-01-01" },
+    { ...node("first", "刚刚修改"), created_at: "2001-01-02", updated_at: data.today, revision: 2 },
+    { ...node("ref", "新缺口", "gap"), updated_at: data.today, revision: 2 },
+    { ...node("legacy", "旧版缺口", "gap"), active_dates: ["2023-12-11", "2026-12-10"] },
+  ];
+  const { frame, button } = await workspace(
+    t,
+    { ...data, graph: { nodes, edges: [] } },
+    () => null,
+  );
+  const order = [
+    "concept:first",
+    "gap:ref",
+    "concept:second",
+    "gap:legacy",
+    "concept:older",
+    "gap:unknown",
+  ];
+  await frame.locator("[data-node-id]").first().waitFor();
+  assert.deepEqual(
+    await frame.locator("[data-node-id]").evaluateAll((els) => els.map((el) => el.dataset.nodeId)),
+    order,
+  );
+  await button("探索").click();
+  await frame.locator("[data-world-id]").first().waitFor();
+  assert.deepEqual(
+    await frame
+      .locator("[data-world-id]")
+      .evaluateAll((els) =>
+        els.sort((a, b) => a.offsetTop - b.offsetTop).map((el) => el.dataset.worldId),
+      ),
+    order,
+  );
+});
+
+test("The graph stays at the latest row until the user scrolls, then offers a quiet shortcut home", async (t) => {
+  const live = liveHost({ ...liveBoard, graph: mapFixture(105).graph });
+  const { frame, button, wake } = await workspace(t, live.data, live.action);
+  const graph = frame.locator(".graph-canvas");
+  const insert = (slug) =>
+    live.update({
+      graph: {
+        ...live.data.graph,
+        nodes: [
+          { ...node(slug, slug), updated_at: "2026-12-20", revision: live.data.revision.graph },
+          ...live.data.graph.nodes,
+        ],
+      },
+    });
+  insert("newest");
+  await wake();
+  await graph.locator('[data-node-id="concept:newest"][data-row="0"]').waitFor();
+  assert.equal(await graph.evaluate((el) => el.scrollTop), 0);
+  assert.equal(await button("回到最新").count(), 0);
+  await graph.locator('[data-row="0"]').press("End");
+  await graph.locator('[data-row="105"]:focus').waitFor();
+  await button("回到最新").click();
+  await graph.locator('[data-row="0"]').waitFor();
+  assert.equal(await graph.evaluate((el) => el.scrollTop), 0);
+  assert.equal(await button("回到最新").count(), 0);
+  await button("探索").click();
+  insert("latest-again");
+  await wake();
+  await frame.locator('[data-world-id="concept:latest-again"]').waitFor();
+  await button("切回看板").click();
+  assert.equal(await graph.evaluate((el) => el.scrollTop), 0);
+});
 
 test("Map and graph share positions and paths, including the animated handoff", async (t) => {
   const fixture = mapFixture();
@@ -820,6 +912,39 @@ test("A large graph windows rows without losing faraway selections, filters or s
   );
   await input.press("Escape");
   await picked.waitFor();
+  assert.equal(calls.length, 0);
+});
+
+test("Animated wheel bursts accumulate and keep the pointer fixed through the zoom", async (t) => {
+  const { frame, calls } = await workspace(t, { ...mapFixture(30), mode: "explore" }, () => null, {
+    reducedMotion: "no-preference",
+  });
+  const map = frame.locator('.world-root[data-phase="open"]');
+  await map.waitFor();
+  const target = map.locator('[data-world-id="concept:wiki-2"]');
+  const result = await target.evaluate(async (el) => {
+    const mid = () => {
+      const box = el.getBoundingClientRect();
+      return { clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 };
+    };
+    const start = mid();
+    const ratio = () => parseInt(document.querySelector(".world-zoom span").textContent, 10);
+    for (let i = 0; i < 3; i++) {
+      el.dispatchEvent(
+        new WheelEvent("wheel", { ...start, deltaY: -100, bubbles: true, cancelable: true }),
+      );
+    }
+    const samples = [];
+    const end = performance.now() + 600;
+    while (performance.now() < end && ratio() < 167) {
+      await new Promise(requestAnimationFrame);
+      const { clientX, clientY } = mid();
+      samples.push(Math.hypot(clientX - start.clientX, clientY - start.clientY));
+    }
+    return { delta: Math.max(...samples), zoom: ratio() };
+  });
+  assert.equal(result.zoom, Math.round(Math.exp(0.51) * 100));
+  assert.ok(result.delta < 2, "cursor anchor moved by " + result.delta);
   assert.equal(calls.length, 0);
 });
 
@@ -2571,12 +2696,13 @@ function liveHost(start = liveBoard) {
       const inbox = { cursor, unread, ...(cursor === args.inbox_cursor ? {} : { items: notices }) };
       if (name === "app_seen") return inbox;
       const since = args.since;
-      const changed = args.force || since?.board !== board.revision.board;
+      const full = args.force || since?.epoch !== board.revision.epoch;
+      const changed = full || since?.board !== board.revision.board;
       const { mode, revision, graph, bounties, books, ...main } = board;
       const patch = changed ? { ...main } : undefined;
       if (changed) {
         for (const field of ["graph", "bounties", "books"]) {
-          if (args.force || since?.[field] !== revision[field]) patch[field] = board[field];
+          if (full || since?.[field] !== revision[field]) patch[field] = board[field];
         }
       }
       count++;
@@ -2587,6 +2713,33 @@ function liveHost(start = liveBoard) {
     },
   };
 }
+
+test("A new vault epoch drops old documents and search state even when counters repeat", async (t) => {
+  const before = liveHost();
+  const after = liveHost({
+    ...liveBoard,
+    graph: { nodes: [], edges: [] },
+    books: [],
+    bounties: [],
+    latest_receipt: null,
+    heatmap: [],
+    activities: [],
+    revision: { ...initialClock, epoch: "fresh" },
+  });
+  let active = before;
+  const { frame, button, wake } = await workspace(t, before.data, (name, args) =>
+    name === "dashboard" ? note(potential) : active.action(name, args),
+  );
+  await button("概念 · 电势").click();
+  await frame.locator(".note-body").first().waitFor();
+  await frame.getByLabel("查找图谱节点").fill("电");
+  active = after;
+  await wake();
+  await frame.getByText("还没有 Wiki 页面").waitFor();
+  assert.equal(await frame.locator(".note-body, [data-node-id], #graph-results").count(), 0);
+  await frame.getByText("暂无馆藏书籍").waitFor();
+  await frame.getByText("暂无悬赏", { exact: false }).waitFor();
+});
 
 test("Live tab updates the library and events without dropping graph search, drafts or hidden-tab throttling", async (t) => {
   const live = liveHost();

@@ -2,7 +2,7 @@ import { useHoverIntent } from "@/components/useHoverIntent";
 import { useEffect, useLayoutEffect, useMemo, useState, useRef } from "react";
 import { NodeResults, useNodeSearch, useRowWindow } from "@/components/NodeSearch";
 import { nextPoint, visibleRoutes, type GraphLayout } from "@/lib/graphLayout";
-import { Search, X } from "lucide-react";
+import { ArrowUpToLine, Search, X } from "lucide-react";
 import { ContributorDots } from "@/components/ContributorDots";
 import { ExploreButton } from "@/components/ExploreButton";
 import type { DashboardGraphNode, DashboardMember } from "@/lib/types";
@@ -44,6 +44,7 @@ export function KnowledgeGraphCard({
   onEnterExplore,
 }: KnowledgeGraphCardProps) {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [awayFromTop, setAwayFromTop] = useState(false);
   const search = useRef<HTMLInputElement>(null);
 
   const { rows, positioned, svgHeight, width, railSegments, adjacency } = layout;
@@ -66,6 +67,18 @@ export function KnowledgeGraphCard({
     () => visibleRoutes(layout, focusId, start * layout.rowStep, end * layout.rowStep),
     [layout, focusId, start, end],
   );
+  const latest = () => {
+    const el = viewport.current;
+    if (!el) return;
+    preview.cancel();
+    select(null);
+    // Don't render hundreds of intermediate blocks when returning from
+    // deep in the archive. A short trip uses native interruptible scrolling.
+    const animate =
+      el.scrollTop < el.clientHeight * 4 &&
+      !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollTo({ top: 0, behavior: animate ? "smooth" : "instant" });
+  };
   useLayoutEffect(() => {
     if (exploring && query) clear();
   }, [exploring, searching]);
@@ -141,7 +154,28 @@ export function KnowledgeGraphCard({
         </div>
       </div>
       {rows.length === 0 ? (
-        <p className="py-8 text-center text-xs text-muted-foreground">还没有 Wiki 页面</p>
+        <div className="graph-canvas flex min-h-36 flex-col items-center justify-center gap-2 rounded-lg px-3 py-6 text-center text-xs text-muted-foreground">
+          <svg aria-hidden="true" viewBox="0 0 96 32" className="h-8 w-24">
+            <path
+              d="M13 21Q32 -1 48 12T83 19"
+              fill="none"
+              stroke="currentColor"
+              strokeDasharray="2 3"
+            />
+            {[13, 48, 83].map((x, i) => (
+              <circle
+                key={x}
+                cx={x}
+                cy={[21, 12, 19][i]}
+                r={i === 1 ? 6 : 4}
+                stroke="currentColor"
+                className="fill-background"
+              />
+            ))}
+          </svg>
+          <p className="font-medium text-foreground">还没有 Wiki 页面</p>
+          {onInspect && <p>把笔记发给助手，整理成 Wiki 后就会出现在这里。</p>}
+        </div>
       ) : (
         <>
           <div className="flex items-center gap-2 rounded-lg border border-border/60 bg-background px-2.5 focus-within:ring-1 focus-within:ring-ring">
@@ -168,6 +202,17 @@ export function KnowledgeGraphCard({
                 <X className="size-3.5" />
               </button>
             )}
+            {!query && awayFromTop && (
+              <button
+                type="button"
+                aria-label="回到最新"
+                title="回到最新"
+                onClick={latest}
+                className="graph-latest inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2"
+              >
+                <ArrowUpToLine className="size-4" />
+              </button>
+            )}
           </div>
           {searching && (
             <NodeResults
@@ -178,7 +223,10 @@ export function KnowledgeGraphCard({
           <div
             ref={viewport}
             hidden={searching}
-            onScroll={onScroll}
+            onScroll={(event) => {
+              onScroll(event);
+              setAwayFromTop(event.currentTarget.scrollTop >= layout.rowStep * 2);
+            }}
             onKeyDown={(event) => {
               const id = (event.target as HTMLElement).dataset.nodeId;
               if (
@@ -195,11 +243,17 @@ export function KnowledgeGraphCard({
                 onEnterExplore();
                 return;
               }
-              if (!event.key.startsWith("Arrow")) return;
+              if (!event.key.startsWith("Arrow") && event.key !== "Home" && event.key !== "End")
+                return;
               const choices = filterMemberId
                 ? rows.filter((p) => p.node.contributors.includes(filterMemberId))
                 : rows;
-              const next = nextPoint(choices, id, event.key);
+              const next =
+                event.key === "Home"
+                  ? choices[0]
+                  : event.key === "End"
+                    ? choices.at(-1)
+                    : nextPoint(choices, id, event.key);
               if (!next) return;
               event.preventDefault();
               select(next.node.id);
@@ -251,7 +305,7 @@ export function KnowledgeGraphCard({
 
                   const dash = kind === "gap" ? "4 4" : kind === "section" ? "1.5 3" : undefined;
                   const cls = cn(
-                    "pointer-events-none transition-opacity duration-200 ease-out",
+                    "pointer-events-none transition-[opacity,stroke-width] duration-150 ease-out",
                     kind === "gap" ? "graph-gap-link" : "graph-link",
                     touchesFocus || dateHighlight
                       ? "opacity-95"
@@ -293,13 +347,14 @@ export function KnowledgeGraphCard({
                     data-row={row}
                     aria-label={`${gap ? "缺口" : "概念"} · ${node.label}`}
                     aria-pressed={selected}
+                    data-preview={hoveredId === node.id || undefined}
                     style={{ top: y, left: `${(x / width) * 100}%` }}
                     className={cn(
-                      "graph-chip absolute flex h-8 max-w-[32%] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 rounded-lg border bg-background px-2 text-xs shadow-xs transition-[border-color,background-color,opacity] hover:border-foreground/50 focus-visible:ring-2",
+                      "graph-chip absolute flex h-8 max-w-[32%] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 rounded-lg border bg-background px-2 text-xs shadow-xs focus-visible:ring-2",
                       gap && "graph-gap",
                       isHub && "font-semibold",
                       dateMatch && "ring-2 ring-ring/60",
-                      dimmed && !selected && "opacity-45 hover:opacity-65",
+                      dimmed && !selected && "opacity-50",
                     )}
                     {...preview.bind(node.id)}
                     onFocus={(event) => {

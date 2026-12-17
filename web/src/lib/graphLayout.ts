@@ -65,19 +65,36 @@ function edgeWeight(kind: string): number {
   return 1;
 }
 
+function day(value?: string | null) {
+  return value && /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(value) ? value.slice(0, 10) : "";
+}
+
+// Legacy snapshots have the Wiki day in meta and a human-readable reference
+// count for gaps. Never sort a count or an original note's age as an edit.
+function lastDay(node: DashboardGraphNode) {
+  return (
+    day(node.updated_at) ||
+    (node.kind === "concept" && day(node.meta)) ||
+    day(node.active_dates?.at(-1)) ||
+    day(node.created_at)
+  );
+}
+
 // The graph and map share coordinates. Highlighting a member or hovering
 // a node preserves all landmarks and routes.
 export function layoutGraph(graph?: DashboardGraph, compact = false) {
   const wikiNodes = (graph?.nodes ?? []).filter((n) => n.kind === "concept" || n.kind === "gap");
-  const ids = new Set(wikiNodes.map((n) => n.id));
-  const wikiEdges = (graph?.edges ?? []).filter((e) => ids.has(e.source) && ids.has(e.target));
+  const days = new Map(wikiNodes.map((n) => [n.id, lastDay(n)]));
+  const wikiEdges = (graph?.edges ?? []).filter((e) => days.has(e.source) && days.has(e.target));
   const width = compact ? 300 : GRAPH_WIDTH;
-  const sorted = [...wikiNodes].sort((a, b) => {
-    const da = a.created_at || a.meta || "0000-00-00";
-    const db = b.created_at || b.meta || "0000-00-00";
-    if (db !== da) return db.localeCompare(da);
+  const sorted = wikiNodes.sort((a, b) => {
+    const da = days.get(a.id)!;
+    const db = days.get(b.id)!;
+    if (db !== da) return da > db ? -1 : 1;
+    const order = (b.revision ?? 0) - (a.revision ?? 0);
+    if (order) return order;
     if (a.kind !== b.kind) return a.kind === "concept" ? -1 : 1;
-    return a.label.localeCompare(b.label);
+    return a.label.localeCompare(b.label) || a.id.localeCompare(b.id);
   });
 
   const colXs = [width / 6, width / 2, (width * 5) / 6];
@@ -206,14 +223,18 @@ export function verticalShift(before: GraphLayout, after: GraphLayout, y: number
     before.rows.length - 1,
     Math.max(0, Math.round((y - GRAPH_TOP) / before.rowStep)),
   );
+  // An edit can move the exact page under the pointer all the way to the
+  // top. Neighbouring pages give a stable anchor for the reader in that case.
+  const deltas: number[] = [];
   for (const offset of [0, -1, 1, -2, 2]) {
     const point = before.rows[row + offset];
     if (!point) continue;
     const next =
       after.positioned[point.node.id] ?? after.byPath.get(point.node.path?.toLowerCase() ?? "");
-    if (next) return next.y - point.y;
+    if (next) deltas.push(next.y - point.y);
   }
-  return 0;
+  if (deltas.length < 3) return deltas[0] ?? 0;
+  return deltas.sort((a, b) => a - b)[Math.floor(deltas.length / 2)];
 }
 export type GraphRoute = GraphLayout["routes"][number];
 

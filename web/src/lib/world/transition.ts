@@ -46,8 +46,8 @@ export function switchView(
   const animations: Animation[] = [];
   const timing: KeyframeAnimationOptions = {
     direction: closing ? "reverse" : "normal",
-    duration: projected ? (closing ? 350 : 440) : 160,
-    easing: "cubic-bezier(.36,.06,.18,1)",
+    duration: projected ? (closing ? 265 : 335) : 145,
+    easing: closing ? "cubic-bezier(.62,0,.84,.62)" : "cubic-bezier(.16,.38,.28,1)",
     fill: "both",
   };
   const play = (element: Element, frames: Keyframe[]) => {
@@ -85,7 +85,7 @@ export function switchView(
         translate(label, x - bounds.left - bounds.width / 2, y - bounds.top - bounds.height / 2);
     }
     for (const control of root.querySelectorAll("[data-world-control]")) {
-      play(control, [{ opacity: 0 }, { opacity: 0, offset: 0.78 }, { opacity: 1 }]);
+      play(control, [{ opacity: 0 }, { opacity: 0, offset: 0.68 }, { opacity: 1 }]);
     }
   } else {
     play(root, [{ opacity: 0 }, { opacity: 1 }]);

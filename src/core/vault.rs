@@ -49,6 +49,10 @@ pub struct MigrateReport {
 pub struct GraphNode {
     pub path: String,
     pub slug: String,
+    #[serde(default)]
+    pub content_hash: String,
+    #[serde(default)]
+    pub revision: u64,
     pub title: String,
     pub doc_type: String,
     pub links: Vec<String>,
@@ -129,6 +133,10 @@ pub struct DashboardGraphNode {
     pub meta: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub revision: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_dates: Vec<String>,
 }
@@ -1249,11 +1257,31 @@ pub(super) fn rebuild_scanned(
             backlinks_map.entry(target).or_default().insert(&page.path);
         }
     }
+    // A wiki date has day precision. Keep a tie-breaker in the Git snapshot
+    // so reindexing, copying the vault, or touching a file cannot reorder it.
+    // Pages written together share a revision. An old graph starts as one batch.
+    let previous: HashMap<_, _> = load_graph(vault_dir)
+        .map(|g| g.nodes)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|n| (n.slug, (n.content_hash, n.revision)))
+        .collect();
+    let next = previous
+        .values()
+        .map(|(_, rev)| *rev)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
     let nodes: Vec<GraphNode> = scanned
         .iter()
         .map(|p| GraphNode {
             path: p.path.clone(),
             slug: p.slug.clone(),
+            content_hash: p.content_hash.clone(),
+            revision: previous
+                .get(&p.slug)
+                .filter(|(hash, _)| hash == &p.content_hash)
+                .map_or(next, |(_, rev)| *rev),
             title: p.title.clone(),
             doc_type: "concept".to_string(),
             links: p.links.clone(),
@@ -1363,7 +1391,7 @@ pub(super) fn rebuild_scanned(
     }
 
     let today_str = today_date.format("%Y-%m-%d").to_string();
-    let dash_graph = build_dashboard_graph(scanned);
+    let dash_graph = build_dashboard_graph(scanned, &graph.nodes);
 
     let mut dashboard = DashboardData {
         schema_version: 3,
@@ -1660,7 +1688,7 @@ fn extract_date_from_raw_path(rel_path: &str) -> Option<String> {
     None
 }
 
-fn build_dashboard_graph(scanned: &[ScannedWikiPage]) -> DashboardGraph {
+fn build_dashboard_graph(scanned: &[ScannedWikiPage], indexed: &[GraphNode]) -> DashboardGraph {
     let mut nodes: Vec<DashboardGraphNode> = Vec::new();
     let mut edges: Vec<DashboardGraphEdge> = Vec::new();
     let mut seen_edges: HashSet<(String, String, String)> = HashSet::new();
@@ -1690,7 +1718,7 @@ fn build_dashboard_graph(scanned: &[ScannedWikiPage]) -> DashboardGraph {
 
     let mut slug_to_concept = HashMap::with_capacity(scanned.len());
     let mut section_buckets: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for p in scanned {
+    for (p, index) in scanned.iter().zip(indexed) {
         let cid = format!("concept:{}", p.path);
         let citation = p
             .citations
@@ -1706,8 +1734,9 @@ fn build_dashboard_graph(scanned: &[ScannedWikiPage]) -> DashboardGraph {
                 dates_set.insert(dt);
             }
         }
-        if is_valid_iso_date(&p.updated) {
-            dates_set.insert(p.updated.trim().to_string());
+        let updated_at = is_valid_iso_date(&p.updated).then(|| p.updated.trim().to_string());
+        if let Some(date) = &updated_at {
+            dates_set.insert(date.clone());
         }
         let active_dates: Vec<String> = dates_set.into_iter().collect();
         let created_at = active_dates.first().cloned();
@@ -1734,6 +1763,8 @@ fn build_dashboard_graph(scanned: &[ScannedWikiPage]) -> DashboardGraph {
             citation,
             meta: Some(p.updated.clone()),
             created_at,
+            updated_at: updated_at.or_else(|| active_dates.last().cloned()),
+            revision: index.revision,
             active_dates,
         });
     }
@@ -1743,6 +1774,7 @@ fn build_dashboard_graph(scanned: &[ScannedWikiPage]) -> DashboardGraph {
         referencing_cids: Vec<String>,
         contributors: Vec<String>,
         active_dates: BTreeSet<String>,
+        latest: (Option<String>, u64),
     }
     let mut gap_map: BTreeMap<String, GapAcc> = BTreeMap::new();
 
@@ -1760,6 +1792,7 @@ fn build_dashboard_graph(scanned: &[ScannedWikiPage]) -> DashboardGraph {
                     referencing_cids: Vec::new(),
                     contributors: Vec::new(),
                     active_dates: BTreeSet::new(),
+                    latest: (None, 0),
                 });
                 if acc.label.is_none() {
                     acc.label = labels
@@ -1768,6 +1801,11 @@ fn build_dashboard_graph(scanned: &[ScannedWikiPage]) -> DashboardGraph {
                         .map(|s| (*s).to_string());
                 }
                 acc.referencing_cids.push(src.clone());
+                if (concept.updated_at.as_ref(), concept.revision)
+                    > (acc.latest.0.as_ref(), acc.latest.1)
+                {
+                    acc.latest = (concept.updated_at.clone(), concept.revision);
+                }
                 for c in &concept.contributors {
                     if !acc.contributors.contains(c) {
                         acc.contributors.push(c.clone());
@@ -1796,6 +1834,8 @@ fn build_dashboard_graph(scanned: &[ScannedWikiPage]) -> DashboardGraph {
             citation: None,
             meta: Some(format!("被 {} 篇引用", acc.referencing_cids.len())),
             created_at,
+            updated_at: acc.latest.0,
+            revision: acc.latest.1,
             active_dates,
         });
     }

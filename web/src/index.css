@@ -26,11 +26,12 @@
   transition:
     border-color 160ms ease,
     box-shadow 180ms ease,
-    opacity 180ms ease;
+    opacity 180ms ease,
+    scale 120ms ease;
 }
 @media (hover: hover) {
   .panel-interactive:hover {
-    transition-delay: 180ms, 180ms, 0s;
+    transition-delay: 180ms, 180ms, 0s, 0s;
   }
 }
 .panel-interactive:is(:hover, :focus-visible) {
@@ -39,12 +40,49 @@
 }
 
 .graph-canvas {
+  /* useRowWindow anchors the reading position, including distant edits. */
+  overflow-anchor: none;
   background-color: var(--card);
   background-image: radial-gradient(
     color-mix(in oklch, var(--foreground) 10%, transparent) 0.8px,
     transparent 0.9px
   );
   background-size: 14px 14px;
+}
+.graph-chip {
+  transition-property: color, background-color, border-color, opacity, box-shadow, scale;
+  transition-duration: 145ms;
+  transition-timing-function: cubic-bezier(0.2, 0.7, 0.25, 1);
+}
+.graph-chip[data-preview] {
+  box-shadow: var(--raised-elevation);
+  border-color: color-mix(in srgb, var(--foreground) 42%, var(--surface-border));
+}
+.graph-chip[data-preview],
+.graph-chip[aria-pressed="true"] {
+  z-index: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .board-opening {
+    animation: latest-in 130ms 140ms ease-out backwards;
+  }
+  .graph-latest {
+    animation: latest-in 145ms ease-out;
+  }
+  @keyframes latest-in {
+    from {
+      opacity: 0;
+      translate: 0 3px;
+    }
+  }
+  .panel-interactive:active,
+  .graph-chip:active,
+  .world-glass button:active:not(:disabled),
+  [data-explore-trigger]:active {
+    scale: 0.975;
+    transition-duration: 65ms;
+    transition-delay: 0s;
+  }
 }
 
 .contributor-dots > span {
@@ -82,7 +120,8 @@
   z-index: 1;
 }
 @media (prefers-reduced-motion: reduce) {
-  .graph-canvas * {
+  .graph-canvas *,
+  .panel-interactive {
     transition: none !important;
   }
 }
