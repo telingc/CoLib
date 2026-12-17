@@ -77,11 +77,22 @@ export function BountyDetail({
   const owner = entry.solved_by;
   const actor = owner && (memberMap[owner]?.display_name ?? owner);
   const ink = memberInk(author, isDark);
+  const noteTitle = entry.citation.trim().match(/^笔记\s*《([^》]+)》$/u)?.[1].trim();
+  const reference = useMemo<ReaderTarget | undefined>(() => {
+    if (noteTitle) {
+      const matches = data.graph?.nodes.filter(
+        (n) => n.kind === "concept" && n.path && n.label === noteTitle,
+      );
+      if (matches?.length === 1) return { view: "note", path: matches[0].path! };
+      return;
+    }
+    const ref = citedBook(entry.citation, data.books ?? []);
+    if (ref) return { view: "pdf", book_slug: ref.book.id, page: ref.page };
+  }, [noteTitle, entry.citation, data.graph?.nodes, data.books]);
   const related = useMemo(
-    () => suggestedNotes(entry, data.graph?.nodes ?? []),
-    [entry, data.graph],
+    () => suggestedNotes(entry, data.graph?.nodes ?? []).filter((n) => n.label !== noteTitle),
+    [entry, data.graph, noteTitle],
   );
-  const reference = useMemo(() => citedBook(entry.citation, data.books ?? []), [entry, data.books]);
   const answer =
     entry.solution_slug &&
     data.graph?.nodes.find((n) => n.kind === "concept" && n.slug === entry.solution_slug);
@@ -362,20 +373,20 @@ export function BountyDetail({
             )}
             {entry.citation && !["待关联出处", "待补充出处"].includes(entry.citation) && (
               <div className="mt-5 space-y-1.5">
-                <h3 className="text-[11px] font-medium text-muted-foreground">教材出处</h3>
+                <h3 className="text-[11px] font-medium text-muted-foreground">
+                  {noteTitle ? "引用笔记" : "教材出处"}
+                </h3>
                 {reference && renderReader ? (
                   <button
                     className="flex max-w-full items-center gap-1.5 text-left text-sm text-teal-800 hover:underline dark:text-teal-200"
-                    onClick={() =>
-                      setReader({ view: "pdf", book_slug: reference.book.id, page: reference.page })
-                    }
+                    onClick={() => setReader(reference)}
                   >
                     <BookOpen className="size-3.5 shrink-0" />
-                    {entry.citation}
+                    {noteTitle || entry.citation}
                     <ArrowUpRight className="size-3.5 shrink-0" />
                   </button>
                 ) : (
-                  <p className="text-sm">{entry.citation}</p>
+                  <p className="text-sm">{noteTitle || entry.citation}</p>
                 )}
               </div>
             )}

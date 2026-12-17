@@ -1551,6 +1551,33 @@ function bountyHost(compact = false) {
   };
 }
 
+test("An explicit bounty note opens the unique Wiki and never a same-title PDF", async (t) => {
+  const entry = { ...sharedBounty, title: "电势从何而来？", citation: "笔记《电势》" };
+  const initial = { ...tickets(entry), books: [{ id: "book", title: "电势", pages: 20 }] };
+  const { frame, button, calls } = await workspace(t, initial, (name, args) => {
+    if (name === "app_bounty" && args.action === "status") return { bounty: entry };
+    if (name === "dashboard") return note(potential);
+  });
+  await frame.locator('[data-bounty="Q-012"]').click();
+  const dialog = frame.locator("dialog.bounty-dialog");
+  await dialog.getByText("引用笔记").waitFor();
+  await dialog.getByRole("button", { name: "电势", exact: true }).click();
+  await button("笔记详情与操作").waitFor();
+  assert.equal(calls.find((c) => c.name === "dashboard").arguments.path, potential.path);
+  assert.equal(calls.some((c) => c.name === "app_pdf_page"), false);
+});
+
+test("Ambiguous titles in a bounty remain plain text", async (t) => {
+  const entry = { ...sharedBounty, title: "何为实在？", citation: "笔记《电势》" };
+  const view = { ...tickets(entry), books: [{ id: "book", title: "电势", pages: 20 }] };
+  view.graph = { nodes: [potential, node("other", "电势")], edges: [] };
+  const { frame } = await workspace(t, view, () => ({ bounty: entry }));
+  await frame.locator('[data-bounty="Q-012"]').click();
+  const dialog = frame.locator("dialog.bounty-dialog");
+  await dialog.getByText("电势", { exact: true }).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "电势", exact: true }).count(), 0);
+});
+
 test("Only the detail can claim, another member stays after release, and context-only hosts offer a copyable review", async (t) => {
   const sim = bountyHost();
   const { page, frame, button, calls, ui, notify } = await workspace(t, tickets(), sim.tool, {
