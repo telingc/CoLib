@@ -13,6 +13,31 @@ use serde_json::{json, Value};
 // bookmarks readable but advertise a fresh immutable resource per release.
 const PANEL_URI: &str = concat!("ui://colib/v", env!("CARGO_PKG_VERSION"), "/panel.html");
 const LEGACY_PANEL_URI: &str = "ui://colib/panel.html";
+
+// Codex can replay the resource URI stored in a previous thread. Accept only
+// shipped panel addresses, keeping the requested URI in the MCP response.
+// Discovery always advertises PANEL_URI, never these compatibility aliases.
+const PANEL_RELEASES: &[&str] = &[
+    "0.5.0", "0.5.1", "0.6.0", "0.6.1", "0.6.2", "0.6.3", "0.6.4", "0.6.5", "0.6.6",
+];
+
+fn supports_panel(uri: &str) -> bool {
+    matches!(uri, PANEL_URI | LEGACY_PANEL_URI)
+        || uri
+            .strip_prefix("ui://colib/v")
+            .and_then(|s| s.strip_suffix("/panel.html"))
+            .is_some_and(|version| PANEL_RELEASES.contains(&version))
+}
+
+#[test]
+fn current_panel_is_recorded_for_future_upgrades() {
+    assert_eq!(
+        PANEL_RELEASES.last(),
+        Some(&env!("CARGO_PKG_VERSION")),
+        "Append this version to PANEL_RELEASES before shipping it for saved tabs"
+    );
+}
+
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 const SUPPORTED_PROTOCOLS: [&str; 3] = ["2025-03-26", "2025-06-18", "2025-11-25"];
 
@@ -233,7 +258,7 @@ async fn dispatch_method(
             let uri = p["uri"]
                 .as_str()
                 .ok_or((-32602, "missing resource uri".to_string()))?;
-            if !matches!(uri, PANEL_URI | LEGACY_PANEL_URI) {
+            if !supports_panel(uri) {
                 return Err((-32602, format!("unknown resource uri '{uri}'")));
             }
             Ok(panel_resource(&service.config.public_url, uri))
@@ -243,7 +268,7 @@ async fn dispatch_method(
     }
 }
 
-fn panel_resource(base: &str, uri: &str) -> Value {
+fn panel_fields(base: &str) -> Value {
     let origins = crate::core::config::setup_url(base)
         .ok()
         .and_then(|url| {
@@ -253,26 +278,30 @@ fn panel_resource(base: &str, uri: &str) -> Value {
         .into_iter()
         .collect::<Vec<_>>();
     json!({
-        "contents": [{
-            "uri": uri,
-            "mimeType": "text/html;profile=mcp-app",
-            "text": render_mcp_panel_html(),
-            "_meta": {
-                "ui": { "prefersBorder": false, "csp":{"connectDomains":origins} },
-                "openai/ui":{"availableDisplayModes":["fullscreen","inline"],"preferredDisplayMode":"fullscreen"}
-            }
-        }]
+        "mimeType": "text/html;profile=mcp-app",
+        "text": render_mcp_panel_html(),
+        "_meta": {
+            "ui": { "prefersBorder": false, "csp":{"connectDomains":origins} },
+            "openai/ui":{"availableDisplayModes":["fullscreen","inline"],"preferredDisplayMode":"fullscreen"}
+        }
     })
 }
 
+fn panel_resource(base: &str, uri: &str) -> Value {
+    let mut content = panel_fields(base);
+    content["uri"] = uri.into();
+    json!({ "contents": [content] })
+}
+
 /// A single panel read always returns the same immutable HTML. Encode it once
-/// and stream it after the caller-specific JSON-RPC id. Batches, invalid
+/// and stream it after the caller-specific JSON-RPC id and URI. Batches, invalid
 /// requests and other resources follow the standard dispatcher.
 pub(super) fn panel_reply_parts(body: &Value, base: &str) -> Option<(String, &'static [u8])> {
-    if body.get("method")? != "resources/read"
-        || body.get("jsonrpc")? != "2.0"
-        || body.get("params")?.get("uri")? != PANEL_URI
-    {
+    if body.get("method")? != "resources/read" || body.get("jsonrpc")? != "2.0" {
+        return None;
+    }
+    let uri = body.get("params")?.get("uri")?;
+    if !supports_panel(uri.as_str()?) {
         return None;
     }
     let id = body.get("id")?;
@@ -281,16 +310,16 @@ pub(super) fn panel_reply_parts(body: &Value, base: &str) -> Option<(String, &'s
     }
     static SUFFIX: std::sync::OnceLock<(String, Vec<u8>)> = std::sync::OnceLock::new();
     let (origin, suffix) = SUFFIX.get_or_init(|| {
-        let mut bytes =
-            serde_json::to_vec(&panel_resource(base, PANEL_URI)).expect("JSON panel resource");
-        bytes.push(b'}');
+        let mut bytes = serde_json::to_vec(&panel_fields(base)).expect("JSON panel fields");
+        bytes.extend_from_slice(b"]}}");
         (base.to_owned(), bytes)
     });
     if base != origin {
         return None;
     }
-    // Value::Display encodes and escapes the id, including quotes and Unicode.
-    Some((format!(r#"{{"jsonrpc":"2.0","id":{id},"result":"#), suffix))
+    // Prefix the object with its URI. Both values use serde's JSON escaping.
+    let prefix = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"contents":[{{"uri":{uri},"#);
+    Some((prefix, suffix.strip_prefix(b"{")?))
 }
 
 fn list_tools(is_admin: bool) -> Vec<Value> {

@@ -107,7 +107,8 @@ function World({
   const { bind: previewNode, cancel: cancelPreview } = useHoverIntent(setHover, !drawerId);
   const focus = selected ?? eligible(hover);
   const drawer = drawerId ? layout.positioned[drawerId] : undefined;
-  const drawerWidth = drawer && size.width >= 960 ? 472 : 0;
+  const paneWidth = Math.max(472, Math.min(700, Math.round(size.width * 0.35)));
+  const drawerWidth = drawer && size.width >= 960 ? paneWidth : 0;
   const current =
     drawer?.node.kind === "concept" &&
     selected &&
@@ -267,12 +268,12 @@ function World({
     if (size.width >= 960) {
       // Only move a landmark if the reading pane would cover it.
       if (
-        screen.x > size.width - 550 ||
+        screen.x > size.width - paneWidth - 78 ||
         screen.x < 70 ||
         screen.y < 105 ||
         screen.y > size.height - 136
       ) {
-        move({ x: point.x + 236 / camera.scale, y: point.y, scale: camera.scale });
+        move({ x: point.x + paneWidth / (2 * camera.scale), y: point.y, scale: camera.scale });
       }
     } else if (
       screen.x < 48 ||
@@ -370,6 +371,7 @@ function World({
       role="dialog"
       aria-modal="true"
       aria-label="探索"
+      style={{ "--drawer-limit": paneWidth - 24 + "px" } as React.CSSProperties}
       className="world-root fixed inset-0 z-40 overflow-hidden bg-card text-foreground select-none"
     >
       <div

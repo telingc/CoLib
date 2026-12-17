@@ -165,7 +165,7 @@ export function BountiesCard({
   );
 
   return (
-    <section aria-label="问题悬赏" className="@container min-w-0 space-y-2">
+    <section aria-label="问题悬赏" className="bounty-overview @container min-w-0 space-y-2">
       <h2 className="text-sm font-semibold">问题悬赏</h2>
       {top.length === 0 ? (
         <button

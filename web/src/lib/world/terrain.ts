@@ -1,12 +1,7 @@
-import {
-  GRAPH_TOP,
-  GRAPH_WIDTH,
-  routeGuide,
-  visibleRoutes,
-  type GraphLayout,
-} from "../graphLayout";
+import { GRAPH_TOP, GRAPH_WIDTH, visibleRoutes, type GraphLayout } from "../graphLayout";
 import { seed, type Art } from "./art";
 import { paintScenery } from "./scenery";
+import { createTrails, ROAD_PAD, Surface } from "./trails";
 
 // In graph coordinates. Keep a handful of horizontal strips, never a bitmap
 // as tall as the vault. Adjacent strips sample the same world noise and trees.
@@ -227,9 +222,47 @@ function fields(layout: GraphLayout, top: number) {
   return { height, grass, climate, relief, points, stride };
 }
 
+// A trail may need to inspect the next band before it is painted. Share the
+// coarse fields with the rasterizer. Surveying a road never draws a canvas.
+function terrainSurvey(layout: GraphLayout) {
+  const cache = new Map<number, ReturnType<typeof fields>>();
+  function field(top: number) {
+    let grid = cache.get(top);
+    if (!grid) {
+      grid = fields(layout, top);
+      cache.set(top, grid);
+      if (cache.size > CACHE_SIZE + 4) cache.delete(cache.keys().next().value!);
+    }
+    return grid;
+  }
+  function survey(x: number, y: number) {
+    if (x < LEFT || x >= layout.width - LEFT) return Surface.Water;
+    const top = Math.floor(y / BAND) * BAND;
+    const { height, relief, stride } = field(top);
+    const index = Math.round((x - LEFT) / CELL) + Math.round((y - top + PAD) / CELL) * stride;
+    const h = height[index];
+    if (h < 0.018) return Surface.Water;
+    if (h > 0.24 && relief[index] >= RIDGE) return Surface.Ridge;
+    const high = h > 0.16 && relief[index] >= PLATEAU;
+    // Southern faces project down onto lower ground. Prefer a route over a
+    // nearby saddle, keeping the exact per-pixel test for the final brush.
+    for (let j = 1; j <= 3; j++) {
+      const above = index - j * stride;
+      if (height[above] > 0.24 && relief[above] >= RIDGE) return Surface.Face;
+      if (!high && j < 3 && height[above] > 0.16 && relief[above] >= PLATEAU) return Surface.Face;
+    }
+    return high ? Surface.Plateau : h < 0.11 ? Surface.Shore : Surface.Plain;
+  }
+  return { field, survey };
+}
+
 // One work surface per scene. Narrow maps only rasterize the three compact
 // lanes and their shoreline. All strips retain the same world-space origin.
-function createGround(layout: GraphLayout, dark: boolean) {
+function createGround(
+  layout: GraphLayout,
+  dark: boolean,
+  field: ReturnType<typeof terrainSurvey>["field"],
+) {
   const width = layout.width - 2 * LEFT;
   const palette = dark ? night : day;
   const pixels = palette.map((hex) => {
@@ -248,7 +281,8 @@ function createGround(layout: GraphLayout, dark: boolean) {
   const rim = new Int16Array(width);
   const drop = new Uint8Array(width);
   return (top: number) => {
-    const { height, grass, climate, relief, points, stride } = fields(layout, top);
+    const { height, grass, climate, relief, points, stride } = field(top);
+    const surfaces = new Uint8Array(width * BAND);
     rgba.fill(0);
     rim.fill(-MAX_DROP - 1);
     drop.fill(0);
@@ -296,6 +330,15 @@ function createGround(layout: GraphLayout, dark: boolean) {
           drop[col] = summit ? 10 + Math.floor(g * 4) : 3 + Math.floor(g * 6);
         }
         if (row < 0) continue;
+        surfaces[row * width + col] = inShadow
+          ? Surface.Face
+          : h < 0
+            ? Surface.Water
+            : summit
+              ? Surface.Ridge
+              : high
+                ? Surface.Plateau
+                : Surface.Plain;
         let color = 0;
         if (inShadow) {
           const facet = random(Math.floor((x + (y >> 3)) / 5), Math.floor(y / 23));
@@ -337,19 +380,24 @@ function createGround(layout: GraphLayout, dark: boolean) {
         rgba[row * width + col] = color ? pixels[color] : 0;
       }
     }
-    return { data, height, grass, climate, relief, points, stride };
+    return { data, height, grass, climate, relief, points, stride, surfaces };
   };
 }
 
 // A coarse summed-area mask covers exactly the same paths as the road brush.
 // Tree and scenery clearance is constant time even at a busy junction.
-function clearance(layout: GraphLayout, top: number, stride: number) {
+function clearance(
+  layout: GraphLayout,
+  top: number,
+  stride: number,
+  trails: ReturnType<typeof createTrails>,
+) {
   const minY = top - PAD;
   const maxY = top + BAND + PAD;
   const rows = (maxY - minY) / CELL + 1;
   const mask = new Uint16Array(stride * rows);
-  for (const route of visibleRoutes(layout, null, minY, maxY)) {
-    const path = routeGuide(route);
+  const routes = visibleRoutes(layout, null, minY - ROAD_PAD, maxY + ROAD_PAD);
+  for (const { points: path } of routes.flatMap((route) => trails(route, minY, maxY))) {
     for (let i = 1; i < path.length; i++) {
       const a = path[i - 1],
         b = path[i];
@@ -392,8 +440,9 @@ function makeBand(
   dark: boolean,
   art: Art,
   ground: ReturnType<typeof createGround>,
+  trails: ReturnType<typeof createTrails>,
 ) {
-  const { data, height, grass, climate, relief, points, stride } = ground(top);
+  const { data, height, grass, climate, relief, points, stride, surfaces } = ground(top);
   const width = data.width;
   const strip = document.createElement("canvas");
   strip.width = width;
@@ -402,7 +451,7 @@ function makeBand(
   ctx.imageSmoothingEnabled = false;
   ctx.putImageData(data, 0, 0);
   ctx.translate(-LEFT, -top);
-  const clear = clearance(layout, top, stride);
+  const clear = clearance(layout, top, stride, trails);
   const elevation = (x: number, y: number) => sample(height, x - LEFT, y - top + PAD, stride);
   const grassLight = dark ? "#73a47a" : "#dcf37a";
   const grassShade = dark ? "#23554f" : "#6caf49";
@@ -520,33 +569,29 @@ function makeBand(
       sprite.draw(ctx, x - Math.round(w / 2), y - Math.round(size), w, Math.round(size));
     }
   }
-  return { strip, height };
+  return { strip, surfaces };
 }
 
 export function createTerrain(layout: GraphLayout, dark: boolean, art: Art) {
   const cache = new Map<number, ReturnType<typeof makeBand>>();
-  // Reuse the height fields already computed for the visible shores. Looking up
-  // a road must never allocate terrain for a distant end of a long connection.
-  const onScreen = new Map<number, Float32Array>();
-  function elevation(x: number, y: number) {
+  const { field, survey } = terrainSurvey(layout);
+  const trails = createTrails(layout, survey);
+  const onScreen = new Map<number, Uint8Array>();
+  function surface(x: number, y: number): Surface {
     const index = Math.floor(y / BAND);
-    const height = onScreen.get(index);
-    if (!height || x < LEFT || x >= layout.width - LEFT) return -1;
-    return sample(
-      height,
-      Math.floor(x - LEFT),
-      Math.floor(y - index * BAND + PAD),
-      (layout.width - 2 * LEFT) / CELL + 1,
-    );
+    const cells = onScreen.get(index);
+    if (!cells) return survey(x, y);
+    if (x < LEFT || x >= layout.width - LEFT) return Surface.Water;
+    return cells[Math.floor(y - index * BAND) * (layout.width - 2 * LEFT) + Math.floor(x - LEFT)];
   }
-  const ground = createGround(layout, dark);
+  const ground = createGround(layout, dark, field);
   const last = Math.floor((layout.svgHeight + 140) / BAND);
   let min = 0,
     max = 0;
   let cancelIdle: (() => void) | undefined;
 
   function band(index: number) {
-    const strip = cache.get(index) ?? makeBand(layout, index * BAND, dark, art, ground);
+    const strip = cache.get(index) ?? makeBand(layout, index * BAND, dark, art, ground, trails);
     cache.delete(index);
     cache.set(index, strip);
     if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
@@ -595,14 +640,21 @@ export function createTerrain(layout: GraphLayout, dark: boolean, art: Art) {
     range(minY, maxY);
     onScreen.clear();
     for (let i = min; i <= max; i++) {
-      const { strip, height } = band(i);
-      onScreen.set(i, height);
+      const { strip, surfaces } = band(i);
+      onScreen.set(i, surfaces);
       ctx.drawImage(strip, LEFT, i * BAND);
     }
     if (min <= max && max - min + 3 <= CACHE_SIZE) prefetch([max + 1, min - 1]);
   }
 
-  return { draw, prepare, pause, elevation, extent: () => [min * BAND, (max + 1) * BAND] as const };
+  return {
+    draw,
+    prepare,
+    pause,
+    surface,
+    trails,
+    extent: () => [min * BAND, (max + 1) * BAND] as const,
+  };
 }
 
 // Repeated in world space, including beyond the end of the graph.

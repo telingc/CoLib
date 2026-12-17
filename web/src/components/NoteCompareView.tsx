@@ -318,6 +318,18 @@ export function NoteCompareView({
   }, [polished]);
 
   const title = polished?.title || rawSources[0]?.title || "笔记";
+  const sourceChoice = activeSource && (
+    <SourceChoice
+      sources={rawSources}
+      active={activeSource}
+      members={members}
+      dark={isDark}
+      onChange={(path) => {
+        place.source = path;
+        setSourcePath(path);
+      }}
+    />
+  );
   const downloadWiki = polished
     ? () =>
         downloadMarkdownFile(
@@ -384,6 +396,7 @@ export function NoteCompareView({
     <div
       ref={reader}
       data-compare={compare}
+      data-version={tab}
       className={cn("note-reader mx-auto w-full min-w-0 self-stretch", !compare && "max-w-4xl")}
     >
       <div className="flex min-w-0 items-start">
@@ -474,7 +487,9 @@ export function NoteCompareView({
           </div>
         )}
 
-        <div className={cn("grid min-w-0 grid-cols-1 gap-4", compare && "grid-cols-2")}>
+        <div
+          className={cn("note-columns grid min-w-0 grid-cols-1 gap-4", compare && "grid-cols-2")}
+        >
           {polished && (
             <TabsContent
               forceMount
@@ -495,9 +510,11 @@ export function NoteCompareView({
                 onWiki={openWiki}
                 onOpenExternal={onOpenExternal}
                 toolbar={
-                  citations[0] && (
+                  citations[0] ? (
                     <CitationLink compact citation={citations[0]} openBook={onOpenPdf} />
-                  )
+                  ) : rawSources.length === 1 ? (
+                    sourceChoice
+                  ) : null
                 }
               />
             </TabsContent>
@@ -514,18 +531,7 @@ export function NoteCompareView({
                 place={place}
                 onWiki={openWiki}
                 onOpenExternal={onOpenExternal}
-                toolbar={
-                  <SourceChoice
-                    sources={rawSources}
-                    active={activeSource}
-                    members={members}
-                    dark={isDark}
-                    onChange={(path) => {
-                      place.source = path;
-                      setSourcePath(path);
-                    }}
-                  />
-                }
+                toolbar={sourceChoice}
                 placeholder={
                   raw?.error ? (
                     <div

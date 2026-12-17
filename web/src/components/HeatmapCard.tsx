@@ -76,7 +76,7 @@ export function HeatmapCard({
     <section
       aria-label="共学热力图"
       className={cn(
-        "panel-surface @container min-w-0 rounded-xl border",
+        "study-card panel-surface @container min-w-0 rounded-xl border",
         compact ? "space-y-2.5 p-3" : "space-y-3 p-4",
       )}
     >
@@ -95,7 +95,7 @@ export function HeatmapCard({
         onPreview={onHoverMember}
       />
 
-      <div className="min-w-0">
+      <div className="study-calendar min-w-0">
         <HeatmapGrid
           heatmap={heatmap}
           memberMap={memberMap}
@@ -108,10 +108,10 @@ export function HeatmapCard({
         />
       </div>
 
-      {/* Fixed-height scrollable chronological activity window */}
+      {/* Desktop uses the spare space next to or below the fixed-size calendar. */}
       <div
         ref={feedRef}
-        className="relative h-[136px] overflow-y-auto rounded-lg bg-muted/40 p-1.5"
+        className="study-feed relative h-[136px] overflow-y-auto rounded-lg bg-muted/40 p-1.5"
       >
         {feedItems.length === 0 ? (
           <div className="flex h-full items-center justify-center text-xs text-muted-foreground">

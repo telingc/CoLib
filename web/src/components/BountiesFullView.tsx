@@ -106,7 +106,7 @@ export function BountiesFullView({
   }, [onBack, showComposer, filtering, query]);
 
   return (
-    <main className="mx-auto min-h-screen max-w-6xl space-y-3 px-3 pt-3 pb-6 sm:space-y-5 sm:px-6 sm:pt-7">
+    <main className="bounties-full mx-auto min-h-screen space-y-3 px-3 pt-3 pb-6 sm:space-y-5 sm:px-6 sm:pt-7">
       <header className="flex flex-wrap items-center gap-2 sm:gap-3 max-sm:[&>div]:order-last">
         <Button variant="ghost" size="icon-sm" aria-label="返回" title="返回看板" onClick={onBack}>
           <ArrowLeft />
@@ -217,7 +217,7 @@ export function BountiesFullView({
           </div>
         )}
         {visible.length ? (
-          <div className="grid gap-3 min-[550px]:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+          <div className="grid gap-3 min-[550px]:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 min-[1820px]:grid-cols-6">
             {visible.map(({ item }) => (
               <BountyTile
                 key={item.id}

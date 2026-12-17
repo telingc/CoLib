@@ -85,7 +85,9 @@ function lastDay(node: DashboardGraphNode) {
 export function layoutGraph(graph?: DashboardGraph, compact = false) {
   const wikiNodes = (graph?.nodes ?? []).filter((n) => n.kind === "concept" || n.kind === "gap");
   const days = new Map(wikiNodes.map((n) => [n.id, lastDay(n)]));
-  const wikiEdges = (graph?.edges ?? []).filter((e) => days.has(e.source) && days.has(e.target));
+  const wikiEdges = (graph?.edges ?? []).filter(
+    (e) => e.source !== e.target && days.has(e.source) && days.has(e.target),
+  );
   const width = compact ? 300 : GRAPH_WIDTH;
   const sorted = wikiNodes.sort((a, b) => {
     const da = days.get(a.id)!;
@@ -295,8 +297,7 @@ export function nextPoint(points: PositionedNode[], id: string | null, key: stri
   return points[(index + step + points.length) % points.length];
 }
 
-// Sample the same cubic, straight and bypass paths used by the graph. The
-// centreline still uses route.d. These points orient stones and planks along it.
+// The terrain planner starts with the graph's cubic, straight or bypass curve.
 export function routeGuide(route: GraphRoute) {
   const { from, to, bypass } = route;
   const guide = [{ x: from.x, y: from.y }];

@@ -44,7 +44,7 @@ export interface Volume {
   recent: number;
 }
 
-export function useShelf({ books, memberMap, viewerId }: LibraryProps, preview = false) {
+export function useShelf({ books, memberMap, viewerId }: LibraryProps, limit = 0) {
   const positions = useBookmarks(viewerId);
   return useMemo(() => {
     const recent = new Map([...positions.keys()].map((id, i) => [id, i]));
@@ -58,24 +58,23 @@ export function useShelf({ books, memberMap, viewerId }: LibraryProps, preview =
           ? last.page
           : undefined;
       const rank = page ? recent.get(book.id)! : Infinity;
-      // The main dashboard needs only the first three by recency. Avoid
-      // constructing a searchable index or sorting the library for a preview.
+      // Retain only the books that fit in the preview, even with a large library.
+      const tail = limit && items.length === limit ? items[limit - 1] : undefined;
       if (
-        preview &&
-        items.length === 3 &&
-        rank >= items[2].recent &&
-        (rank !== items[2].recent || (book.updated || "") <= (items[2].book.updated || ""))
+        tail &&
+        (rank > tail.recent ||
+          (rank === tail.recent && (book.updated || "") <= (tail.book.updated || "")))
       )
         continue;
       const uploader = memberMap[book.uploader_id]?.display_name || book.uploader_id;
       items.push({ book, uploader, format: category(book), page, recent: rank });
-      if (preview) {
+      if (limit) {
         items.sort(readingOrder);
-        if (items.length > 3) items.pop();
+        if (items.length > limit) items.pop();
       }
     }
     return items;
-  }, [positions, memberMap, books, preview]);
+  }, [positions, memberMap, books, limit]);
 }
 
 export const readingOrder = (a: Volume, b: Volume) =>

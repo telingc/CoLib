@@ -1,0 +1,196 @@
+import { GRAPH_TOP, routeGuide, type GraphLayout, type GraphRoute } from "../graphLayout";
+import type { Point } from "./camera";
+
+// Align the search corridor with the graph. Each station can move sideways
+// by up to 42 units. The extra margin covers the gate and the road shoulder.
+const STEP = 8;
+const LANES = 7;
+const PITCH = 6;
+export const ROAD_PAD = 60;
+
+export const enum Surface {
+  Water,
+  Shore,
+  Plain,
+  Plateau,
+  Ridge,
+  Face,
+}
+export type Survey = (x: number, y: number) => Surface;
+export interface Trail {
+  points: Point[];
+  top: number;
+  bottom: number;
+}
+
+// Keep anchors in the same place regardless of which Wiki linked to which.
+// Roads meet at the front of buildings, curving around the lower one's roof.
+function approaches(route: GraphRoute) {
+  const guide = routeGuide(route);
+  const lower = guide.at(-1)!;
+  const door = route.to;
+  const side = Math.sign(guide[0].x - lower.x || route.bypass?.offset || (door.col === 0 ? -1 : 1));
+  const reach = door.isHub ? 28 : 19;
+  const points = guide.filter(
+    (p, i) => i === 0 || Math.hypot(p.x - lower.x, p.y - lower.y) > reach + 12,
+  );
+  for (const p of points) p.y += 10;
+  if (Math.abs(points.at(-1)!.x - lower.x) < reach) {
+    points.push({ x: lower.x + reach * side, y: lower.y - 11 });
+  }
+  points.push({ x: lower.x + reach * side, y: lower.y + 11 });
+  return points;
+}
+
+function sliceGuide(guide: Point[], top: number, bottom: number) {
+  const result: Point[] = [];
+  for (let i = 1; i < guide.length; i++) {
+    const a = guide[i - 1],
+      b = guide[i];
+    if (b.y <= top || a.y >= bottom) continue;
+    const at = (y: number) => ({ x: a.x + ((b.x - a.x) * (y - a.y)) / (b.y - a.y), y });
+    if (!result.length) result.push(a.y < top ? at(top) : a);
+    result.push(b.y > bottom ? at(bottom) : b);
+  }
+  return result;
+}
+
+const distance = (a: Point, b: Point) => Math.hypot(b.y - a.y, b.x - a.x);
+
+// Dynamic programming on a narrow strip around the original centreline.
+// A small bend costs less than following a cliff, fording a bay or crossing
+// a third building. Only a short flight of steps is needed at a forced pass.
+function plan(layout: GraphLayout, route: GraphRoute, guide: Point[], survey: Survey) {
+  const start = guide[0],
+    end = guide.at(-1)!;
+  const length = [0];
+  for (let i = 1; i < guide.length; i++) {
+    length.push(length[i - 1] + distance(guide[i - 1], guide[i]));
+  }
+  const total = length.at(-1)!;
+  const count = Math.max(1, Math.ceil(total / STEP));
+  const nx = (start.y - end.y) / distance(start, end);
+  const ny = (end.x - start.x) / distance(start, end);
+  const stride = LANES * 2 + 1;
+  const parents = new Uint8Array((count + 1) * stride);
+  const levels = new Uint8Array(parents.length);
+  const score = new Float32Array(parents.length).fill(Infinity);
+  const line: Point[] = [start];
+  score[LANES] = 0;
+  levels[LANES] = survey(start.x, start.y);
+  for (let i = 1, j = 1; i <= count; i++) {
+    const s = (i * total) / count;
+    while (j < guide.length - 1 && length[j] < s) j++;
+    const a = guide[j - 1],
+      b = guide[j];
+    const u = (s - length[j - 1]) / (length[j] - length[j - 1] || 1);
+    const point = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+    line.push(point);
+    const span = Math.min(LANES, i, count - i);
+    for (let lane = LANES - span; lane <= LANES + span; lane++) {
+      const d = (lane - LANES) * PITCH;
+      const x = point.x + nx * d,
+        y = point.y + ny * d;
+      const k = i * stride + lane;
+      const level = survey(x, y);
+      levels[k] = level;
+      let cost = d * d * 0.0018;
+      if (level === Surface.Face) cost += 12;
+      else if (level === Surface.Water) cost += 8;
+      else if (level === Surface.Shore) cost += 1.6;
+      else if (level === Surface.Ridge) cost += 1;
+      const house = layout.rows[Math.round((y - GRAPH_TOP) / layout.rowStep)];
+      if (
+        house &&
+        house !== route.from &&
+        house !== route.to &&
+        Math.abs(house.x - x) < (house.isHub ? 29 : 20) &&
+        Math.abs(house.y - y) < 21
+      ) {
+        cost += 80;
+      }
+      for (let q = Math.max(0, lane - 1); q <= Math.min(stride - 1, lane + 1); q++) {
+        const prev = (i - 1) * stride + q;
+        const other = levels[prev];
+        const climb =
+          level === other
+            ? 0
+            : Math.min(level, other) === Surface.Water
+              ? 8
+              : Math.max(level, other) > Surface.Plain
+                ? 4
+                : 0;
+        const candidate = score[prev] + cost + climb + (q === lane ? 0 : 1.6);
+        if (candidate < score[k]) {
+          score[k] = candidate;
+          parents[k] = q;
+        }
+      }
+    }
+  }
+  let lane = LANES;
+  for (let i = count; i > 0; i--) {
+    const d = (lane - LANES) * PITCH;
+    line[i].x += nx * d;
+    line[i].y += ny * d;
+    lane = parents[i * stride + lane];
+  }
+  // Ease the discrete bends into the verge. Keep both ends pinned so that
+  // a different viewport or a cache eviction cannot move the junctions.
+  const points = line.map((p, i) => {
+    if (!i || i === count) return p;
+    const a = line[i - 1],
+      b = line[i + 1];
+    return { x: (a.x + 2 * p.x + b.x) / 4, y: (a.y + 2 * p.y + b.y) / 4 };
+  });
+  for (let i = 1; i < count; i++) {
+    if (survey(points[i].x, points[i].y) !== Surface.Water) continue;
+    const first = i - 1;
+    while (i < count && survey(points[i].x, points[i].y) === Surface.Water) i++;
+    // A timber span runs straight between its two banks.
+    const a = points[first],
+      b = points[i];
+    for (let k = first + 1; k < i; k++) {
+      const t = (k - first) / (i - first);
+      points[k] = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+    }
+  }
+  return points;
+}
+
+export function createTrails(layout: GraphLayout, survey: Survey) {
+  const cache = new Map<string, Trail>();
+  return (route: GraphRoute, top: number, bottom: number) => {
+    if (route.from.y > route.to.y) route = { ...route, from: route.to, to: route.from };
+    const count = Math.max(1, Math.ceil((route.last - route.first) / 640));
+    const step = (route.last - route.first) / count;
+    const trails: Trail[] = [];
+    const first = Math.max(0, Math.floor((top - ROAD_PAD - route.first) / step));
+    const last = Math.min(count - 1, Math.floor((bottom + ROAD_PAD - route.first) / step));
+    let path: Point[] | undefined;
+    for (let i = first; i <= last; i++) {
+      const key = route.from.row + "/" + route.to.row + "/" + i;
+      let trail = cache.get(key);
+      if (!trail) {
+        path ??= approaches(route);
+        const low = route.first + i * step,
+          high = low + step;
+        const guide =
+          count === 1
+            ? path
+            : sliceGuide(path, i ? low : -Infinity, i === count - 1 ? Infinity : high);
+        const points = plan(layout, route, guide, survey);
+        if (i === count - 1) {
+          const door = route.to;
+          points.push({ x: door.x, y: door.y + 10 });
+        }
+        trail = { points, top: low - ROAD_PAD, bottom: high + ROAD_PAD };
+      }
+      cache.delete(key);
+      cache.set(key, trail);
+      if (cache.size > 240) cache.delete(cache.keys().next().value!);
+      trails.push(trail);
+    }
+    return trails;
+  };
+}

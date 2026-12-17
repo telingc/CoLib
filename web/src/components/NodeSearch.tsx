@@ -17,8 +17,21 @@ export function useRowWindow(
   selected?: string,
 ) {
   const [block, setBlock] = useState(0);
+  const [ahead, setAhead] = useState(3);
   const last = useRef({ layout, selected });
   const large = count > 64;
+  useLayoutEffect(() => {
+    const wrap = viewport.current;
+    if (!large || !wrap) return;
+    const measure = () => {
+      const visible = Math.ceil(wrap.clientHeight / (step * BLOCK_ROWS));
+      setAhead(Math.max(3, visible + 1));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(wrap);
+    return () => observer.disconnect();
+  }, [large, step, viewport]);
   useLayoutEffect(() => {
     const wrap = viewport.current;
     const previous = last.current;
@@ -47,7 +60,7 @@ export function useRowWindow(
     setBlock(blockAt(wrap.scrollTop, step));
   }, [revealY, step, viewport, count, layout, selected]);
   const start = large ? Math.max(0, (block - 1) * BLOCK_ROWS) : 0;
-  const end = large ? Math.min(count, (block + 3) * BLOCK_ROWS) : count;
+  const end = large ? Math.min(count, (block + ahead) * BLOCK_ROWS) : count;
   const onScroll = (event: React.UIEvent<HTMLDivElement>) => {
     if (large) setBlock(blockAt(event.currentTarget.scrollTop, step));
   };

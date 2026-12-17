@@ -125,46 +125,47 @@ export function PagesApp() {
       <div
         inert={exploreMode}
         aria-hidden={exploreMode || undefined}
-        className="min-h-screen bg-background text-foreground"
+        className="global-shell min-h-screen bg-background p-3 text-foreground sm:p-6"
       >
-        <main className="mx-auto max-w-6xl space-y-4 px-3 py-4 sm:px-5 sm:py-6">
-          <KnowledgeGraphCard
-            actions={
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={isDark ? "浅色" : "深色"}
-                onClick={() => setIsDark((v) => !v)}
-              >
-                {isDark ? <Sun /> : <Moon />}
-              </Button>
-            }
-            {...shared}
-            compact={compact}
-            exploring={exploreMode}
-            hoveredMemberId={hoveredMemberId}
-            activeDate={hoveredDate || selectedDate || null}
-            onEnterExplore={openExplore}
-          />
+        <main className="global-grid">
+          <div className="board-primary min-w-0">
+            <KnowledgeGraphCard
+              actions={
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={isDark ? "浅色" : "深色"}
+                  onClick={() => setIsDark((v) => !v)}
+                >
+                  {isDark ? <Sun /> : <Moon />}
+                </Button>
+              }
+              {...shared}
+              compact={compact}
+              exploring={exploreMode}
+              hoveredMemberId={hoveredMemberId}
+              activeDate={hoveredDate || selectedDate || null}
+              onEnterExplore={openExplore}
+            />
 
-          <HeatmapCard
-            members={data.members || []}
-            memberMap={memberMap}
-            heatmap={heatmap}
-            activities={data.activities || []}
-            filterMemberId={filterMemberId}
-            hoveredMemberId={hoveredMemberId}
-            selectedDate={effectiveDate}
-            hoveredDate={hoveredDate}
-            isDark={isDark}
-            onFilterMember={setFilterMemberId}
-            onHoverMember={setHoveredMemberId}
-            onSelectDate={setSelectedDate}
-            onHoverDate={setHoveredDate}
-          />
-
-          <div className="grid items-start gap-4 lg:grid-cols-12">
-            <div className="lg:col-span-7">
+            <HeatmapCard
+              members={data.members || []}
+              memberMap={memberMap}
+              heatmap={heatmap}
+              activities={data.activities || []}
+              filterMemberId={filterMemberId}
+              hoveredMemberId={hoveredMemberId}
+              selectedDate={effectiveDate}
+              hoveredDate={hoveredDate}
+              isDark={isDark}
+              onFilterMember={setFilterMemberId}
+              onHoverMember={setHoveredMemberId}
+              onSelectDate={setSelectedDate}
+              onHoverDate={setHoveredDate}
+            />
+          </div>
+          <div className="board-side flex min-w-0 flex-col gap-4">
+            <div className="board-shelves grid min-w-0 items-start gap-4">
               <BountiesCard
                 bounties={data.bounties || []}
                 memberMap={memberMap}
@@ -177,9 +178,8 @@ export function PagesApp() {
                   setCatalog("bounties");
                 }}
               />
-            </div>
-            <div className="lg:col-span-5">
               <LibraryCard
+                fill
                 books={data.books || []}
                 memberMap={memberMap}
                 onBrowse={() => {
@@ -188,10 +188,10 @@ export function PagesApp() {
                 }}
               />
             </div>
+            <footer className="mt-auto py-2 text-right text-xs font-semibold tracking-tight text-muted-foreground">
+              CoLib
+            </footer>
           </div>
-          <footer className="text-right text-xs font-semibold tracking-tight text-muted-foreground">
-            CoLib
-          </footer>
         </main>
       </div>
       {bountyDetail}

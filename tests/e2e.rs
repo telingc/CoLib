@@ -1209,6 +1209,50 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
     assert_eq!(reply["id"], tricky_id);
     assert_eq!(reply["result"], ui_res["result"]);
 
+    // Old threads can replay a saved resource URI even after tool discovery
+    // advertises the new one. The aliases must still pass normal authentication.
+    let old_uri = "ui://colib/v0.6.2/panel.html";
+    let read_panel = |uri: &str| {
+        client.post(format!("{base}/mcp")).json(&json!({
+            "jsonrpc":"2.0", "id":tricky_id, "method":"resources/read", "params":{"uri":uri}
+        }))
+    };
+    assert_eq!(read_panel(old_uri).send().await.unwrap().status(), 401);
+    let saved: Value = read_panel(old_uri)
+        .bearer_auth(&xavier_tok)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved["id"], tricky_id);
+    let old_content = &saved["result"]["contents"][0];
+    assert_eq!(old_content["uri"], old_uri);
+    assert_eq!(
+        old_content["_meta"],
+        ui_res["result"]["contents"][0]["_meta"]
+    );
+    assert!(old_content["text"].as_str() == Some(ui_html));
+    for uri in [
+        "ui://other/v0.6.2/panel.html",
+        "ui://colib/v0.6.2/../panel.html",
+        "ui://colib/v0.6.2/panel.html?query",
+        "ui://colib/v0.6.2/other.html",
+        "ui://colib/v99.0.0/panel.html",
+        "ui://colib/v0.6.02/panel.html",
+    ] {
+        let bad: Value = read_panel(uri)
+            .bearer_auth(&admin_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(bad["error"]["code"], -32602, "{uri}");
+    }
+
     // 7. Upload a long 35-page PDF -> cataloged immediately, verify pdf view & slice
     let long_pdf_path = tmp.path().join("griffiths-demo.pdf");
     create_sample_pdf(&long_pdf_path, 35, "Griffiths Electrodynamics Demo");
@@ -1632,7 +1676,7 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
     let batch = json!([
         {"jsonrpc":"2.0", "method":"notifications/initialized"},
         {"jsonrpc":"2.0", "id":"map", "method":"resources/read",
-         "params":{"uri":"ui://colib/panel.html"}},
+         "params":{"uri":"ui://colib/v0.6.2/panel.html"}},
         {"jsonrpc":"2.0", "id":91, "method":false},
         {"jsonrpc":"2.0", "id":"missing", "method":"resources/read",
          "params":{"uri":"ui://colib/absent.html"}},
@@ -1643,6 +1687,10 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
         .unwrap();
     assert_eq!(batch.as_array().unwrap().len(), 4);
     assert_eq!(batch[0]["id"], "map");
+    assert_eq!(
+        batch[0]["result"]["contents"][0]["uri"],
+        "ui://colib/v0.6.2/panel.html"
+    );
     assert!(batch[0].get("error").is_none());
     assert_eq!(
         batch[0]["result"]["contents"][0]["text"].as_str().unwrap(),

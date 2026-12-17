@@ -122,17 +122,22 @@ function launchBrowser() {
   );
 }
 
-async function render(browser, host, rpc) {
+async function render(browser, host, rpc, { savedUri, entry = "dashboard" } = {}) {
   const tools = (await rpc("tools/list", {})).tools;
   const dashboard = tools.find((t) => t.name === "dashboard");
   const global = tools.find((t) => t.name === "explore");
   assert.deepEqual(dashboard._meta["openai/ui"].entrypoints, [{ type: "thread" }]);
   assert.deepEqual(global._meta["openai/ui"].entrypoints, [{ type: "global" }]);
   assert.equal(dashboard._meta["com.google.antigravity/ui"].entrypoints[0].type, "aux_pane");
-  const asset = (await rpc("resources/read", { uri: dashboard._meta.ui.resourceUri })).contents[0];
+  const current = dashboard._meta.ui.resourceUri;
+  assert.equal(current, global._meta.ui.resourceUri);
+  const asset = (await rpc("resources/read", { uri: savedUri ?? current })).contents[0];
   assert.match(asset.uri, /^ui:\/\/colib\/v\d+\.\d+\.\d+\/panel\.html$/);
-  assert.equal(asset.uri, dashboard._meta.ui.resourceUri);
-  assert.equal((await rpc("resources/list", {})).resources[0].uri, asset.uri);
+  assert.equal(asset.uri, savedUri ?? current);
+  assert.deepEqual(
+    (await rpc("resources/list", {})).resources.map((r) => r.uri),
+    [current],
+  );
   assert.deepEqual(asset._meta.ui.csp.connectDomains, [host]);
   assert.equal(asset._meta["openai/ui"].preferredDisplayMode, "fullscreen");
   assert.match(asset.text, /rel="icon".+data:image\/svg\+xml/);
@@ -194,7 +199,11 @@ async function render(browser, host, rpc) {
         result: {
           protocolVersion: params.protocolVersion,
           hostInfo: { name: "Codex", version: "fixture" },
-          hostContext: { displayMode: "fullscreen", theme: "light" },
+          hostContext: {
+            displayMode: savedUri ? "inline" : "fullscreen",
+            theme: "light",
+            toolInfo: { tool: entry === "explore" ? global : dashboard },
+          },
           hostCapabilities: { serverTools: {}, openLinks: {} },
         },
       });
@@ -206,8 +215,8 @@ async function render(browser, host, rpc) {
       return send({ id, result: {} });
     }
     if (method === "ui/notifications/initialized") {
-      const entry = await rpc("tools/call", { name: "dashboard", arguments: {} });
-      return send({ method: "ui/notifications/tool-result", params: entry });
+      const result = await rpc("tools/call", { name: entry, arguments: {} });
+      return send({ method: "ui/notifications/tool-result", params: result });
     }
     if (method !== "tools/call") return;
     try {
@@ -229,6 +238,37 @@ async function render(browser, host, rpc) {
   await button("刷新看板").waitFor();
   return { page, frame, button, wake, errors };
 }
+
+test("Saved Codex thread panels and fresh global tabs share the current bundle", async () => {
+  const lab = await laboratory();
+  let browser;
+  try {
+    const rpc = lab.request(lab.identity("reader"));
+    await lab.start();
+    const current = (await rpc("resources/list", {})).resources[0].uri;
+    const [panel] = (await rpc("resources/read", { uri: current })).contents;
+    const versions = ["0.5.0", "0.5.1", "0.6.0", "0.6.1", "0.6.2", "0.6.3", "0.6.4", "0.6.5"];
+    for (const uri of [
+      "ui://colib/panel.html",
+      ...versions.map((v) => "ui://colib/v" + v + "/panel.html"),
+    ]) {
+      const [restored] = (await rpc("resources/read", { uri })).contents;
+      assert.equal(restored.uri, uri);
+      assert.equal(restored.text === panel.text, true);
+      assert.deepEqual(restored._meta, panel._meta);
+    }
+    browser = await launchBrowser();
+    const old = await render(browser, lab.host, rpc, { savedUri: "ui://colib/v0.6.2/panel.html" });
+    const fresh = await render(browser, lab.host, rpc, { entry: "explore" });
+    await fresh.frame.locator(".global-grid").waitFor();
+    await old.button("刷新看板").click();
+    await old.button("探索").waitFor();
+    assert.deepEqual([...old.errors, ...fresh.errors], []);
+  } finally {
+    await browser?.close();
+    await lab.cleanup();
+  }
+});
 
 test(
   "Embedded tab, real uploads, another member's review, restart and lost receipt",

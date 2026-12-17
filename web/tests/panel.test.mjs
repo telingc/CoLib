@@ -160,7 +160,7 @@ async function workspace(t, initial, tool, options = {}) {
         },
       });
     }
-    if (method === "ui/notifications/initialized") return notify(initial);
+    if (method === "ui/notifications/initialized") return initial ? notify(initial) : undefined;
     if (id !== undefined && method?.startsWith("ui/")) {
       ui.push({ method, params });
       return send({ id, result: host.respond?.(method, params) || {} });
@@ -189,6 +189,55 @@ async function workspace(t, initial, tool, options = {}) {
   const wake = () => embedded.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   return { page, frame, button, notify, calls, ui, send, show, wake, embedded };
 }
+
+test(
+  "A resumed tab retries a failed initial read on its own bridge and accepts a late host result",
+  { timeout: 15000 },
+  async (t) => {
+    for (const entry of ["dashboard", "explore"]) {
+      let reads = 0;
+      let finish, retried;
+      const pending = new Promise((resolve) => {
+        finish = resolve;
+      });
+      const reading = new Promise((resolve) => {
+        retried = resolve;
+      });
+      const { frame, button, calls, ui, notify, page } = await workspace(
+        t,
+        null,
+        () => {
+          if (++reads === 1) return error("offline");
+          retried();
+          return pending;
+        },
+        {
+          host: {
+            context: { toolInfo: { tool: { name: entry, inputSchema: { type: "object" } } } },
+          },
+        },
+      );
+      await button("重试").click();
+      await frame.getByRole("status").filter({ hasText: "正在读取" }).waitFor();
+      await reading;
+      if (entry === "explore") await notify(note(gauss));
+      finish({ ...data, mode: entry === "explore" ? "global" : "overview" });
+      if (entry === "explore") {
+        await frame.getByRole("heading", { name: "高斯定律", exact: true }).waitFor();
+        await page.waitForTimeout(85);
+        assert.equal(await frame.locator(".graph-card").count(), 0);
+      } else {
+        await button("概念 · 电势").waitFor();
+      }
+      assert.deepEqual(
+        calls.map((c) => c.name),
+        [entry, entry],
+      );
+      assert.ok(calls.every((c) => !c.arguments.update_focus));
+      assert.equal(ui.filter((m) => m.method === "ui/initialize").length, 1);
+    }
+  },
+);
 
 test("Wiki search, outline, lazy raw cache, history and narrow layout", async (t) => {
   let attempts = 0;
@@ -554,7 +603,7 @@ test("The graph stays at the latest row until the user scrolls, then offers a qu
   assert.equal(await graph.evaluate((el) => el.scrollTop), 0);
 });
 
-test("Map and graph share positions and paths, including the animated handoff", async (t) => {
+test("Map and graph share landmarks and connections, including the animated handoff", async (t) => {
   const fixture = mapFixture();
   const [start, , , , , , end] = fixture.graph.nodes;
   fixture.graph.edges.push({ source: start.id, target: end.id, kind: "wikilink" });
@@ -572,17 +621,37 @@ test("Map and graph share positions and paths, including the animated handoff", 
     const nodes = Object.fromEntries(
       [...document.querySelectorAll("[data-node-id]")].map((el) => [el.dataset.nodeId, center(el)]),
     );
+    const { width, height } = document.querySelector(".graph-stage svg").viewBox.baseVal;
+    const anchors = Object.fromEntries(
+      Array.from(document.querySelectorAll("[data-node-id]"), (el) => [
+        el.dataset.nodeId,
+        [
+          Math.round((parseFloat(el.style.left) * width) / 100),
+          Math.round((parseFloat(el.style.top) * height) / 100),
+        ],
+      ]),
+    );
     const paths = Array.from(document.querySelectorAll(".graph-canvas path"), (p) =>
       p.getAttribute("d"),
     );
+    // Inspect the actual road strokes. The path can bend around the relief
+    // between the two gates, independently of the SVG in the board.
+    const lines = new WeakMap();
     window.roads = [];
-    window.Path2D = new Proxy(window.Path2D, {
-      construct(target, args) {
-        if (typeof args[0] === "string") window.roads.push(args[0]);
-        return Reflect.construct(target, args);
-      },
-    });
-    return { nodes, paths };
+    for (const name of ["moveTo", "lineTo"]) {
+      const original = Path2D.prototype[name];
+      Path2D.prototype[name] = function (x, y) {
+        if (!lines.has(this)) lines.set(this, []);
+        lines.get(this).push([x, y]);
+        return original.call(this, x, y);
+      };
+    }
+    const stroke = CanvasRenderingContext2D.prototype.stroke;
+    CanvasRenderingContext2D.prototype.stroke = function (path) {
+      if (this.lineWidth === 7.25 && lines.has(path)) window.roads.push(lines.get(path));
+      return stroke.apply(this, arguments);
+    };
+    return { nodes, paths, anchors };
   });
   assert.equal(Object.keys(graph.nodes).length, 8);
   assert.ok(graph.paths.some((p) => p.includes(" C ")));
@@ -603,7 +672,6 @@ test("Map and graph share positions and paths, including the animated handoff", 
     return { labels, paths: [...window.roads], moves: window.moves.length };
   });
   assert.ok(initial.moves >= 8);
-  assert.deepEqual(initial.paths.sort(), graph.paths.sort());
   for (const [id, [x, y]] of Object.entries(graph.nodes)) {
     const label = initial.labels[id];
     assert.ok(
@@ -637,6 +705,16 @@ test("Map and graph share positions and paths, including the animated handoff", 
       );
   const placed = await positions();
   assert.equal(Object.keys(placed).length, 8);
+  const gate = ([x, y]) => [x, y + 10];
+  const endpoints = (points) => JSON.stringify([points[0], points.at(-1)]);
+  const expected = fixture.graph.edges
+    .filter((edge) => edge.kind !== "gap")
+    .map(({ source, target }) =>
+      [gate(graph.anchors[source]), gate(graph.anchors[target])].sort((a, b) => a[1] - b[1]),
+    )
+    .map(endpoints);
+  assert.deepEqual([...new Set(initial.paths.map(endpoints))].sort(), expected.sort());
+  assert.ok(initial.paths.every((path) => path.length > 2 && path.flat().every(Number.isFinite)));
   for (const [id, [x, y]] of Object.entries(graph.nodes)) {
     for (const [other, [otherX, otherY]] of Object.entries(graph.nodes)) {
       assert.equal(Math.sign(placed[id][1] - placed[other][1]), Math.sign(y - otherY));
@@ -671,6 +749,80 @@ test("Map and graph share positions and paths, including the animated handoff", 
   await frame.getByLabel("查找图谱节点").waitFor();
   assert.equal(await button("conway").getAttribute("aria-pressed"), "true");
   assert.equal(calls.length, 0);
+});
+
+test("Fullscreen fills the host, resizes both columns and keeps the sidebar compact", async (t) => {
+  const model = {
+    ...tickets(),
+    bounties: Array.from({ length: 4 }, (_, i) => ({ ...sharedBounty, id: "Q-" + i })),
+    books: Array.from({ length: 36 }, (_, i) => ({ ...data.books[0], id: "vol-" + i })),
+  };
+  const { frame, page, button } = await workspace(t, model, () => null);
+  await button("探索").waitFor();
+  const graph = frame.locator(".graph-canvas");
+  const sizes = [];
+  for (const [width, height] of [
+    [1366, 768],
+    [1536, 864],
+    [1920, 1080],
+    [2560, 1440],
+  ]) {
+    await page.setViewportSize({ width, height });
+    const geometry = await graph.evaluate(async (el) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const view = el.getBoundingClientRect();
+      const stage = rect(".graph-stage");
+      const last = rect(".shelf-preview li:last-child");
+      return {
+        width: document.documentElement.scrollWidth,
+        height: document.documentElement.scrollHeight,
+        left: rect(".global-grid").left,
+        right: innerWidth - rect(".global-grid").right,
+        bottom: innerHeight - rect(".study-card").bottom,
+        delta: stage.top + stage.bottom - view.top - view.bottom,
+        graph: view.height,
+        shelf: document.querySelectorAll(".shelf-preview li").length,
+        row: last.height,
+        gap: rect("[data-library-launcher]").top - last.bottom,
+      };
+    });
+    const context = JSON.stringify({ width, height, geometry });
+    assert.equal(geometry.width, width, context);
+    assert.ok(geometry.height <= height + 1, context);
+    assert.ok(
+      [geometry.left, geometry.right, geometry.bottom].every((v) => v >= 15 && v <= 25),
+      context,
+    );
+    assert.ok(Math.abs(geometry.delta) < 2, context);
+    assert.ok(geometry.row >= 46 && geometry.gap >= -1, context);
+    sizes.push(geometry);
+  }
+  assert.ok(sizes.at(-1).graph > 2 * sizes[0].graph);
+  assert.ok(sizes.at(-1).shelf > sizes[0].shelf);
+  await page.setViewportSize({ width: 380, height: 740 });
+  await frame.locator(".shelf-preview li:nth-child(3)").waitFor();
+  assert.equal(await frame.locator(".shelf-preview li").count(), 3);
+  assert.equal(await frame.locator("html").evaluate((el) => el.scrollWidth), 380);
+});
+
+test("A tall display never exposes missing rows when the graph window resizes", async (t) => {
+  const { frame, page } = await workspace(t, mapFixture(500), () => null);
+  const graph = frame.locator(".graph-canvas");
+  await graph.waitFor();
+  await graph.evaluate((el) => {
+    el.scrollTop = 49 * 44;
+  });
+  await page.setViewportSize({ width: 2160, height: 3200 });
+  await graph.locator('[data-row="114"]').waitFor();
+  const result = await graph.evaluate((el) => {
+    const rows = [...el.querySelectorAll("[data-row]")].map((node) => Number(node.dataset.row));
+    const start = Math.ceil(el.scrollTop / 44);
+    const end = Math.floor((el.scrollTop + el.clientHeight - 24) / 44);
+    return { start, end, rows };
+  });
+  for (let i = result.start; i <= result.end; i++) assert.ok(result.rows.includes(i));
+  assert.ok(result.rows.length < 110);
 });
 
 test("A quick M or Escape reverses entry in place, even before the first frame", async (t) => {
@@ -1564,7 +1716,10 @@ test("An explicit bounty note opens the unique Wiki and never a same-title PDF",
   await dialog.getByRole("button", { name: "电势", exact: true }).click();
   await button("笔记详情与操作").waitFor();
   assert.equal(calls.find((c) => c.name === "dashboard").arguments.path, potential.path);
-  assert.equal(calls.some((c) => c.name === "app_pdf_page"), false);
+  assert.equal(
+    calls.some((c) => c.name === "app_pdf_page"),
+    false,
+  );
 });
 
 test("Ambiguous titles in a bounty remain plain text", async (t) => {
@@ -2126,7 +2281,8 @@ test("The reader keeps all edges fixed and retains three independent positions w
   await button("概念 · 电势").click();
   await version("润色笔记").waitFor();
   const start = await pixels();
-  assert.ok(start[2][2] > 525 && start[2][2] < 528);
+  assert.ok(start[2][2] > 1360 * 0.47 && start[2][2] < 1360 / 2);
+  assert.ok(start[2][1] + start[2][3] >= 900 - 96);
   assert.equal(await frame.getByText(/概念 · \d+ 缺口|^关联$/).count(), 0);
   assert.equal(await frame.getByRole("tab", { name: "并排对照" }).count(), 0);
   assert.equal(await frame.getByText(potential.path).count(), 0);
@@ -2172,6 +2328,55 @@ test("The reader keeps all edges fixed and retains three independent positions w
   await version("润色笔记").click();
   assert.deepEqual(await pixels(), narrow);
   assert.equal(await frame.locator("html").evaluate((el) => el.scrollWidth), 375);
+});
+
+test("Version changes animate the indicator without moving the paper or reloading a source", async (t) => {
+  const { frame, button, page, calls } = await workspace(
+    t,
+    data,
+    (name) => (name === "dashboard" ? note(potential) : { ...sources[0], markdown: "# 原始演算" }),
+    { viewport: { width: 1680, height: 1000 }, reducedMotion: "no-preference" },
+  );
+  await button("概念 · 电势").click();
+  const tabs = frame.locator(".note-tabs");
+  await tabs.waitFor();
+  const surface = frame.locator(".note-paper:visible");
+  await surface.evaluate((el) =>
+    Promise.all(
+      el
+        .closest(".note-reader")
+        .getAnimations({ subtree: true })
+        .map((a) => a.finished),
+    ),
+  );
+  const initial = await surface.boundingBox();
+  const raw = frame.getByRole("tab", { name: "原始笔记" });
+  const wiki = frame.getByRole("tab", { name: "润色笔记" });
+  const indicator = () =>
+    tabs.evaluate((el) => {
+      const style = getComputedStyle(el, "::before");
+      return [
+        style.transitionDuration,
+        new DOMMatrix(style.transform === "none" ? undefined : style.transform).m41,
+        parseFloat(style.width),
+      ];
+    });
+  assert.notEqual((await indicator())[0], "0s");
+  await raw.click();
+  await frame.getByText("原始演算", { exact: true }).first().waitFor();
+  await wiki.click();
+  await raw.click();
+  await tabs.evaluate((el) =>
+    Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)),
+  );
+  const [, x, width] = await indicator();
+  assert.ok(Math.abs(x - width) < 1 && width > 0);
+  assert.deepEqual(await surface.boundingBox(), initial);
+  assert.equal(calls.filter(({ name }) => name === "app_raw_note").length, 1);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await wiki.click();
+  assert.deepEqual((await indicator()).slice(0, 2), ["0s", 0]);
+  assert.equal(await surface.evaluate((el) => el.getAnimations({ subtree: true }).length), 0);
 });
 
 test("Touch, trackpad and reading keys navigate notes without intercepting code scrolling or diagonal strokes", async (t) => {
@@ -2424,8 +2629,9 @@ test("Neutral board and library stay compact. Member colors agree across surface
   const dots = button("概念 · 电势").locator(".contributor-dots > span");
   await dots.first().waitFor();
   const books = frame.getByRole("region", { name: "馆藏书籍" });
-  assert.equal(await books.locator("li").count(), 3);
-  assert.equal(await books.locator(".volume-icon").count(), 3);
+  const shown = await books.locator("li").count();
+  assert.ok(shown > 3 && shown <= input.books.length);
+  assert.equal(await books.locator(".volume-icon").count(), shown);
   assert.equal(await books.getByText(/xavier|2 页/).count(), 0);
   const bottom = await books.locator("li").last().boundingBox();
   const more = await button("更多书籍").boundingBox();

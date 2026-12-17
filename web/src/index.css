@@ -22,16 +22,25 @@
   }
 }
 
+:root {
+  --motion-ease: cubic-bezier(0.18, 0.78, 0.24, 1);
+}
 .panel-interactive {
   transition:
     border-color 160ms ease,
     box-shadow 180ms ease,
     opacity 180ms ease,
-    scale 120ms ease;
+    scale 120ms ease,
+    translate 160ms var(--motion-ease);
 }
 @media (hover: hover) {
   .panel-interactive:hover {
-    transition-delay: 180ms, 180ms, 0s, 0s;
+    transition-delay: 180ms, 180ms, 0s, 0s, 180ms;
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .panel-interactive:hover:not(:active) {
+    translate: 0 -1px;
   }
 }
 .panel-interactive:is(:hover, :focus-visible) {
@@ -63,6 +72,26 @@
   z-index: 1;
 }
 @media (prefers-reduced-motion: no-preference) {
+  .board-side > :is(.note-reader, .pdf-reader),
+  .library-full > *,
+  .bounties-full > * {
+    animation: view-arrive 210ms var(--motion-ease);
+  }
+  .board-shelves {
+    animation: view-arrive 165ms var(--motion-ease);
+    --entry-x: -5px;
+  }
+  @keyframes view-arrive {
+    from {
+      opacity: 0.68;
+      translate: var(--entry-x, 8px) 0;
+    }
+  }
+  [data-slot="button"] {
+    transition-property: color, background-color, border-color, box-shadow, opacity, scale;
+    transition-duration: 135ms;
+    transition-timing-function: var(--motion-ease);
+  }
   .board-opening {
     animation: latest-in 130ms 140ms ease-out backwards;
   }
@@ -78,6 +107,7 @@
   .panel-interactive:active,
   .graph-chip:active,
   .world-glass button:active:not(:disabled),
+  [data-slot="button"]:active:not(:disabled),
   [data-explore-trigger]:active {
     scale: 0.975;
     transition-duration: 65ms;
@@ -121,6 +151,9 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .graph-canvas *,
+  [data-slot="button"],
+  .volume-entry,
+  .study-feed button,
   .panel-interactive {
     transition: none !important;
   }
@@ -141,17 +174,132 @@
   border-radius: 6px;
 }
 
+.global-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.board-primary:not(.hidden) {
+  display: flex;
+  flex-direction: column;
+}
+.board-primary {
+  gap: 16px;
+}
 @media (min-width: 1024px) {
   .global-shell {
-    padding-block: clamp(12px, calc((100dvh - 860px) / 2), 24px);
+    --board-pad: clamp(16px, 1.35vw, 24px);
+    padding: var(--board-pad);
   }
-  .global-grid .graph-canvas {
-    max-height: clamp(244px, 100dvh - 524px, 402px);
+  .global-grid {
+    min-height: calc(100dvh - 2 * var(--board-pad));
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    gap: var(--board-pad);
+  }
+  .global-grid[data-reading] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .board-primary, .board-side {
+    min-height: 0;
+    flex-direction: column;
+  }
+  .board-primary .graph-card {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+  }
+  .board-primary :is(.graph-canvas, .graph-results) {
+    flex: 1 0 0;
+    height: 0;
+    min-height: clamp(152px, 24dvh, 240px);
+    max-height: none;
+  }
+  .board-primary .graph-canvas:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+  }
+  .board-primary .graph-stage {
+    flex: 1 0 auto;
+    margin-block: auto;
+  }
+  .board-primary .study-feed {
+    height: clamp(96px, 22dvh - 48px, 245px);
+  }
+  .board-shelves {
+    flex: 1 0 auto;
+    grid-template-rows: auto minmax(min-content, 1fr);
+    align-items: stretch;
+  }
+  .board-shelves .bounty-cover {
+    height: clamp(64px, 34dvh - 158px, 22dvh);
+    max-height: none;
+  }
+  .board-shelves:has(.shelf-empty) .bounty-cover {
+    height: clamp(80px, 38dvh - 156px, 26dvh);
+  }
+  .board-shelves .library-overview {
+    display: flex;
+    flex-direction: column;
+  }
+  .board-shelves .shelf-empty {
+    flex: 1;
+  }
+  .board-shelves .shelf-preview {
+    contain: size;
+    min-height: 146px;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+  }
+  .board-shelves .volume-preview {
+    flex: 1;
+    display: grid;
+    grid-auto-rows: minmax(0, 68px);
+    align-content: start;
+  }
+  .board-shelves .volume-preview .volume-hit {
+    min-height: 0;
+    height: 100%;
+    padding-block: 6px;
+  }
+  .board-shelves .shelf-preview [data-library-launcher] {
+    flex: 0 0 40px;
   }
 }
-@media (min-width: 1024px) and (max-height: 820px) {
-  .global-grid .bounty-tile .bounty-cover {
-    max-height: clamp(72px, 50dvh - 295px, 100px);
+/* On wide monitors the calendar keeps its 11px cells. Reuse the remaining
+   space for a full activity column so neither dates nor titles stretch. */
+@media (min-width: 1640px) {
+  .global-grid .study-card {
+    display: grid;
+    grid-template-columns: 516px minmax(0, 1fr);
+    gap: 12px 20px;
+  }
+  .global-grid .study-card > * {
+    margin: 0;
+    min-width: 0;
+  }
+  .global-grid .study-feed {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+    height: auto;
+    contain: size;
+  }
+}
+@media (min-width: 1440px) {
+  .global-grid .graph-chip {
+    font-size: 13px;
+    padding-inline: 12px;
+    height: 34px;
+  }
+  .global-grid :is(.graph-card, .study-card, .bounty-overview, .library-overview) h2,
+  .global-grid .note-body {
+    font-size: 15px;
+  }
+  .global-grid .bounty-caption > :first-child {
+    font-size: 14px;
+  }
+  .global-grid .study-feed button > span:not(:first-child) {
+    font-size: 12px;
   }
 }
 .global-grid:has([data-compare="true"]) {

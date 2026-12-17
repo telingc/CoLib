@@ -1,48 +1,47 @@
-import { routeGuide, type GraphRoute } from "../graphLayout";
+import type { GraphRoute } from "../graphLayout";
 import type { Point } from "./camera";
-
-type HeightAt = (x: number, y: number) => number;
+import type { createTerrain } from "./terrain";
+import { Surface, type Survey, type Trail } from "./trails";
 
 interface Mark extends Point {
-  x: number;
-  y: number;
   // Unit normal to the road.
   nx: number;
   ny: number;
   index: number;
   wet: boolean;
+  steep: boolean;
 }
 
-function ticks(guide: Point[], spacing: number, top: number, bottom: number, elevation: HeightAt) {
-  let distance = 0;
+function ticks(guide: Point[], spacing: number, surface: Survey) {
   const result: Mark[] = [];
+  let distance = 0;
+  let previous: Surface | undefined;
   for (let i = 1; i < guide.length; i++) {
-    const prev = guide[i - 1],
-      next = guide[i];
-    const dx = next.x - prev.x,
-      dy = next.y - prev.y;
+    const a = guide[i - 1],
+      b = guide[i];
+    const dx = b.x - a.x,
+      dy = b.y - a.y;
     const length = Math.hypot(dx, dy);
     if (!length) continue;
-    // Clip by arc length before placing details. A selected link can span
-    // thousands of rows but should only draw the part near this viewport.
-    const a = (top - prev.y) / dy,
-      b = (bottom - prev.y) / dy;
-    const start = dy ? Math.max(0, Math.min(a, b)) : 0;
-    const end = dy ? Math.min(1, Math.max(a, b)) : 1;
-    const first = Math.ceil((distance + length * start) / spacing);
-    const last = Math.ceil((distance + length * end) / spacing);
-    for (let j = first; j < last; j++) {
+    const nx = -dy / length,
+      ny = dx / length;
+    for (let j = Math.ceil(distance / spacing); j * spacing < distance + length; j++) {
       const u = (j * spacing - distance) / length;
-      const x = prev.x + dx * u,
-        y = prev.y + dy * u;
-      result.push({
-        x,
-        y,
-        nx: -dy / length,
-        ny: dx / length,
-        index: j,
-        wet: elevation(x, y) < 0.18,
-      });
+      const x = a.x + dx * u,
+        y = a.y + dy * u;
+      // Probe the whole tread, not just its centre. The painter's exact
+      // cliff pixels include the shadow cast onto the lower terrace.
+      const mid = surface(x, y);
+      const l = surface(x - nx * 2.6, y - ny * 2.6);
+      const r = surface(x + nx * 2.6, y + ny * 2.6);
+      const wet = mid === Surface.Water || (l === Surface.Water && r === Surface.Water);
+      const steep =
+        mid === Surface.Face ||
+        l === Surface.Face ||
+        r === Surface.Face ||
+        (previous !== undefined && mid !== previous && Math.max(mid, previous) >= Surface.Plateau);
+      result.push({ x, y, nx, ny, index: j, wet, steep });
+      previous = mid;
     }
     distance += length;
   }
@@ -57,12 +56,36 @@ function cross(path: Path2D, p: Mark, w: number, offset = 0) {
   path.lineTo(x + p.nx * w, y + p.ny * w);
 }
 
-// Group strokes by material, not by plank. This also keeps animated camera
-// shifts and hover changes independent of the number of pebbles on the trail.
-function decorate(guide: Point[], kind: string, top: number, bottom: number, elevation: HeightAt) {
+export function roadProfile(guide: Point[], kind: string, surface: Survey) {
+  const marks = ticks(guide, kind === "section" ? 2.75 : 3.25, surface);
+  // A road shoulder can touch the surf without needing two piers. Require
+  // consecutive wet samples, then add one extra plank on either dry bank.
+  const deckAt = (i: number) => marks[i]?.wet && (marks[i - 1]?.wet || marks[i + 1]?.wet);
+  const material = marks.map((p, i) => {
+    if (deckAt(i) || deckAt(i - 1) || deckAt(i + 1)) return Surface.Water;
+    if (
+      p.steep ||
+      marks[i - 1]?.steep ||
+      marks[i + 1]?.steep ||
+      marks[i - 2]?.steep ||
+      marks[i + 2]?.steep
+    )
+      return Surface.Face;
+    return Surface.Plain;
+  });
+  return { marks, material };
+}
+
+// Group strokes by material. Repainting a selection doesn't retrace the
+// individual stones, treads or planks.
+function decorate(guide: Point[], kind: string, surface: Survey) {
   const missing = kind === "gap";
   const section = kind === "section";
-  const marks = ticks(guide, missing ? 7 : section ? 2.75 : 3.5, top, bottom, elevation);
+  const { marks, material } = roadProfile(guide, kind, surface);
+  const stairs = new Path2D(),
+    risers = new Path2D(),
+    treads = new Path2D(),
+    stones = new Path2D();
   const deck = new Path2D(),
     joints = new Path2D(),
     edges = new Path2D(),
@@ -73,16 +96,33 @@ function decorate(guide: Point[], kind: string, top: number, bottom: number, ele
   const grit = new Path2D(),
     bright = new Path2D(),
     verge = new Path2D();
-  let hasBridge = false;
+  let hasBridge = false,
+    hasStairs = false;
   for (let i = 0; i < marks.length; i++) {
     const p = marks[i],
       prev = marks[i - 1],
       next = marks[i + 1];
     const { x, y, nx, ny, index } = p;
     const n = (Math.imul(index, 15731) ^ Math.imul(index + 31, 9211)) >>> 0;
-    if (missing) {
+    const first = material[i] !== material[i - 1];
+    const last = material[i] !== material[i + 1];
+    if (material[i] === Surface.Face) {
+      if (first) stairs.moveTo(x, y);
+      else stairs.lineTo(x, y);
+      hasStairs = true;
+      cross(risers, p, 4.2, 0.9);
+      cross(treads, p, 3.78, -0.48);
+      if (first || last || index % 3 === 0) {
+        for (const sign of [-1, 1]) {
+          stones.rect(half(x + sign * nx * 4.35) - 0.9, half(y + sign * ny * 4.35) - 1, 1.8, 2);
+        }
+      }
+      continue;
+    }
+    if (missing && material[i] === Surface.Plain) {
+      if (index % 2) continue;
       // A sequence of separated, chamfered stepping stones leads to a ruin.
-      const side = index % 2 ? 0.52 : -0.52;
+      const side = index % 4 ? 0.52 : -0.52;
       const sx = half(x + side * nx),
         sy = half(y + side * ny);
       const r = 1.7 + (n % 3) * 0.18;
@@ -92,10 +132,8 @@ function decorate(guide: Point[], kind: string, top: number, bottom: number, ele
       continue;
     }
 
-    if (p.wet || prev?.wet || next?.wet) {
-      const first = !prev || (!prev.wet && !p.wet && !!next?.wet);
-      const last = !next || (!next.wet && !p.wet && !!prev?.wet);
-      if (first || !hasBridge) deck.moveTo(x, y);
+    if (material[i] === Surface.Water) {
+      if (first) deck.moveTo(x, y);
       else deck.lineTo(x, y);
       hasBridge = true;
       cross(joints, p, 3.5);
@@ -132,8 +170,11 @@ function decorate(guide: Point[], kind: string, top: number, bottom: number, ele
     }
   }
   return {
-    top,
-    bottom,
+    stairs,
+    treads,
+    risers,
+    stones,
+    hasStairs,
     deck,
     joints,
     edges,
@@ -200,54 +241,70 @@ function paint(
     if (section) stroke(d.grit, dark ? "#7b6068" : "#bc9967", 0.55);
     else fill(d.grit, dark ? "#966659" : "#dba258");
     fill(d.bright, dark ? "#e2a577" : "#ffe2a5");
-    if (d.hasBridge) {
-      // Timber crossings begin and end on dry ground. Shadow and piles stay
-      // vertical in world space while each plank is normal to the shared curve.
-      ctx.translate(0, 2.7);
-      stroke(d.deck, dark ? "#07172b9c" : "#16465669", 9.15);
-      ctx.translate(0, -1.55);
-      stroke(d.deck, dark ? "#231c32" : "#67412f", 8.65);
-      ctx.translate(0, -1.15);
-      stroke(d.deck, dark ? "#332437" : "#805036", 8.35);
-      stroke(d.deck, dark ? "#96635a" : "#cca069", 7.14);
-      stroke(d.deck, active ? "#ffd78a" : dark ? "#bb8070" : "#ebbe80", 5.65);
-      stroke(d.joints, dark ? "#5f4049" : "#99623d", 0.73);
-      stroke(d.edges, dark ? "#e39c79" : "#ffda92", 0.54);
-      fill(d.nails, dark ? "#453445" : "#8a5835");
-      stroke(d.piles, dark ? "#201b2c" : "#5b392e", 1.35);
-      fill(d.piles, dark ? "#764b56" : "#985c38");
-      stroke(d.caps, dark ? "#453244" : "#623e2c", 1);
-      fill(d.caps, dark ? "#ffba68" : "#f2bf75");
-      fill(d.glints, dark ? "#fff29d" : "#ffefa9");
-    }
+  }
+  ctx.lineCap = "round";
+  if (d.hasStairs) {
+    // Cut stone follows the slope, with a dark riser and sunlit nosing.
+    stroke(d.stairs, dark ? "#192336" : "#625346", 10);
+    stroke(d.stairs, dark ? "#596071" : "#a09279", 8.45);
+    stroke(d.stairs, active ? "#f8dc9b" : dark ? "#9293a3" : "#d4cbb2", 6.5);
+    stroke(d.risers, dark ? "#424251" : "#8a7761", 1.26);
+    stroke(d.treads, dark ? "#cec8c9" : "#fff3ce", 0.8);
+    stroke(d.stones, dark ? "#353544" : "#7a6a53", 0.95);
+    fill(d.stones, dark ? "#c3aa95" : "#f6dca6");
+  }
+  if (d.hasBridge) {
+    // Timber crossings begin and end on dry ground. Shadow and piles stay
+    // vertical in world space while each plank is normal to the shared curve.
+    ctx.translate(0, 2.7);
+    stroke(d.deck, dark ? "#07172b9c" : "#16465669", 9.15);
+    ctx.translate(0, -1.55);
+    stroke(d.deck, dark ? "#231c32" : "#67412f", 8.65);
+    ctx.translate(0, -1.15);
+    stroke(d.deck, dark ? "#332437" : "#805036", 8.35);
+    stroke(d.deck, dark ? "#96635a" : "#cca069", 7.14);
+    stroke(d.deck, active ? "#ffd78a" : dark ? "#bb8070" : "#ebbe80", 5.65);
+    stroke(d.joints, dark ? "#5f4049" : "#99623d", 0.73);
+    stroke(d.edges, dark ? "#e39c79" : "#ffda92", 0.54);
+    fill(d.nails, dark ? "#453445" : "#8a5835");
+    stroke(d.piles, dark ? "#201b2c" : "#5b392e", 1.35);
+    fill(d.piles, dark ? "#764b56" : "#985c38");
+    stroke(d.caps, dark ? "#453244" : "#623e2c", 1);
+    fill(d.caps, dark ? "#ffba68" : "#f2bf75");
+    fill(d.glints, dark ? "#fff29d" : "#ffefa9");
   }
   ctx.restore();
 }
 
-export function roadPainter(
-  dark: boolean,
-  terrain: {
-    elevation: HeightAt;
-    extent: () => readonly [number, number];
-  },
-) {
-  // Bounded independently from the size of a long Wiki. Unused geometry is
-  // evicted while scrolling and never allocated for off-screen connections.
-  const cache = new Map<GraphRoute, { path: Path2D; details: Details }>();
+export function roadPainter(dark: boolean, terrain: ReturnType<typeof createTerrain>) {
+  const cache = new Map<
+    Trail,
+    {
+      path: Path2D;
+      details: Details;
+      kind: string;
+      top: number;
+      bottom: number;
+    }
+  >();
   return (ctx: CanvasRenderingContext2D, route: GraphRoute, active: boolean) => {
     const [lo, hi] = terrain.extent();
-    const top = Math.max(lo, route.first);
-    const bottom = Math.min(hi, route.last);
-    let record = cache.get(route);
-    if (!record || record.details.top > top || record.details.bottom < bottom) {
-      record = {
-        path: record?.path ?? new Path2D(route.d),
-        details: decorate(routeGuide(route), route.kind, top, bottom, terrain.elevation),
-      };
-      cache.set(route, record);
-      if (cache.size > 180) cache.delete(cache.keys().next().value!);
+    for (const trail of terrain.trails(route, lo, hi)) {
+      const top = Math.max(lo, trail.top),
+        bottom = Math.min(hi, trail.bottom);
+      let record = cache.get(trail);
+      if (!record || record.kind !== route.kind || record.top > top || record.bottom < bottom) {
+        const path = new Path2D();
+        const points = trail.points;
+        path.moveTo(points[0].x, points[0].y);
+        for (let i = 1; i < points.length; i++) path.lineTo(points[i].x, points[i].y);
+        const details = decorate(points, route.kind, terrain.surface);
+        record = { path, details, kind: route.kind, top, bottom };
+        cache.set(trail, record);
+        if (cache.size > 180) cache.delete(cache.keys().next().value!);
+      }
+      paint(ctx, record.path, route.kind, active, dark, record.details);
     }
-    paint(ctx, record.path, route.kind, active, dark, record.details);
   };
 }
 
@@ -265,6 +322,8 @@ export function paintRoadLegend(ctx: CanvasRenderingContext2D, kind: string, dar
     kind,
     false,
     dark,
-    decorate(guide, kind, -1, 1, (x) => (kind === "wikilink" && x > 12 && x < 48 ? 0 : 1)),
+    decorate(guide, kind, (x) =>
+      kind === "wikilink" && x > 12 && x < 48 ? Surface.Water : Surface.Plain,
+    ),
   );
 }

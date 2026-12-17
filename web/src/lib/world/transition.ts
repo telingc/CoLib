@@ -9,10 +9,12 @@ export const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: r
 function projection(graph: HTMLElement | null, layout: GraphLayout, camera: Camera, size: Size) {
   const rect = graph?.getBoundingClientRect();
   if (!graph || !rect?.width || !rect.height) return;
-  const sx = rect.width / layout.width / camera.scale;
-  const sy = 1 / camera.scale;
-  const tx = rect.left - (size.width / 2 - camera.x * camera.scale) * sx;
-  const ty = rect.top - graph.scrollTop - (size.height / 2 - camera.y * camera.scale) * sy;
+  const stage = graph.querySelector(".graph-stage")?.getBoundingClientRect();
+  if (!stage?.width || !stage.height) return;
+  const sx = stage.width / layout.width / camera.scale;
+  const sy = stage.height / layout.svgHeight / camera.scale;
+  const tx = stage.left - (size.width / 2 - camera.x * camera.scale) * sx;
+  const ty = stage.top - (size.height / 2 - camera.y * camera.scale) * sy;
   // The overscan gutter may shrink while a zoom settles. Only the actual
   // screen rectangle is guaranteed to be covered throughout the switch.
   const left = Math.max(0, rect.left, tx);
@@ -23,11 +25,11 @@ function projection(graph: HTMLElement | null, layout: GraphLayout, camera: Came
   const inset = [top, size.width - right, size.height - bottom, left]
     .map((v) => v + "px")
     .join(" ");
-  return { rect, sx, sy, tx, ty, inset };
+  return { stage, sx, sy, tx, ty, inset };
 }
 
-// The SVG is horizontally elastic but its rows are in CSS pixels. Project
-// the map back to that precise scrolled viewport. Animate only compositor
+// The SVG can stretch or center a short graph inside its scroller. Project
+// the map back to the rendered stage. Animate only compositor
 // properties, never regenerate terrain or reroute edges during the switch.
 export function switchView(
   root: HTMLElement,
@@ -57,14 +59,14 @@ export function switchView(
   };
   const world = root.querySelector("[data-world-surface]");
   if (projected && world && graph) {
-    const { rect, sx, sy, tx, ty, inset } = projected;
+    const { stage, sx, sy, tx, ty, inset } = projected;
     const anchors = Array.from(root.querySelectorAll<HTMLElement>("[data-world-id]"), (anchor) => {
       const point = layout.positioned[anchor.dataset.worldId!];
       const { x, y } = project(point, camera, size);
       const label = anchor.querySelector<HTMLElement>("[data-world-label]");
       const bounds = label?.getBoundingClientRect();
-      const dx = rect.left + (point.x * rect.width) / layout.width - x;
-      const dy = rect.top + point.y - graph.scrollTop - y;
+      const dx = stage.left + (point.x * stage.width) / layout.width - x;
+      const dy = stage.top + (point.y * stage.height) / layout.svgHeight - y;
       return { anchor, dx, dy, label, bounds, x, y };
     });
     play(root, [

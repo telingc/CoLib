@@ -7,6 +7,7 @@ import {
 import { building, type Art } from "./art";
 import { inView, type Camera, type Size } from "./camera";
 import { roadPainter } from "./roads";
+import { ROAD_PAD } from "./trails";
 import { createTerrain, ocean } from "./terrain";
 
 interface Frame {
@@ -96,7 +97,7 @@ function createPainter(layout: GraphLayout, dark: boolean, art: Art) {
     terrain.draw(ctx, top, bottom);
     snapshots.set(canvas, { ...frame, left, top });
     const active: GraphRoute[] = [];
-    for (const road of visibleRoutes(layout, focus, top - 6, bottom + 6)) {
+    for (const road of visibleRoutes(layout, focus, top - ROAD_PAD, bottom + ROAD_PAD)) {
       const { from, to } = road;
       if (focus && (focus === from.node.id || focus === to.node.id)) {
         active.push(road);

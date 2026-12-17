@@ -20,6 +20,7 @@ jobs:
         run: |
           npm --prefix web ci
           npm --prefix web run typecheck
+          npm --prefix web run test:world
           npm --prefix web run build
           test -s web/dist/panel.html
           test -s web/dist/pages.html

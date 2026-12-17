@@ -88,7 +88,7 @@ export const LandmarkDrawer = memo(function LandmarkDrawer({
       data-world-control=""
       aria-label="地标详情"
       data-expanded={expanded || undefined}
-      className="world-drawer absolute top-3 right-3 bottom-3 z-30 flex w-[calc(100%-24px)] max-w-md flex-col overflow-hidden rounded-2xl border border-border/70 bg-background shadow-xl"
+      className="world-drawer absolute top-3 right-3 bottom-3 z-30 flex w-[calc(100%-24px)] flex-col overflow-hidden rounded-2xl border border-border/70 bg-background shadow-xl"
     >
       <div className="flex items-center justify-between gap-2 px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">

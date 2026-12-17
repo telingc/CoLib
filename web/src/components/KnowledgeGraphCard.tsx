@@ -136,7 +136,7 @@ export function KnowledgeGraphCard({
     <section
       aria-label="知识图谱"
       className={cn(
-        "panel-surface min-w-0 space-y-2 rounded-xl border",
+        "graph-card panel-surface min-w-0 space-y-2 rounded-xl border",
         compact ? "p-2.5" : "p-3.5",
       )}
     >
@@ -217,7 +217,7 @@ export function KnowledgeGraphCard({
           {searching && (
             <NodeResults
               search={searchState}
-              className={cn("bg-card", compact ? "max-h-[246px]" : "max-h-[356px]")}
+              className={cn("graph-results bg-card", compact ? "max-h-[246px]" : "max-h-[356px]")}
             />
           )}
           <div
@@ -269,7 +269,11 @@ export function KnowledgeGraphCard({
               compact ? "max-h-[246px]" : "max-h-[356px]",
             )}
           >
-            <div className="relative" style={{ height: svgHeight }} onClick={() => select(null)}>
+            <div
+              className="graph-stage relative"
+              style={{ height: svgHeight, maxHeight: svgHeight * 2.25 }}
+              onClick={() => select(null)}
+            >
               <svg
                 aria-hidden="true"
                 viewBox={`0 0 ${width} ${svgHeight}`}
@@ -348,7 +352,7 @@ export function KnowledgeGraphCard({
                     aria-label={`${gap ? "缺口" : "概念"} · ${node.label}`}
                     aria-pressed={selected}
                     data-preview={hoveredId === node.id || undefined}
-                    style={{ top: y, left: `${(x / width) * 100}%` }}
+                    style={{ top: `${(y / svgHeight) * 100}%`, left: `${(x / width) * 100}%` }}
                     className={cn(
                       "graph-chip absolute flex h-8 max-w-[32%] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 rounded-lg border bg-background px-2 text-xs shadow-xs focus-visible:ring-2",
                       gap && "graph-gap",

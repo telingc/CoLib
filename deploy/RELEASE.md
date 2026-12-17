@@ -6,12 +6,17 @@
 
 先构建前端、调试版和发行版。使用项目的 Windows 开发终端，在仓库根目录运行。
 
+递增服务版本时，将新版本追加到 [PANEL_RELEASES](../src/adapters/mcp.rs)，保留所有旧版本。Codex 恢复会话时会使用当时保存的面板 URI。发布前用真实传输测试同时检查旧侧栏、新全屏入口和首次读取重试。
+
 ```powershell
 npm --prefix web ci
 npm --prefix web run typecheck
+npm --prefix web run test:world
 npm --prefix web run build
+npm --prefix web run test:ui
 cargo build --locked
 cargo test --locked
+npm --prefix web run test:transport
 python tests/invitations.py -v
 python tests/client_setup.py -v
 npm --prefix web run test:windows

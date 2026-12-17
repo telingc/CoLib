@@ -183,6 +183,8 @@ export function PanelApp() {
   const appRef = useRef<App | null>(null);
   const updateBounty = useBountyUpdate(appRef, setDashData, navigation);
   const hasToolResultRef = useRef(false);
+  const readEntry = useRef<(() => void) | null>(null);
+  const [connectionAttempt, setConnectionAttempt] = useState(0);
   const lastSyncedRevRef = useRef<number | null>(null);
   const homeModeRef = useRef<"overview" | "global">("overview");
   const noticeTimerRef = useRef<number | null>(null);
@@ -315,7 +317,7 @@ export function PanelApp() {
     appRef.current = app;
 
     app.ontoolinput = () => {
-      setStatusError(null);
+      if (hasToolResultRef.current) setStatusError(null);
     };
 
     app.ontoolresult = (result) => {
@@ -368,41 +370,37 @@ export function PanelApp() {
 
         const ctx = app.getHostContext();
         if (ctx) applyContext(ctx);
-        const entryToolName = ctx?.toolInfo?.tool?.name;
-        fallbackTimer = window.setTimeout(() => {
-          if (!disposed && !hasToolResultRef.current) {
-            const fallbackCall =
-              entryToolName === "explore"
-                ? app.callServerTool({ name: "explore", arguments: {} })
-                : app.callServerTool({
-                    name: "dashboard",
-                    arguments: { view: "overview" },
-                  });
-            void fallbackCall
-              .then((res) => {
-                if (disposed || hasToolResultRef.current) return;
-                if (res.structuredContent) applyStructuredContent(res.structuredContent);
-                else setStatusError("无法读取看板，请重新打开 CoLib。");
-              })
-              .catch((error) => {
-                if (!disposed && !hasToolResultRef.current) setStatusError(String(error));
-              });
+        // Resumed tabs may have a live bridge but no replayed tool result.
+        // Retry the original read on that bridge. A late host result wins.
+        const entry =
+          ctx?.toolInfo?.tool?.name === "explore"
+            ? { name: "explore", arguments: {} }
+            : { name: "dashboard", arguments: { view: "overview" } };
+        readEntry.current = async () => {
+          if (disposed || hasToolResultRef.current) return;
+          try {
+            const res = await app.callServerTool(entry);
+            if (disposed || hasToolResultRef.current) return;
+            if (!res.isError) applyStructuredContent(res.structuredContent);
+          } catch {
+            // Both a rejected read and an unrelated receipt need a retry.
           }
-        }, 250);
-      } catch (e) {
-        if (!disposed) {
-          setStatusError(e instanceof Error ? e.message : String(e));
-        }
+          if (!disposed && !hasToolResultRef.current) setStatusError("暂时无法读取共学看板");
+        };
+        fallbackTimer = window.setTimeout(readEntry.current, 250);
+      } catch {
+        if (!disposed) setStatusError("暂时无法连接 CoLib");
       }
     })();
 
     return () => {
       disposed = true;
       window.clearTimeout(fallbackTimer);
+      readEntry.current = null;
       appRef.current = null;
       void app.close().catch(() => {});
     };
-  }, [applyStructuredContent]);
+  }, [applyStructuredContent, connectionAttempt]);
 
   const activeData = dashData ?? EMPTY_DASHBOARD;
 
@@ -993,9 +991,22 @@ export function PanelApp() {
 
   if (!standalone && !dashData && !reader) {
     return (
-      <p role="status" className="p-4 text-xs text-muted-foreground">
-        {statusError || "正在读取共学看板…"}
-      </p>
+      <div className="flex flex-wrap items-center gap-2 p-4 text-xs text-muted-foreground">
+        <span role="status">{statusError || "正在读取共学看板…"}</span>
+        {statusError && (
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              setStatusError(null);
+              if (readEntry.current) readEntry.current();
+              else setConnectionAttempt((n) => n + 1);
+            }}
+          >
+            重试
+          </Button>
+        )}
+      </div>
     );
   }
 
@@ -1318,7 +1329,12 @@ export function PanelApp() {
     </>
   );
   const shelves = (
-    <div className={cn("grid min-w-0 items-start gap-4", !isGlobal && "lg:grid-cols-[7fr_5fr]")}>
+    <div
+      className={cn(
+        "grid min-w-0 items-start gap-4",
+        isGlobal ? "board-shelves" : "lg:grid-cols-[7fr_5fr]",
+      )}
+    >
       <BountiesCard
         bounties={activeData.bounties || []}
         memberMap={memberMap}
@@ -1333,6 +1349,7 @@ export function PanelApp() {
       />
 
       <LibraryCard
+        fill={isGlobal}
         uploadAction={uploadAction}
         viewerId={activeData.viewer_id}
         books={activeData.books || []}
@@ -1357,7 +1374,7 @@ export function PanelApp() {
           isGlobal ? "global-shell p-3 sm:p-6" : "p-2.5 sm:p-4",
         )}
       >
-        <div className={cn("mx-auto w-full space-y-3", isGlobal ? "max-w-7xl" : "max-w-6xl")}>
+        <div className={cn("mx-auto w-full space-y-3", !isGlobal && "max-w-6xl")}>
           {opening && (
             <p
               role="status"
@@ -1367,14 +1384,14 @@ export function PanelApp() {
             </p>
           )}
           {isGlobal ? (
-            <div className="global-grid grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
-              <div className={cn("min-w-0 space-y-4", reader && "hidden lg:block")}>
+            <div className="global-grid" data-reading={reader ? "" : undefined}>
+              <div className={cn("board-primary min-w-0", reader && "hidden lg:flex")}>
                 {graph}
                 {activity}
               </div>
               <div
                 className={cn(
-                  "flex min-w-0 flex-col gap-4 self-stretch",
+                  "board-side flex min-w-0 flex-col gap-4",
                   gapModalSlug && "max-lg:order-first",
                 )}
               >

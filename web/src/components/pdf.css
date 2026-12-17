@@ -13,6 +13,24 @@
 .pdf-viewport[data-fit="true"] {
   touch-action: pan-y pinch-zoom;
 }
+@media (min-width: 1024px) {
+  .board-side > .pdf-reader,
+  .board-side .pdf-reader > .panel-surface {
+    display: flex;
+    flex: 1 0 0;
+    min-height: 0;
+    max-width: none;
+    flex-direction: column;
+  }
+  .board-side > .pdf-reader {
+    min-height: 344px;
+  }
+  .board-side .pdf-viewport {
+    height: 0;
+    flex: 1 0 0;
+    min-height: 224px;
+  }
+}
 .pdf-image,
 .pdf-status:not([role="alert"]) {
   pointer-events: none;

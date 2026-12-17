@@ -1,6 +1,22 @@
 .volume-list {
   container: volumes / inline-size;
 }
+@media (min-width: 1120px) {
+  .library-full .volume-list:has(> :nth-child(2)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow: hidden;
+  }
+  .library-full .volume-entry:nth-child(even) {
+    border-left: 1px solid var(--surface-border);
+  }
+  .library-full .volume-entry:nth-child(2) {
+    border-top: none;
+  }
+  .library-full .volume-entry {
+    border-radius: 0;
+  }
+}
 .volume-hit {
   display: flex;
   align-items: center;

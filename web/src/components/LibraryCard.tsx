@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   Bookmark,
@@ -142,21 +143,45 @@ export function VolumeList({
   );
 }
 
-export function LibraryCard(props: LibraryProps & ListActions & { onBrowse: () => void }) {
-  const items = useShelf(props, true);
+export function LibraryCard(
+  props: LibraryProps & ListActions & { onBrowse: () => void; fill?: boolean },
+) {
+  const shelf = useRef<HTMLDivElement>(null);
+  const [slots, setSlots] = useState(3);
+  const hasBooks = props.books.length > 0;
+  useLayoutEffect(() => {
+    const el = shelf.current;
+    if (!props.fill || !el || typeof ResizeObserver === "undefined") return;
+    // The desktop shelf is size-contained, so adding rows never changes
+    // the measurement. Reserve the bottom action in every viewport.
+    const fit = () => {
+      const all = el.querySelector<HTMLElement>("[data-library-launcher]");
+      const free = el.clientHeight - (all?.offsetHeight ?? 40);
+      const filling = getComputedStyle(el).contain.includes("size");
+      setSlots(filling ? Math.max(1, Math.min(12, Math.floor(free / 50))) : 3);
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [props.fill, hasBooks]);
+  const items = useShelf(props, props.fill ? slots : 3);
   return (
-    <section aria-label="馆藏书籍" className="min-w-0 space-y-2">
+    <section aria-label="馆藏书籍" className="library-overview min-w-0 space-y-2">
       <header className="flex items-center justify-between">
         <h2 className="text-sm font-semibold">图书馆</h2>
         {props.uploadAction}
       </header>
       {items.length === 0 ? (
-        <div className="panel-surface flex flex-col items-center justify-center gap-2 rounded-xl border px-4 py-6 text-center text-xs text-muted-foreground">
+        <div className="shelf-empty panel-surface flex flex-col items-center justify-center gap-2 rounded-xl border px-4 py-6 text-center text-xs text-muted-foreground">
           <BookOpen aria-hidden="true" className="size-4 opacity-70" />
           暂无馆藏书籍
         </div>
       ) : (
-        <div className="panel-surface min-w-0 overflow-hidden rounded-xl border">
+        <div
+          ref={shelf}
+          className="shelf-preview panel-surface min-w-0 overflow-hidden rounded-xl border"
+        >
           <VolumeList
             items={items}
             onOpenBook={props.onOpenBook}

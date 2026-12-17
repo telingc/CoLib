@@ -138,7 +138,7 @@ export function LibraryFullView(props: LibraryViewProps) {
   return (
     <main
       aria-label="全部书籍"
-      className="mx-auto min-h-screen max-w-4xl space-y-3 px-3 pt-3 pb-6 sm:space-y-5 sm:px-6 sm:pt-7"
+      className="library-full mx-auto min-h-screen space-y-3 px-3 pt-3 pb-6 sm:space-y-5 sm:px-6 sm:pt-7"
     >
       <header className="flex flex-wrap items-center gap-2 sm:gap-3">
         <Button
