@@ -292,13 +292,29 @@ class Setup(unittest.TestCase):
                     call(*ps, scripts / "upload.ps1", "-FilePath", doc, "-Title", title, "-Kind", "lecture")
                     call(*ps, scripts / "download.ps1", "-BookSlug", slug, "-OutPath", path)
                     self.assertEqual(path.read_bytes(), content)
+                    # Reproduce Windows PowerShell's UTF-8 pipe preamble even
+                    # on PCs where the default console code page is not UTF-8.
+                    shim = self.base / "utf8.ps1"
+                    set_file(shim, """param($Script)
+$saved = [Console]::InputEncoding
+try {
+  [Console]::InputEncoding = [Text.Encoding]::UTF8
+  & $Script @args
+  if (![Console]::InputEncoding.GetPreamble().Length) { throw "Console encoding changed" }
+  exit $LASTEXITCODE
+} finally { [Console]::InputEncoding = $saved }
+""")
+                    path = self.base / "UTF8 讲义.pdf"
+                    call(*ps, shim, scripts / "upload.ps1", doc, title, "lecture")
+                    call(*ps, shim, scripts / "download.ps1", slug, path)
+                    self.assertEqual(path.read_bytes(), content)
                 bash = os.environ.get("COLIB_TEST_GIT_BASH") if os.name == "nt" else "bash"
                 if bash:
                     path = self.base / "另存 讲义.pdf"
                     call(bash, (scripts / "upload.sh").as_posix(), doc.as_posix(), title, "lecture")
                     call(bash, (scripts / "download.sh").as_posix(), slug, path.as_posix())
                     self.assertEqual(path.read_bytes(), content)
-                self.assertEqual(len(events), 2 * (int(os.name == "nt") + int(bool(bash))))
+                self.assertEqual(len(events), 2 * (2 * int(os.name == "nt") + int(bool(bash))))
                 for i in range(0, len(events), 2):
                     self.assertEqual(events[i][0], "/api/upload")
                     for value in (content, title.encode(), b"lecture"):

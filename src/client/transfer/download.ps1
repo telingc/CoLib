@@ -46,7 +46,14 @@ $id = [Uri]::EscapeDataString($BookSlug)
 $endpoint = ($url.TrimEnd('/')) + "/api/books/$id/pdf"
 if ($token -cnotmatch '\A[A-Za-z0-9_.~+/-]+=*\z') { throw "Invalid CoLib credential." }
 $OutputEncoding = [Text.Encoding]::ASCII
-('header = "Authorization: Bearer ' + $token + '"') | & curl.exe -q --ssl-no-revoke --config - -fsS $endpoint -o $dest
+# Windows PowerShell may prepend a BOM even with ASCII OutputEncoding.
+$inputEncoding = [Console]::InputEncoding
+try {
+  if ($inputEncoding.GetPreamble().Length) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }
+  ('header = "Authorization: Bearer ' + $token + '"') | & curl.exe -q --ssl-no-revoke --config - -fsS $endpoint -o $dest
+} finally {
+  if ($inputEncoding.GetPreamble().Length) { [Console]::InputEncoding = $inputEncoding }
+}
 if ($LASTEXITCODE -ne 0) {
   exit $LASTEXITCODE
 }

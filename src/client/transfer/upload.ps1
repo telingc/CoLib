@@ -47,9 +47,15 @@ $curlArgs = @("-q", "--ssl-no-revoke", "--config", "-", "-fsS", "-X", "POST", $e
 if (-not [string]::IsNullOrWhiteSpace($Title)) { $curlArgs += @("--form-string", "title=$Title") }
 if (-not [string]::IsNullOrWhiteSpace($Kind)) { $curlArgs += @("--form-string", "kind=$Kind") }
 
-# A quoted config value gives curl an unambiguous end of the header even
-# when Windows PowerShell terminates the pipe with CRLF. No secret in argv.
+# Windows PowerShell takes the pipe's BOM from Console.InputEncoding,
+# independently of OutputEncoding. curl rejects a BOM before "header".
 if ($token -cnotmatch '\A[A-Za-z0-9_.~+/-]+=*\z') { throw "Invalid CoLib credential." }
 $OutputEncoding = [Text.Encoding]::ASCII
-('header = "Authorization: Bearer ' + $token + '"') | & curl.exe @curlArgs
+$inputEncoding = [Console]::InputEncoding
+try {
+  if ($inputEncoding.GetPreamble().Length) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }
+  ('header = "Authorization: Bearer ' + $token + '"') | & curl.exe @curlArgs
+} finally {
+  if ($inputEncoding.GetPreamble().Length) { [Console]::InputEncoding = $inputEncoding }
+}
 exit $LASTEXITCODE
