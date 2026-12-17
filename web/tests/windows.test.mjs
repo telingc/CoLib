@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { readFile, writeFile, mkdir, rename, unlink } from "node:fs/promises";
+import { copyFile, readFile, writeFile, mkdir, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
@@ -41,6 +41,12 @@ test(
       if (process.env.COLIB_PREVIEW_DIR)
         await source.screenshot({ path: join(process.env.COLIB_PREVIEW_DIR, name + ".png") });
     };
+    const unix = await context.newPage();
+    await unix.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "MacIntel" }));
+    await unix.goto(lab.origin + "/join");
+    assert.equal(await unix.locator("#download").getAttribute("download"), "CoLib.zip");
+    assert.equal(await unix.locator("[role=radiogroup]").count(), 0);
+    await unix.close();
     await page.goto(lab.url);
     const frame = page.frameLocator("iframe");
     const button = (name) => frame.getByRole("button", { name, exact: true });
@@ -57,7 +63,8 @@ test(
       page.locator("#join").click(),
     ]).then((r) => r[0]);
     await signup.getByText("Welcome, @xavier").waitFor();
-    await signup.getByText("CoLib-Setup.exe", { exact: true }).waitFor();
+    assert.equal(await signup.locator("#setup, #steps, [role=radiogroup]").count(), 0);
+    assert.doesNotMatch(await signup.locator("body").innerText(), /安装步骤|打开 CoLib 看板|macOS/);
     await snapshot("join", signup);
     const [download] = await Promise.all([
       signup.waitForEvent("download"),
@@ -87,13 +94,26 @@ test(
         .replace(/^(.{4})/, "$1 "),
     );
     assert.equal(confirm.url(), lab.origin + "/join");
-    await confirm.locator("#replace").waitFor();
+    assert.equal(await confirm.locator("#approve").textContent(), "确认重新配对");
+    assert.doesNotMatch(await confirm.locator("body").innerText(), /请核对|旧凭据|安装步骤/);
     await snapshot("confirm", confirm);
     assert.ok((await lab.status()).old);
     await confirm.locator("#approve").click();
     await confirm.getByText(/配对已确认/).waitFor();
+    const gate = join(lab.home, "activation.txt");
+    await until(() => existsSync(join(lab.home, "activation.png")));
+    assert.ok((await lab.status()).old, "Browser pairing must leave the existing account usable");
+    assert.ok(!existsSync(join(lab.state, "credentials.json")));
+    assert.ok(!existsSync(join(lab.state, "updater", "resume.dat")));
+    await writeFile(gate, "confirm");
     const result = await install;
     if (result !== true) throw new Error("Windows installer failed: " + result.code);
+    for (const name of ["pairing.png", "activation.png", "installed.png"]) {
+      const file = join(lab.home, name);
+      assert.ok(existsSync(file));
+      if (process.env.COLIB_PREVIEW_DIR)
+        await copyFile(file, join(process.env.COLIB_PREVIEW_DIR, name));
+    }
     const state = await lab.status();
     assert.ok(!state.old && state.active && state.enabled);
     assert.equal(state.installed, "0.5.99");
@@ -160,3 +180,73 @@ test(
     assert.ok(!existsSync(lab.home));
   },
 );
+
+const windows = { skip: process.platform !== "win32", timeout: 90000 };
+
+test("Windows: a returning admin can install with the current credential and no pairing", windows, async (t) => {
+  const lab = await startXavierLab();
+  t.after(() => lab.stop());
+  await lab.prepareExistingAdmin();
+  const account = join(lab.state, "credentials.json");
+  const original = await readFile(account);
+  await lab.run(lab.setup, ["--exercise-pair"]);
+  assert.ok((await readFile(account)).equals(original));
+  const status = await lab.status();
+  assert.ok(status.active && status.enabled);
+  assert.ok(!existsSync(join(lab.home, "challenge.txt")));
+  assert.ok(!existsSync(join(lab.home, "activation.png")));
+  for (const name of ["returning.png", "installed.png"]) {
+    const source = join(lab.home, name);
+    assert.ok(existsSync(source));
+    if (process.env.COLIB_PREVIEW_DIR)
+      await copyFile(source, join(process.env.COLIB_PREVIEW_DIR, "admin-" + name));
+  }
+});
+
+test("Windows: cancelling replacement preserves access, and first join omits that prompt", windows, async (t) => {
+  const lab = await startXavierLab();
+  t.after(() => lab.stop());
+  const pair = (data, cookie) =>
+    fetch(lab.origin + "/api/pair", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: lab.origin,
+        ...(cookie ? { Cookie: cookie } : {}),
+      },
+      body: JSON.stringify(data),
+    });
+  const challengeFile = join(lab.home, "challenge.txt");
+  const gate = join(lab.home, "activation.txt");
+  const activation = join(lab.home, "activation.png");
+  for (const [action, member_id] of [["reinvite", "xavier"], ["issue", "new_member"]]) {
+    const ticket = await lab.adminCall("app_invite", { action, member_id });
+    const invite = new URL(ticket._meta.invitation_url).hash.slice(1);
+    const remembered = await pair({ action: "remember", invite });
+    assert.ok(remembered.ok);
+    const cookie = remembered.headers.get("set-cookie").split(";")[0];
+    const running = lab.run(lab.setup, ["--exercise-pair"]).then(
+      () => 0,
+      (e) => e.code || -1,
+    );
+    const challenge = await until(async () => existsSync(challengeFile) && (await readFile(challengeFile, "utf8")));
+    const approved = await pair({ action: "approve", challenge, member_id }, cookie);
+    assert.ok(approved.ok);
+    if (action === "reinvite") {
+      await until(() => existsSync(activation));
+      await writeFile(gate, "cancel");
+      assert.equal(await running, 0);
+      assert.ok(!existsSync(join(lab.state, "credentials.json")));
+      assert.ok(!existsSync(join(lab.state, "updater", "resume.dat")));
+      assert.ok((await lab.status()).old);
+      assert.ok((await pair({ action: "remember", invite })).ok);
+      for (const file of [activation, gate, challengeFile]) await unlink(file);
+    } else {
+      assert.equal(await running, 0);
+      const status = await lab.status();
+      assert.ok(status.active && status.old);
+      assert.ok(!existsSync(activation));
+      assert.ok(existsSync(join(lab.home, "installed.png")));
+    }
+  }
+});

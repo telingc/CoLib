@@ -239,6 +239,15 @@ export async function startXavierLab() {
       stop,
       stopped,
       adminCall,
+      // Node test fixture only. The browser bridge never receives this credential.
+      async prepareExistingAdmin() {
+        await mkdir(state, { recursive: true });
+        await writeFile(
+          join(state, "credentials.json"),
+          JSON.stringify({ member_id: "conway", url: origin, token: admin }),
+          { flag: "wx" },
+        );
+      },
       async restart() {
         const exit = once(service, "exit");
         service.kill();

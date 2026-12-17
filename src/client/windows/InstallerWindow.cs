@@ -6,20 +6,30 @@ using System.Net;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-internal sealed class InstallerWindow : Form
+internal sealed partial class InstallerWindow : Form
 {
-    readonly Label title = new Label(), note = new Label(), code = new Label();
+    const string Prompt = "在标签页打开 CoLib 看板";
+    const string PairHelp = "请检查浏览器中显示的账号是否正确。\n若两边的配对码一致，请在浏览器中确认。";
+    readonly Label title = new Label(), note = new Label(), detail = new Label(), receipt = new Label();
     readonly ProgressBar progress = new ProgressBar();
-    readonly Button action = new Button(), alternate = new Button();
+    readonly Button action = new Button(), alternate = new Button(), copy = new Button();
+    readonly Panel promptRow = new Panel();
+    readonly TextBox prompt = new TextBox();
     readonly CheckBox automatic = new CheckBox();
-    bool installing;
-    bool updating;
+    readonly Color ink = Color.FromArgb(29,34,43);
+    readonly Color muted = Color.FromArgb(83,95,112);
+    readonly Color paper = Color.FromArgb(242,245,248);
+    readonly Font digits = new Font("Consolas",21F,FontStyle.Bold);
+    readonly Font account = new Font("Consolas",12F,FontStyle.Bold);
+    readonly Action<string> openPairing, copyText;
     Func<Task> next, other;
-    readonly Color ink = Color.FromArgb(32,41,56);
-    readonly Color muted = Color.FromArgb(83,95,116);
+    bool installing;
 
-    public InstallerWindow()
+    public InstallerWindow(Action<string> openBrowser = null, Action<string> clipboard = null)
     {
+        openPairing = openBrowser ?? OpenBrowser;
+        copyText = clipboard ?? Clipboard.SetText;
+        SuspendLayout();
         Text = "CoLib";
 #if SIMULATION
         Text += "   ·   本地演练";
@@ -27,30 +37,37 @@ internal sealed class InstallerWindow : Form
         Font = new Font("Microsoft YaHei UI",10F);
         BackColor = Color.White;
         ForeColor = ink;
-        AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96,96);
+        AutoScaleMode = AutoScaleMode.Dpi;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(434,346);
+        ClientSize = new Size(452,352);
         int i=0;
         foreach (string color in new []{"#378663","#4277BC","#D48650","#8961B7"})
-            Controls.Add(new Panel { Left=109*i++, Top=0,Width=109,Height=6,BackColor=ColorTranslator.FromHtml(color) });
-        Controls.Add(new Label {Text="CoLib",Bounds=new Rectangle(26,24,122,37),Font=new Font("Segoe UI",20F,FontStyle.Bold)});
-        Controls.Add(new Label {Text="by Fundamental Fysiks Group",Bounds=new Rectangle(141,39,264,25),
+            Controls.Add(new Panel { Left=113*i++, Top=0,Width=113,Height=5,BackColor=ColorTranslator.FromHtml(color) });
+        Controls.Add(new Label {Text="CoLib",Bounds=new Rectangle(24,21,122,40),Font=new Font("Segoe UI",20F,FontStyle.Bold)});
+        Controls.Add(new Label {Text="by Fundamental Fysiks Group",Bounds=new Rectangle(147,35,280,25),
             Font=new Font("Segoe UI",10F), ForeColor=muted, TextAlign=ContentAlignment.TopRight});
-        title.Bounds = new Rectangle(27,83,380,32);
+        Controls.Add(new Panel {Bounds=new Rectangle(28,74,396,1),BackColor=Color.FromArgb(230,233,237)});
+        title.Bounds = new Rectangle(25,91,402,32);
         title.Font = new Font(Font.FontFamily,13F,FontStyle.Bold);
-        note.Bounds = new Rectangle(28,121,380,52);
+        note.Bounds = new Rectangle(26,128,400,44);
         note.ForeColor = muted;
-        code.Bounds = new Rectangle(27,171,380,50);
-        code.TextAlign = ContentAlignment.MiddleCenter;
-        code.Font = new Font("Consolas",21F,FontStyle.Bold);
-        code.BackColor = Color.FromArgb(242,245,249);
-        progress.Bounds = new Rectangle(30,195,374,6);
+        note.UseMnemonic = false;
+        detail.Bounds = new Rectangle(28,180,396,48);
+        detail.TextAlign = ContentAlignment.MiddleCenter;
+        detail.BackColor = paper;
+        detail.Visible = false;
+        progress.Bounds = new Rectangle(28,201,396,6);
         progress.Style = ProgressBarStyle.Marquee;
-        automatic.Bounds = new Rectangle(29,231,382,28);
-        automatic.Font = new Font(Font.FontFamily,9F);
+        progress.Visible = false;
+        receipt.Bounds = new Rectangle(26,243,400,30);
+        receipt.ForeColor = muted;
+        receipt.Font = new Font(Font.FontFamily,9F);
+        receipt.Visible = false;
+        automatic.Bounds = new Rectangle(29,241,395,28);
+        automatic.Font = receipt.Font;
         automatic.ForeColor = muted;
         automatic.Text = "每天首次登录 Windows 时检查并安装更新";
 #if SIMULATION
@@ -62,19 +79,54 @@ internal sealed class InstallerWindow : Form
             try { Setup.Automatic = automatic.Checked; }
             catch { note.Text = "未能更改登录更新设置，请检查启动目录权限。"; }
         };
-        action.Bounds = new Rectangle(228,276,178,43);
+        action.Bounds = new Rectangle(238,283,186,42);
         action.FlatStyle = FlatStyle.Flat;
         action.FlatAppearance.BorderSize=0;
-        action.BackColor=ink;action.ForeColor=Color.White;
-        alternate.Bounds = new Rectangle(28,276,187,43);
+        action.BackColor=ink;
+        action.ForeColor=Color.White;
+        alternate.Bounds = new Rectangle(28,283,186,42);
         alternate.FlatStyle = FlatStyle.Flat;
         alternate.FlatAppearance.BorderColor = Color.FromArgb(218,223,230);
         alternate.BackColor=Color.White;
         action.Click += async delegate { if(next!=null)await next(); };
         alternate.Click += async delegate { if(other!=null)await other(); };
-        Controls.AddRange(new Control[]{title,note,code,progress,automatic,action,alternate});
-        FormClosing += delegate(object sender,FormClosingEventArgs e) { if (installing && e.CloseReason==CloseReason.UserClosing) e.Cancel=true; };
+
+        promptRow.Bounds = detail.Bounds;
+        promptRow.Visible = false;
+        promptRow.BackColor = paper;
+        prompt.ReadOnly = true;
+        prompt.Text = Prompt;
+        prompt.AccessibleName = "开场白";
+        prompt.BorderStyle = BorderStyle.None;
+        prompt.BackColor = paper;
+        prompt.ForeColor = ink;
+        prompt.Bounds = new Rectangle(14,14,274,24);
+        copy.Bounds = new Rectangle(298,7,90,34);
+        copy.FlatStyle = FlatStyle.Flat;
+        copy.FlatAppearance.BorderSize = 0;
+        copy.BackColor = Color.White;
+        copy.Text = "复制";
+        copy.AccessibleName = "复制开场白";
+        copy.Click += delegate {
+            try { copyText(Prompt); copy.Text = "已复制"; }
+            catch (System.Runtime.InteropServices.ExternalException) {
+                prompt.Focus();
+                prompt.SelectAll();
+                copy.Text = "按 Ctrl+C";
+            }
+        };
+        promptRow.Controls.AddRange(new Control[]{prompt,copy});
+        Controls.AddRange(new Control[]{title,note,detail,progress,promptRow,receipt,automatic,alternate,action});
+        FormClosing += delegate(object sender,FormClosingEventArgs e) {
+            if (installing && e.CloseReason==CloseReason.UserClosing) e.Cancel=true;
+        };
         Shown += async delegate { await Start(); };
+        ResumeLayout();
+    }
+
+    static void OpenBrowser(string challenge)
+    {
+        Process.Start(new ProcessStartInfo(global::Site.Origin+"/join#pair_"+challenge){UseShellExecute=true});
     }
 
     void Buttons(string primary, Func<Task> main, string second = null, Func<Task> sub = null)
@@ -82,14 +134,23 @@ internal sealed class InstallerWindow : Form
         next=main; other=sub;
         action.Visible = primary!=null;
         action.Text = primary;
+        alternate.Left = primary==null ? action.Left : detail.Left;
         alternate.Visible = second!=null;
         alternate.Text = second;
     }
+
     Task Done() { Close(); return Task.FromResult(true); }
+
+    void ShowAccount(string member)
+    {
+        detail.Font = account;
+        detail.Text = "@" + member;
+        detail.Visible = true;
+    }
 
     async Task Start()
     {
-        progress.Visible = code.Visible = false;
+        progress.Visible = detail.Visible = false;
         automatic.Enabled = true;
         if (Setup.CanResume)
         {
@@ -100,13 +161,15 @@ internal sealed class InstallerWindow : Form
         else if (Setup.IsUpdater)
         {
             title.Text = "本地组件   v" + Setup.Current;
-            note.Text = "@" + Setup.Account + "   ·   " + new Uri(global::Site.Origin).Host;
+            note.Text = new Uri(global::Site.Origin).Host;
+            ShowAccount(Setup.Account);
             Buttons("检查并更新",async delegate { await Apply(null,true); },"关闭",Done);
         }
         else if (Setup.HasAccount)
         {
-            title.Text = "本机账号   @" + Setup.Account;
-            note.Text = "收到新的邀请时请选择重新配对。升级或修复组件可以直接沿用本机账号。";
+            title.Text = "已找到本机账号";
+            note.Text = "安装或更新时可以沿用本机账号。\n收到新的邀请时，请选择「重新配对」。";
+            ShowAccount(Setup.Account);
             Buttons("沿用本机账号",async delegate { await Apply(null,false); },"重新配对",Pair);
         }
         else await Pair();
@@ -114,31 +177,51 @@ internal sealed class InstallerWindow : Form
 
     async Task Pair()
     {
-        Buttons("取消",Done);
+        Buttons(null,null,"取消",Done);
         title.Text = "核对配对码";
-        note.Text = "请在浏览器确认成员和配对码。只有两边一致时才允许接入。";
-        code.Visible=true;
-        string proof=Release.Nonce();
-        string challenge=Release.Hash(Release.Utf8.GetBytes(proof));
-        code.Text=challenge.Substring(0,8).ToUpperInvariant().Insert(4,"  ");
+        note.Text = PairHelp;
+        string proof = Release.Nonce();
+        string challenge = Release.Hash(Release.Utf8.GetBytes(proof));
+        detail.Font = digits;
+        detail.Text = challenge.Substring(0,8).ToUpperInvariant().Insert(4,"  ");
+        detail.Visible = true;
         try
         {
-            Process.Start(new ProcessStartInfo(global::Site.Origin+"/join#pair_"+challenge){UseShellExecute=true});
+            openPairing(challenge);
             for (int i=0; i<150; i++)
             {
                 await Task.Delay(2000);
-                if (IsDisposed)return;
-                string id;
-                try { id=await Task.Run(()=>Release.Claim(proof)); }
-                catch(WebException) { note.Text="网络连接中断，正在重试…"; continue; }
-                if (IsDisposed)return;
-                if (id != null) { await Apply("clp_"+id+"_"+proof,false); return; }
+                if (IsDisposed) return;
+                Release.Pairing pairing;
+                try { pairing = await Task.Run(()=>Release.Claim(proof)); }
+                catch (WebException) {
+                    if (IsDisposed) return;
+                    note.Text="网络连接中断，正在重试…";
+                    continue;
+                }
+                if (IsDisposed) return;
+                if (pairing == null) { note.Text=PairHelp; continue; }
+
+                string invitation = "clp_"+pairing.Member+"_"+proof;
+                if (pairing.Replaces)
+                {
+                    // Approval only pairs the browser. No saved ticket, profile
+                    // changes or credential rotation until the member opts in.
+                    title.Text = "重新接入 CoLib";
+                    note.Text = "本机激活成功后，所有设备上的旧凭据都会失效。\n取消后仍可使用原凭据。";
+                    ShowAccount(pairing.Member);
+                    Buttons("确认激活",()=>Apply(invitation,false),"取消",Done);
+                    if (WindowState==FormWindowState.Minimized) WindowState=FormWindowState.Normal;
+                    if (ShowInTaskbar) Activate();
+                }
+                else await Apply(invitation,false);
+                return;
             }
             note.Text="确认已超时，请重新配对。";
         }
-        catch { note.Text="无法完成配对，请检查网络和默认浏览器。"; }
+        catch { if (IsDisposed) return; note.Text="无法完成配对，请检查网络和默认浏览器。"; }
         title.Text="配对尚未完成";
-        code.Visible=false;
+        detail.Visible=false;
         Buttons("重新配对",Pair,"关闭",Done);
     }
 
@@ -146,10 +229,10 @@ internal sealed class InstallerWindow : Form
     {
         if (installing) return;
         installing = true;
-        updating=update;
         bool enable=automatic.Checked;
         automatic.Enabled=false;
-        code.Visible=false;progress.Visible=true;
+        detail.Visible=false;
+        progress.Visible=true;
         Buttons(null,null);
         title.Text=update?"正在检查更新":"正在安装 CoLib";
         note.Text="请稍候…";
@@ -158,18 +241,29 @@ internal sealed class InstallerWindow : Form
             bool changed=await Task.Run(()=>Setup.Install(invitation,update,
                 text=>BeginInvoke((Action)(()=>note.Text=text))));
             title.Text=changed?(update?"更新完成":"安装完成"):"已经是最新版本";
-            note.Text="@"+Setup.Account+"  ·  v"+Setup.Current+
-                (changed?"\n重启客户端，在新对话中输入「打开 CoLib 看板」。":"");
-            if (!update)
+            if (changed)
             {
-                try {Setup.Automatic=enable;}
-                catch {note.Text="安装成功，未能保存自动更新设置。请在本地更新器中重试。";}
+                note.Text="重启 Codex 或 Antigravity，在新对话中发送";
+                promptRow.Visible=true;
+                automatic.Visible=false;
+                receipt.Text="@"+Setup.Account+"  ·  v"+Setup.Current;
+                receipt.Visible=true;
+                if (!update)
+                {
+                    try { Setup.Automatic=enable; }
+                    catch { receipt.Text="未能保存自动更新设置，请在本地更新器中重试。"; }
+                }
+            }
+            else
+            {
+                note.Text="本地组件   v"+Setup.Current;
+                ShowAccount(Setup.Account);
             }
             Buttons("完成",Done);
         }
         catch (Exception ex)
         {
-            title.Text=updating?"更新未完成":"安装未完成";
+            title.Text=update?"更新未完成":"安装未完成";
             note.Text=ex is InvalidDataException || ex is InvalidOperationException ? ex.Message :
                 "请检查网络、文件权限和是否重复打开了安装器。";
             Buttons("重试",Start,"关闭",Done);

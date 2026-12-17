@@ -12,32 +12,23 @@ const scheme = matchMedia("(prefers-color-scheme: dark)");
 const theme = () => document.documentElement.classList.toggle("dark", scheme.matches);
 theme();
 scheme.addEventListener("change", theme);
-if (/^(Mac|Linux)/i.test(navigator.platform) && !/Android/i.test(navigator.userAgent)) {
-  element<HTMLInputElement>("unix").checked = true;
-}
 
 const shared = element<HTMLAnchorElement>("download");
 const personal = element<HTMLButtonElement>("personal");
 const feedback = element("feedback");
 const action = element("action");
 const welcome = element("welcome");
-const windows = element<HTMLInputElement>("windows");
-const hasSetup = document.documentElement.dataset.windows === "1";
+// Prefer the signed installer. Keep the existing ZIP for Unix desktops
+// and for self-hosted sites without a Windows release.
+const unixDesktop = /^(Mac|Linux)/i.test(navigator.platform) && !/Android/i.test(navigator.userAgent);
+const useSetup = document.documentElement.dataset.windows === "1" && !unixDesktop;
 const invitation = /^clj_([a-z0-9_-]{1,32})_[0-9a-f]{48}$/;
 const challenge = /^pair_([a-f0-9]{64})$/.exec(invite)?.[1];
 
-function choosePackage() {
-  const exe = hasSetup && windows.checked;
-  shared.download = exe ? "CoLib-Setup.exe" : "CoLib.zip";
+if (useSetup) {
+  shared.download = "CoLib-Setup.exe";
   shared.href = "./install/" + shared.download;
-  element("exe-steps").hidden = !exe;
-  element("zip-steps").hidden = exe;
-  feedback.textContent = "";
 }
-document
-  .querySelectorAll('[name="system"]')
-  .forEach((input) => input.addEventListener("change", choosePackage));
-choosePackage();
 
 function greet(member: string) {
   welcome.hidden = false;
@@ -48,15 +39,7 @@ function unavailable(expired: boolean) {
   element("lead").textContent = expired
     ? "这份邀请已过期、撤销或使用过。请联系管理员重新邀请。"
     : "请重新打开管理员发来的完整邀请链接。";
-  for (const item of [
-    shared,
-    personal,
-    feedback,
-    welcome,
-    element("pair"),
-    element("version"),
-    element("setup"),
-  ]) {
+  for (const item of [shared, personal, feedback, welcome, element("pair"), element("version")]) {
     item.hidden = true;
   }
   const back = element("return");
@@ -82,17 +65,16 @@ async function downloadPersonal() {
   feedback.textContent = "";
   feedback.removeAttribute("data-error");
   try {
-    const exe = hasSetup && windows.checked;
-    const response = exe
+    const response = useSetup
       ? await post("./api/pair", { action: "remember", invite })
       : await post("./install/CoLib.zip", { invite });
     if (response.status === 410) return unavailable(true);
     if (!response.ok) throw Error();
     const link = document.createElement("a");
-    if (exe) {
+    if (useSetup) {
       if (!(await response.json()).ready) throw Error();
-      link.href = "./install/CoLib-Setup.exe";
-      link.download = "CoLib-Setup.exe";
+      link.href = shared.href;
+      link.download = shared.download;
     } else {
       if (response.headers.get("content-type") !== "application/zip") throw Error();
       const blob = await response.blob();
@@ -102,9 +84,7 @@ async function downloadPersonal() {
       setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
     }
     link.click();
-    feedback.textContent = exe
-      ? "请运行安装器，在浏览器中核对配对码。"
-      : "私人邀请包仅供本人使用，运行安装器后才会激活。";
+    if (!useSetup) feedback.textContent = "私人邀请包仅供本人使用，运行安装器后才会激活。";
   } catch {
     feedback.setAttribute("data-error", "");
     feedback.textContent = "下载未完成。请检查网络后重试。";
@@ -116,7 +96,7 @@ async function downloadPersonal() {
 }
 
 async function pairDevice(code: string) {
-  shared.hidden = element("setup").hidden = true;
+  shared.hidden = true;
   element("pair").hidden = false;
   const input = element<HTMLInputElement>("private-link");
   const recover = element<HTMLButtonElement>("recover");
@@ -135,7 +115,7 @@ async function pairDevice(code: string) {
     if (!/^[a-z0-9_-]{1,32}$/.test(data.member_id)) throw Error();
     member = data.member_id;
     greet(member);
-    element("replace").hidden = data.kind !== "replace";
+    approve.textContent = data.kind === "replace" ? "确认重新配对" : "确认接入这台电脑";
     element("pair-recover").hidden = true;
     element("pair-check").hidden = false;
     feedback.textContent = "";
@@ -174,7 +154,7 @@ async function pairDevice(code: string) {
       if (response.status === 410) return unavailable(true);
       if (!response.ok || !(await response.json()).approved) throw Error();
       element("pair-check").hidden = true;
-      feedback.textContent = "配对已确认。请回到本机安装器查看安装结果。";
+      feedback.textContent = "配对已确认。请回到安装器继续。";
     } catch {
       feedback.textContent = "确认未完成，请检查网络后重试。";
       approve.disabled = false;
@@ -197,28 +177,6 @@ else if (invite) {
     greet(member);
     personal.addEventListener("click", downloadPersonal);
   }
-}
-
-for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
-  const code = button.previousElementSibling!;
-  const status = element("copy-status");
-  let timer: number;
-  button.addEventListener("click", async () => {
-    clearTimeout(timer);
-    try {
-      await navigator.clipboard.writeText(code.textContent!);
-      button.dataset.copied = "";
-      status.textContent = "已复制";
-    } catch {
-      const selection = getSelection();
-      selection?.selectAllChildren(code);
-      status.textContent = "请手动复制选中的文字";
-    }
-    timer = window.setTimeout(() => {
-      delete button.dataset.copied;
-      status.textContent = "";
-    }, 2000);
-  });
 }
 
 export {};

@@ -192,24 +192,7 @@ internal static class Setup
 #if SIMULATION
             if (!File.Exists(Path.Combine(Home, ".colib-simulation")) || !new Uri(Site.Origin).IsLoopback) return 3;
             if (args.Length == 1 && args[0] == "--exercise-pair")
-            {
-                // Used only by the loopback integration test. The browser still
-                // has to approve, and the server still has to verify the proof.
-                string proof = Release.Nonce();
-                File.WriteAllText(Path.Combine(Home,"challenge.txt"),Release.Hash(Release.Utf8.GetBytes(proof)));
-                for (int i=0;i<90;i++)
-                {
-                    string id = Release.Claim(proof);
-                    if (id != null)
-                    {
-                        Install("clp_"+id+"_"+proof,false,delegate(string text){});
-                        Automatic = true;
-                        return 0;
-                    }
-                    System.Threading.Thread.Sleep(500);
-                }
-                return 2;
-            }
+                return InstallerWindow.ExercisePair();
             if (args.Length == 1 && args[0] == "--verify-update")
             {
                 Install(null,true,delegate(string text){});

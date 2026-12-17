@@ -101,6 +101,7 @@ try {
     $generated = 'internal static class Site { public const string Origin="'+$Url+'"; public const string PublicKey="'+$pub+'"; public const string LabHome="'+$homeText+'"; }'
     [IO.File]::WriteAllText("$work\Site.cs",$generated,$utf8)
     $sources = @(Get-ChildItem -LiteralPath "$PSScriptRoot\..\src\client\windows" -Filter "*.cs" -File | ForEach-Object { $_.FullName })
+    if ($lab) { $sources += "$PSScriptRoot\..\web\tests\InstallerExercise.cs" }
     $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
     & $compiler @compilerOptions "/out:$work\CoLib-Setup.exe" "$work\Site.cs" @sources
     if ($LASTEXITCODE -ne 0) { throw "Windows installer compilation failed." }

@@ -71,14 +71,23 @@ internal sealed class Release
         }
     }
 
-    internal static string Claim(string proof)
+    internal sealed class Pairing
+    {
+        internal string Member;
+        internal bool Replaces;
+    }
+
+    internal static Pairing Claim(string proof)
     {
         var response = Fetch("/api/pair", new JavaScriptSerializer().Serialize(new {action="claim",proof=proof}), 4096);
         if (response == null) return null;
-        string member = Parse(Utf8.GetString(response))["member_id"] as string;
-        if (member == null || !Regex.IsMatch(member, @"\A[a-z0-9_-]{1,32}\z"))
+        var data = Parse(Utf8.GetString(response));
+        string member = data["member_id"] as string;
+        string kind = data["kind"] as string;
+        if (member == null || !Regex.IsMatch(member, @"\A[a-z0-9_-]{1,32}\z") ||
+            (kind != "join" && kind != "replace" && kind != "restore"))
             throw new InvalidDataException("无法确认成员身份。");
-        return member;
+        return new Pairing { Member = member, Replaces = kind == "replace" };
     }
 
     static byte[] ReadPackage(bool demo, string name)

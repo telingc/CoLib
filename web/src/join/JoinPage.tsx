@@ -2,71 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
-import { Separator } from "@/components/ui/separator";
-import { tabsListVariants } from "@/components/ui/tabs";
-import { Check, Copy, Download, LoaderCircle } from "lucide-react";
+import { Download, LoaderCircle } from "lucide-react";
 import { JoinCover } from "./JoinCover";
-
-function CopyText({ text, label }: { text: string; label: string }) {
-  return (
-    <span className="copy-line">
-      <code>{text}</code>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label={label}
-        title={label}
-        data-copy=""
-      >
-        <Copy />
-        <Check className="copy-done" />
-      </Button>
-    </span>
-  );
-}
-
-function Instructions() {
-  return (
-    <section aria-labelledby="steps-title" id="steps">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="steps-title" className="text-base font-semibold">
-          安装步骤
-        </h2>
-        <div role="radiogroup" aria-label="操作系统" className={tabsListVariants()}>
-          <label>
-            <input type="radio" name="system" id="windows" defaultChecked className="sr-only" />
-            Windows
-          </label>
-          <label>
-            <input type="radio" name="system" id="unix" className="sr-only" />
-            macOS / Linux
-          </label>
-        </div>
-      </div>
-      <ol className="join-steps">
-        <li>
-          <span className="for-windows">
-            <span id="zip-steps">
-              解压后双击 <code>Install-CoLib.cmd</code>。
-            </span>
-            <span id="exe-steps" hidden>
-              双击 <code>CoLib-Setup.exe</code>，按提示确认。
-            </span>
-          </span>
-          <span className="for-unix">
-            解压后在该目录运行命令。需要 Python 3.9 或更高版本。
-            <CopyText text="sh install.sh" label="复制安装命令" />
-          </span>
-        </li>
-        <li>
-          重启客户端，在新对话中输入
-          <CopyText text="在标签页打开 CoLib 看板" label="复制开场白" />
-        </li>
-      </ol>
-    </section>
-  );
-}
 
 export function renderJoin(version: string) {
   return renderToStaticMarkup(
@@ -105,16 +42,11 @@ export function renderJoin(version: string) {
           </Button>
           <div id="pair" className="space-y-3" hidden>
             <div id="pair-check" className="space-y-3" hidden>
-              <p className="text-sm text-muted-foreground">
-                请核对本机安装器的配对码。只有两边一致时才确认。
-              </p>
               <p
                 id="digits"
+                aria-label="配对码"
                 className="rounded-xl bg-muted py-3 text-center font-mono text-2xl font-medium tracking-[0.23em]"
               />
-              <p id="replace" className="text-sm text-muted-foreground" hidden>
-                本机成功激活后，旧凭据将在所有设备上失效。
-              </p>
               <Button id="approve" className="join-download" type="button">
                 确认接入这台电脑
               </Button>
@@ -149,12 +81,7 @@ export function renderJoin(version: string) {
           </Button>
           <noscript>私人邀请需要启用 JavaScript。启用后请重新打开邀请链接。</noscript>
         </CardContent>
-        <CardContent id="setup" className="join-inner pt-0">
-          <Separator className="mb-5" />
-          <Instructions />
-        </CardContent>
       </Card>
-      <span id="copy-status" className="sr-only" role="status" aria-live="polite" />
     </main>,
   );
 }

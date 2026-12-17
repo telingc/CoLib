@@ -384,15 +384,7 @@ async function downloadPage(t) {
       errors.push("unexpected request");
     requests.push(r.method() + " " + url.pathname);
   });
-  // Never touch the machine clipboard while testing the copy controls.
   await page.addInitScript(() => {
-    Object.defineProperty(navigator, "clipboard", {
-      value: {
-        writeText: async (text) => {
-          window.copied = text;
-        },
-      },
-    });
     window.addEventListener("securitypolicyviolation", () => {
       window.policyViolation = true;
     });
@@ -417,7 +409,7 @@ async function downloadPage(t) {
   return { page, lab, requests, download, check };
 }
 
-test("The public installer is a self-contained shadcn card with four tiles, OS steps and a plain ZIP link", async (t) => {
+test("The public installer keeps one Join now action, four tiles and an automatic fallback ZIP", async (t) => {
   const { page, lab, requests, download, check } = await downloadPage(t);
   const join = lab.host + "/join";
   await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "Win32" }));
@@ -429,15 +421,9 @@ test("The public installer is a self-contained shadcn card with four tiles, OS s
     await page.locator("#version").textContent(),
     "v" + (await (await fetch(lab.host + "/health")).json()).client_version,
   );
-  assert.ok(await page.getByRole("radio", { name: "Windows" }).isChecked());
-  assert.equal(await page.getByText("sh install.sh", { exact: true }).isVisible(), false);
-  await page.locator("#windows").press("ArrowRight");
-  assert.ok(await page.getByRole("radio", { name: "macOS / Linux" }).isChecked());
-  const copy = page.getByRole("button", { name: "复制安装命令" });
-  await copy.click();
-  assert.equal(await page.evaluate(() => window.copied), "sh install.sh");
-  await page.getByRole("button", { name: "复制开场白" }).click();
-  assert.equal(await page.evaluate(() => window.copied), "在标签页打开 CoLib 看板");
+  assert.equal(await page.locator("#setup, #steps, [role=radiogroup], [data-copy]").count(), 0);
+  assert.doesNotMatch(await page.locator("body").innerText(), /安装步骤|macOS|打开 CoLib 看板/);
+  assert.equal(await page.locator("button:visible, a:visible, input:visible").count(), 1);
   assert.equal(await page.locator("#heading").textContent(), "CoLib");
   assert.equal(await page.locator("#lead").textContent(), "by Fundamental Fysiks Group");
   assert.equal(await page.locator("summary, [data-slot=card-footer], #privacy").count(), 0);

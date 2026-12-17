@@ -4,8 +4,8 @@ CoLib 帮学习小组把个人推导整理成可追溯的中文 Wiki。读者可
 
 ## 作为成员加入
 
-1. 打开管理员私发的邀请，核对站点和成员 ID 后点击 **Join now**。Windows 运行 `CoLib-Setup.exe`，核对安装器与浏览器的配对码，确认接入。macOS 或 Linux 解压后运行 `sh install.sh`。
-2. 重启 Codex 或 Antigravity，试着说「带我认识 CoLib」或「在标签页打开 CoLib 看板」。只查资料不用初始化笔记目录。
+1. 打开管理员私发的邀请，核对站点和成员 ID 后点击 **Join now**。Windows 运行 `CoLib-Setup.exe`，核对安装器与浏览器的配对码，确认配对。重新邀请时还需回到安装器核对账号并点「确认激活」。macOS 或 Linux 会自动下载 ZIP，解压后运行 `sh install.sh`。
+2. 安装完成后可以在小窗中复制「在标签页打开 CoLib 看板」。重启 Codex 或 Antigravity 后，在新对话中发送这句话。只查资料不用初始化笔记目录。
 3. 看板和在线工作流随服务发布。Windows 可以在每天首次登录时自动更新本地组件，安装时可关闭。旧版 Windows 用户运行一次新版安装器，选择「沿用本机账号」。其他平台按需更新本地包。
 
 [安装与排查](src/client/START-HERE.md) · [Agent 使用手册](AGENT_GUIDE.md) · [界面与实现](DESIGN.md)
