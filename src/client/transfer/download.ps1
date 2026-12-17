@@ -44,7 +44,9 @@ if (-not [string]::IsNullOrWhiteSpace($parent) -and -not (Test-Path -LiteralPath
 
 $id = [Uri]::EscapeDataString($BookSlug)
 $endpoint = ($url.TrimEnd('/')) + "/api/books/$id/pdf"
-"Authorization: Bearer $token" | & curl.exe --ssl-no-revoke -fsS -H "@-" $endpoint -o $dest
+if ($token -cnotmatch '\A[A-Za-z0-9_.~+/-]+=*\z') { throw "Invalid CoLib credential." }
+$OutputEncoding = [Text.Encoding]::ASCII
+('header = "Authorization: Bearer ' + $token + '"') | & curl.exe -q --ssl-no-revoke --config - -fsS $endpoint -o $dest
 if ($LASTEXITCODE -ne 0) {
   exit $LASTEXITCODE
 }

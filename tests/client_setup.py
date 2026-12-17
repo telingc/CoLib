@@ -245,8 +245,15 @@ class Setup(unittest.TestCase):
                         if self.rfile.read(2) != b"\r\n":
                             self.send_error(400)
                             return
-                else:
+                elif self.headers.get("Content-Length"):
                     body = self.rfile.read(int(self.headers["Content-Length"]))
+                else:
+                    # Never print header values or file data when diagnosing
+                    # a malformed request from a platform-specific curl.
+                    print("Missing upload framing, fields:", list(self.headers.keys()),
+                          "defects:", [type(error).__name__ for error in self.headers.defects])
+                    self.send_error(411)
+                    return
                 events.append((self.path, bytes(body)))
                 self.reply(b"{}")
 

@@ -107,6 +107,7 @@ export async function startXavierLab() {
       (await run(binary, ["member", "add", ...args])).stdout.match(
         /clb_[a-z0-9_-]+_[0-9a-f]{40}/,
       )[0];
+    const current = JSON.parse(await readFile(join(release, "release.json"), "utf8")).version;
     const admin = await localAccount("conway", "--name", "Conway", "--admin");
     const old = await localAccount("xavier", "--name", "Xavier");
     async function launchService() {
@@ -130,7 +131,7 @@ export async function startXavierLab() {
           "Content-Type": "application/json",
           Authorization: "Bearer " + token,
           "X-CoLib-Client": "Codex",
-          "X-CoLib-Version": clientVersion || "0.6.0",
+          "X-CoLib-Version": clientVersion || current,
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
       });
@@ -141,7 +142,6 @@ export async function startXavierLab() {
     const adminCall = (name, args = {}) => rpc(admin, "tools/call", { name, arguments: args });
     const panel = (await rpc(admin, "resources/read", { uri: "ui://colib/panel.html" })).contents[0]
       .text;
-    const current = JSON.parse(await readFile(join(release, "release.json"), "utf8")).version;
     async function status() {
       const version = existsSync(join(state, "installation.json"))
         ? JSON.parse(await readFile(join(state, "installation.json"), "utf8")).version

@@ -43,9 +43,13 @@ $form = 'file=@"' + $resolved + '"'
 if (!$PSNativeCommandArgumentPassing -or $PSNativeCommandArgumentPassing -eq 'Legacy') {
   $form = '"' + $form.Replace('"','""') + '"'
 }
-$curlArgs = @("--ssl-no-revoke", "-fsS", "-X", "POST", $endpoint, "-H", "@-", "-F", $form)
+$curlArgs = @("-q", "--ssl-no-revoke", "--config", "-", "-fsS", "-X", "POST", $endpoint, "-F", $form)
 if (-not [string]::IsNullOrWhiteSpace($Title)) { $curlArgs += @("--form-string", "title=$Title") }
 if (-not [string]::IsNullOrWhiteSpace($Kind)) { $curlArgs += @("--form-string", "kind=$Kind") }
 
-"Authorization: Bearer $token" | & curl.exe @curlArgs
+# A quoted config value gives curl an unambiguous end of the header even
+# when Windows PowerShell terminates the pipe with CRLF. No secret in argv.
+if ($token -cnotmatch '\A[A-Za-z0-9_.~+/-]+=*\z') { throw "Invalid CoLib credential." }
+$OutputEncoding = [Text.Encoding]::ASCII
+('header = "Authorization: Bearer ' + $token + '"') | & curl.exe @curlArgs
 exit $LASTEXITCODE
