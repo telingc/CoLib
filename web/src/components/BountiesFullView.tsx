@@ -17,7 +17,12 @@ interface BountiesFullViewProps {
   isDark: boolean;
   onBack: () => void;
   onSelectBounty: (bountyId: string) => void;
-  onOpenBounty?: (title: string, citation?: string, reward?: Reward) => Promise<void>;
+  onOpenBounty?: (
+    title: string,
+    citation?: string,
+    reward?: Reward,
+    body?: string,
+  ) => Promise<void>;
 }
 
 export function BountiesFullView({
@@ -152,8 +157,8 @@ export function BountiesFullView({
 
       {showComposer && onOpenBounty && (
         <BountyForm
-          onPublish={async (title, citation, reward) => {
-            await onOpenBounty(title, citation, reward);
+          onPublish={async (title, citation, reward, body) => {
+            await onOpenBounty(title, citation, reward, body);
             setShowComposer(false);
             reset();
             setStatusFilter("open");

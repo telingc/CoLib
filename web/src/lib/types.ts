@@ -22,6 +22,9 @@ export type Reward = "coffee" | "milk_tea" | "dessert" | "meal";
 
 export interface BountyEntry {
   id: string;
+  body_sha?: string;
+  body_revision?: number;
+  markdown_body?: string;
   status: "open" | "claimed" | "reviewed" | "solved";
   assessment?: {
     id: string;

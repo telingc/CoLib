@@ -47,6 +47,7 @@ internal static class Setup
             if (!value)
             {
                 if (File.Exists(Shortcut)) File.Delete(Shortcut);
+                UpdateSchedule.Sync();
                 return;
             }
             if (!File.Exists(ProgramPath)) throw new InvalidOperationException("请先完成安装。");
@@ -60,9 +61,10 @@ internal static class Setup
             shortcut.TargetPath = ProgramPath;
             shortcut.Arguments = "--auto";
             shortcut.WorkingDirectory = Root;
-            shortcut.Description = "CoLib 每天首次登录时检查本地组件更新";
+            shortcut.Description = "CoLib 登录时和每四小时检查本地组件更新";
             shortcut.Save();
 #endif
+            UpdateSchedule.Sync();
         }
     }
 
@@ -166,10 +168,17 @@ internal static class Setup
         }
     }
 
-    static int AutomaticUpdate()
+    static int AutomaticUpdate(bool periodic)
     {
         if (!IsUpdater || !Automatic || !HasAccount || !File.Exists(Installed)) return 0;
-        if (File.Exists(LastCheck) && File.ReadAllText(LastCheck).StartsWith(Today+" ok ",StringComparison.Ordinal)) return 0;
+        // A periodic tick must not be suppressed by a successful login
+        // check on the same calendar day. Keep old login receipts readable.
+        if (!periodic)
+        {
+            if (!File.Exists(UpdateSchedule.Status) || File.ReadAllText(UpdateSchedule.Status)!="periodic")
+                UpdateSchedule.Sync();
+            if (File.Exists(LastCheck) && File.ReadAllText(LastCheck).StartsWith(Today+" ok ",StringComparison.Ordinal)) return 0;
+        }
         try
         {
             bool changed = Install(null,true, delegate(string text){});
@@ -199,7 +208,10 @@ internal static class Setup
                 return 0;
             }
 #endif
-            if (args.Length == 1 && args[0] == "--auto") return AutomaticUpdate();
+            if (args.Length == 1 && args[0] == "--auto") return AutomaticUpdate(false);
+            if (args.Length == 1 && args[0] == UpdateSchedule.Argument) return AutomaticUpdate(true);
+            if (args.Length == 1 && args[0] == "--sync-schedule" && IsUpdater && HasAccount && File.Exists(Installed))
+                return UpdateSchedule.Sync() ? 0 : 1;
             if (args.Length != 0) return 2;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);

@@ -1,11 +1,7 @@
-import {
-  visibleRoutes,
-  type GraphLayout,
-  type GraphRoute,
-  type PositionedNode,
-} from "../graphLayout";
+import { type GraphLayout, type GraphRoute, type PositionedNode } from "../graphLayout";
 import { building, type Art } from "./art";
 import { inView, type Camera, type Size } from "./camera";
+import { roadNetwork } from "./network";
 import { roadPainter } from "./roads";
 import { ROAD_PAD } from "./trails";
 import { createTerrain, ocean } from "./terrain";
@@ -15,6 +11,7 @@ interface Frame {
   size: Size;
   focus: string | null;
   neighbors: Set<string> | null;
+  pulse?: SVGPathElement | null;
   member: string | null;
 }
 
@@ -41,6 +38,7 @@ function createPainter(layout: GraphLayout, dark: boolean, art: Art) {
   const terrain = createTerrain(layout, dark, art);
   const water = ocean(dark);
   const drawRoad = roadPainter(dark, terrain);
+  const network = roadNetwork(layout);
   const buildings = layout.rows.map((point) => building(layout, point));
 
   // Render one pixel per graph unit, including roads, cliffs and landmarks.
@@ -52,11 +50,30 @@ function createPainter(layout: GraphLayout, dark: boolean, art: Art) {
   function paint(canvas: HTMLCanvasElement, frame: Frame) {
     const { camera, size } = frame;
     const { scale } = camera;
+    const { pulse } = frame;
+    if (pulse)
+      pulse.setAttribute(
+        "transform",
+        "translate(" +
+          (size.width / 2 - camera.x * scale) +
+          " " +
+          (size.height / 2 - camera.y * scale) +
+          ") scale(" +
+          scale +
+          ")",
+      );
     const last = snapshots.get(canvas);
     const place = (x: number, y: number, factor: number) => {
       canvas.style.transform = `translate3d(${x}px,${y}px,0) scale(${factor})`;
     };
-    if (last && last.size === size && last.focus === frame.focus && last.member === frame.member) {
+    const detail = scale >= 0.9;
+    if (
+      last &&
+      last.size === size &&
+      last.focus === frame.focus &&
+      last.member === frame.member &&
+      last.camera.scale >= 0.9 === detail
+    ) {
       const tx = size.width / 2 + (last.left - camera.x) * scale;
       const ty = size.height / 2 + (last.top - camera.y) * scale;
       if (
@@ -97,21 +114,25 @@ function createPainter(layout: GraphLayout, dark: boolean, art: Art) {
     terrain.draw(ctx, top, bottom);
     snapshots.set(canvas, { ...frame, left, top });
     const active: GraphRoute[] = [];
-    for (const road of visibleRoutes(layout, focus, top - ROAD_PAD, bottom + ROAD_PAD)) {
+    const highlighted = focus && network.active(focus, detail);
+    for (const road of network.visible(top - ROAD_PAD, bottom + ROAD_PAD, detail, focus)) {
       const { from, to } = road;
-      if (focus && (focus === from.node.id || focus === to.node.id)) {
+      if (highlighted && highlighted.has(road)) {
         active.push(road);
       } else {
         const muted =
           member &&
           !from.node.contributors.includes(member) &&
           !to.node.contributors.includes(member);
-        ctx.globalAlpha = muted ? 0.26 : focus ? 0.5 : 1;
+        ctx.globalAlpha = muted ? 0.26 : focus ? 0.39 : road.shortcut ? 0.8 : 1;
         drawRoad(ctx, road, false);
       }
     }
     ctx.globalAlpha = 1;
-    for (const road of active) drawRoad(ctx, road, true);
+    const trace: string[] | undefined =
+      pulse && !matchMedia("(prefers-reduced-motion: reduce)").matches ? [] : undefined;
+    for (const road of active) drawRoad(ctx, road, true, trace);
+    if (pulse) pulse.setAttribute("d", trace?.join("") ?? "");
 
     for (const p of points) {
       const key = buildings[p.row];
@@ -140,10 +161,17 @@ function createPainter(layout: GraphLayout, dark: boolean, art: Art) {
       }
       ctx.beginPath();
       ctx.ellipse(p.x, p.y + sh * 0.36, sw * 0.59, sh * 0.23, 0, 0, Math.PI * 2);
-      ctx.fillStyle = active ? "#ffe686df" : dark ? "#07152988" : "#283a3e40";
+      const linked = frame.neighbors?.has(p.node.id);
+      ctx.fillStyle = active
+        ? "#ffe686df"
+        : linked
+          ? "#ffef9799"
+          : dark
+            ? "#07152988"
+            : "#283a3e40";
       ctx.fill();
-      if (active) {
-        ctx.lineWidth = 1.35;
+      if (active || linked) {
+        ctx.lineWidth = active ? 1.8 : 1.1;
         ctx.strokeStyle = "#fffedc";
         ctx.stroke();
       }

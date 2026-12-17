@@ -1,15 +1,18 @@
 //! Markdown remains the source of truth. Each command validates one transition
 //! under CoreService's existing write lock, before any raw or Wiki write.
-use super::vault::{content_sha256, resolve_wiki_file_path, validate_wiki_slug};
+use super::vault::{
+    content_sha256, replace_file, resolve_wiki_file_path, safe_vault_path, validate_wiki_slug,
+};
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 const FILE: &str = "wiki/OPEN_QUESTIONS.md";
+pub const MAX_BODY_BYTES: usize = 64 * 1024;
 const EMPTY: &str = "# 悬赏墙 Open Questions\n\n## 待解\n\n## 解答中\n\n## 已解决\n";
 static ROW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^- \[( |x|X)\] \*\*(Q-\d+)\*\* \| (.+)$").unwrap());
@@ -23,6 +26,10 @@ pub struct Assessment {
     pub reviewed_at: String,
     pub solution_slug: Option<String>,
     pub solution_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_sha: Option<String>,
+    #[serde(default)]
+    pub body_revision: u32,
     #[serde(default)]
     pub stale: bool,
 }
@@ -36,6 +43,13 @@ pub struct BountyEntry {
     pub author_id: String,
     pub solved_by: Option<String>,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub body_revision: u32,
+    // Populated only for an exact Q-id lookup, never a board/list snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown_body: Option<String>,
     pub citation: String,
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,6 +75,10 @@ pub struct CommitBountyInput {
     pub review_id: Option<String>,
     pub action: String,
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown_body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_sha: Option<String>,
     pub citation: Option<String>,
     pub bounty_id: Option<String>,
     pub gap_slug: Option<String>,
@@ -70,6 +88,31 @@ pub struct CommitBountyInput {
 }
 
 pub const REWARDS: [&str; 5] = ["none", "coffee", "milk_tea", "dessert", "meal"];
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+fn body_path(vault: &Path, id: &str) -> Result<PathBuf> {
+    ensure!(
+        id.strip_prefix("Q-")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+        "invalid bounty id"
+    );
+    safe_vault_path(vault, &format!("bounties/{id}.md"))
+}
+
+fn normalize_body(value: &str) -> Result<String> {
+    let value = value.trim_start_matches('\u{feff}');
+    ensure!(
+        value.len() <= MAX_BODY_BYTES && !value.trim().is_empty() && !value.contains('\0'),
+        super::reject(
+            "invalid_bounty_body",
+            "题面须为非空 UTF-8 Markdown，最多 64 KiB"
+        )
+    );
+    Ok(value.replace("\r\n", "\n").replace('\r', "\n"))
+}
 
 pub fn reward_label(code: &str) -> &str {
     match code {
@@ -145,6 +188,17 @@ fn parse_row(line: &str) -> Option<BountyEntry> {
     };
     let gap_slug = take_prefix(&mut tail, "gap:").map(wiki);
     let reward = take_prefix(&mut tail, "reward:").map(String::from);
+    // An old citation may itself start with "body:" and be followed by a
+    // question containing pipes. Consume only our versioned column.
+    let mut rest = tail;
+    let (body_revision, body_sha) = take_prefix(&mut rest, "body:")
+        .and_then(|field| field.split_once(':'))
+        .and_then(|(rev, sha)| Some((rev.parse::<u32>().ok()?, sha)))
+        .map(|(rev, sha)| {
+            tail = rest;
+            (rev, Some(sha.to_owned()))
+        })
+        .unwrap_or_default();
     let resolution = if checked {
         take_prefix(&mut tail, "review:").map(decode_field)
     } else {
@@ -182,6 +236,9 @@ fn parse_row(line: &str) -> Option<BountyEntry> {
         solution_slug,
         gap_slug,
         title: decode_field(title.trim()),
+        body_sha,
+        body_revision,
+        markdown_body: None,
         citation: decode_field(citation.trim()),
         image,
     })
@@ -227,6 +284,29 @@ pub fn next_bounty_id(entries: &[BountyEntry]) -> String {
 }
 
 impl BountyEntry {
+    pub(super) fn with_details(mut self, vault: &Path) -> Result<Self> {
+        self.markdown_body = self.read_body(vault)?;
+        Ok(self)
+    }
+
+    fn read_body(&self, vault: &Path) -> Result<Option<String>> {
+        let Some(expected) = &self.body_sha else {
+            return Ok(None);
+        };
+        let path = body_path(vault, &self.id)?;
+        let metadata = fs::metadata(&path).context("题面缺失，请先恢复对应版本")?;
+        ensure!(
+            metadata.is_file() && metadata.len() <= MAX_BODY_BYTES as u64,
+            "无效的题面文件"
+        );
+        let text = normalize_body(&fs::read_to_string(path)?)?;
+        ensure!(
+            self.body_revision > 0 && &content_sha256(&text) == expected,
+            super::reject("body_changed", "题面与登记的版本不符，请先核对")
+        );
+        Ok(Some(text))
+    }
+
     // Archive eligibility is derived from the bytes on disk. Never trust
     // the version supplied by an open tab or a cached dashboard snapshot.
     fn checked(mut self, vault: &Path) -> Self {
@@ -240,7 +320,9 @@ impl BountyEntry {
         }
         .into();
         if let Some(r) = self.assessment.as_mut() {
-            r.stale = (r.reviewer_id != self.author_id && !self.claimants.contains(&r.reviewer_id))
+            r.stale = r.body_sha != self.body_sha
+                || r.body_revision != self.body_revision
+                || (r.reviewer_id != self.author_id && !self.claimants.contains(&r.reviewer_id))
                 || r.solution_slug.as_deref().is_some_and(|slug| {
                     solution_version(vault, slug).ok().as_deref() != r.solution_sha.as_deref()
                         || r.solution_sha.is_none()
@@ -275,6 +357,9 @@ impl BountyEntry {
         }
         if let Some(reward) = &self.reward {
             line.push_str(&format!("reward:{reward} | "));
+        }
+        if let Some(sha) = &self.body_sha {
+            line.push_str(&format!("body:{}:{sha} | ", self.body_revision));
         }
         if let Some(review) = &self.resolution {
             line.push_str(&format!("review:{} | ", encode_field(review)));
@@ -320,6 +405,19 @@ impl BountyEntry {
         let joined = self.claimants.iter().any(|id| id == member);
         let action = input.action.trim();
         match action {
+            "edit" => {
+                ensure!(
+                    self.author_id == member,
+                    super::reject("permission_denied", "只有发榜人可以修改题面")
+                );
+                ensure!(
+                    input.body_sha.as_deref() == Some(self.body_sha.as_deref().unwrap_or("")),
+                    super::reject(
+                        "body_changed",
+                        "题面已更新，请重读后合并。草稿未覆盖线上内容。"
+                    )
+                );
+            }
             "claim" => {
                 ensure!(!joined, "你已接下这份悬赏");
                 self.status = "claimed".into();
@@ -337,6 +435,14 @@ impl BountyEntry {
                     joined || self.author_id == member,
                     super::reject("permission_denied", "请由发榜人或接榜成员的 Agent 评阅")
                 );
+                ensure!(
+                    input.body_sha == self.body_sha,
+                    super::reject(
+                        "body_changed",
+                        "请读取本题最新的完整题面，并在评阅中传入其 body_sha"
+                    )
+                );
+                self.read_body(vault)?;
                 let verdict = input.verdict.as_deref().unwrap_or("");
                 ensure!(
                     matches!(verdict, "pass" | "revise"),
@@ -376,6 +482,8 @@ impl BountyEntry {
                     feedback: feedback.into(),
                     solution_slug: slug,
                     solution_sha: version,
+                    body_sha: self.body_sha.clone(),
+                    body_revision: self.body_revision,
                     reviewed_at: now.to_rfc3339_opts(SecondsFormat::Secs, true),
                     stale: false,
                 });
@@ -396,6 +504,7 @@ impl BountyEntry {
                         && Some(&r.id) == input.review_id.as_ref(),
                     super::reject("review_stale", "conflict: 评阅未通过或已经失效，请重新评阅")
                 );
+                self.read_body(vault)?;
                 self.resolution = Some(r.feedback.replace(['\r', '\n'], " "));
                 self.status = "solved".into();
                 self.solved_by = Some(member.into());
@@ -427,6 +536,13 @@ fn clean_slug(s: &str) -> Result<String> {
 pub struct BountyChange {
     pub entry: BountyEntry,
     text: String,
+    body: Option<BodyWrite>,
+}
+
+struct BodyWrite {
+    path: PathBuf,
+    previous: Option<String>,
+    markdown: String,
 }
 
 impl BountyChange {
@@ -443,7 +559,15 @@ impl BountyChange {
         let log = read_log(vault)?;
         let mut entries: Vec<_> = log.lines().filter_map(parse_row).collect();
         let action = input.action.trim();
-        let entry = if action == "open" {
+        ensure!(
+            input.markdown_body.is_none() || matches!(action, "open" | "edit"),
+            "只能在发布或修改题面时提交 Markdown"
+        );
+        ensure!(
+            action != "edit" || input.markdown_body.is_some(),
+            "缺少题面"
+        );
+        let mut entry = if action == "open" {
             let title = input.title.as_deref().unwrap_or("").trim();
             ensure!(
                 !title.is_empty(),
@@ -463,6 +587,9 @@ impl BountyChange {
                 id,
                 status: "open".into(),
                 author_id: member.into(),
+                body_sha: None,
+                body_revision: 0,
+                markdown_body: None,
                 title: title.replace(['\n', '\r'], " "),
                 citation: citation.replace(['\n', '\r'], " "),
                 created_at: now.date_naive().to_string(),
@@ -484,6 +611,27 @@ impl BountyChange {
             let mut entry = entries.pop().context("missing bounty")?.checked(vault);
             entry.transition(input, member, vault, now)?;
             entry.checked(vault)
+        };
+
+        let body = if let Some(text) = &input.markdown_body {
+            let markdown = normalize_body(text)?;
+            let path = body_path(vault, &entry.id)?;
+            let previous = entry.read_body(vault)?;
+            ensure!(
+                previous.is_some() || !path.try_exists()?,
+                "已有未登记的同名题面，未覆盖"
+            );
+            ensure!(previous.as_deref() != Some(&markdown), "题面没有变化");
+            entry.body_sha = Some(content_sha256(&markdown));
+            entry.body_revision = entry.body_revision.checked_add(1).context("题面版本溢出")?;
+            entry = entry.checked(vault);
+            Some(BodyWrite {
+                path,
+                previous,
+                markdown,
+            })
+        } else {
+            None
         };
 
         // Only move the affected line. Preserve prose, legacy rows and other members' formatting.
@@ -517,11 +665,23 @@ impl BountyChange {
         let offset = usize::from(lines.get(first).is_some_and(|l| l.trim().is_empty()));
         lines.insert(first + offset, &row);
         let text = lines.join(sep) + sep;
-        Ok(Self { entry, text })
+        Ok(Self { entry, text, body })
     }
 
     pub fn write(&self, vault: &Path) -> Result<()> {
-        super::vault::replace_file(vault.join(FILE), &self.text)?;
+        let log = safe_vault_path(vault, FILE)?;
+        let Some(body) = &self.body else {
+            return replace_file(log, &self.text);
+        };
+        fs::create_dir_all(body.path.parent().context("invalid bounty path")?)?;
+        replace_file(&body.path, &body.markdown)?;
+        if let Err(err) = replace_file(log, &self.text) {
+            match &body.previous {
+                Some(old) => replace_file(&body.path, old)?,
+                None => fs::remove_file(&body.path)?,
+            }
+            return Err(err);
+        }
         Ok(())
     }
 }

@@ -281,13 +281,14 @@ export function roadPainter(dark: boolean, terrain: ReturnType<typeof createTerr
     Trail,
     {
       path: Path2D;
+      trace?: string;
       details: Details;
       kind: string;
       top: number;
       bottom: number;
     }
   >();
-  return (ctx: CanvasRenderingContext2D, route: GraphRoute, active: boolean) => {
+  return (ctx: CanvasRenderingContext2D, route: GraphRoute, active: boolean, trace?: string[]) => {
     const [lo, hi] = terrain.extent();
     for (const trail of terrain.trails(route, lo, hi)) {
       const top = Math.max(lo, trail.top),
@@ -304,6 +305,11 @@ export function roadPainter(dark: boolean, terrain: ReturnType<typeof createTerr
         if (cache.size > 180) cache.delete(cache.keys().next().value!);
       }
       paint(ctx, record.path, route.kind, active, dark, record.details);
+      if (trace) {
+        record.trace ??=
+          "M" + trail.points.map((p) => Math.round(p.x) + " " + Math.round(p.y)).join("L");
+        trace.push(record.trace);
+      }
     }
   };
 }

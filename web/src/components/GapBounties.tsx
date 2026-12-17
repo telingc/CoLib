@@ -19,7 +19,7 @@ export function GapBounties({
   gap: string;
   entries: BountyEntry[];
   onSelect: (id: string) => void;
-  onPublish?: (title: string, citation?: string, reward?: Reward) => Promise<void>;
+  onPublish?: (title: string, citation?: string, reward?: Reward, body?: string) => Promise<void>;
   onCancel?: () => void;
   onAttach?: () => void;
   autoFocus?: boolean;

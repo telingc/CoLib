@@ -10,13 +10,105 @@ const vite = await createServer({
   server: { middlewareMode: true, hmr: false, watch: null },
   optimizeDeps: { noDiscovery: true },
 });
-const [{ createTrails, Surface }, { roadProfile }, { summitSites }, { studyCalendar }] =
-  await Promise.all([
-    vite.ssrLoadModule("/src/lib/world/trails.ts"),
-    vite.ssrLoadModule("/src/lib/world/roads.ts"),
-    vite.ssrLoadModule("/src/lib/world/scenery.ts"),
-    vite.ssrLoadModule("/src/lib/studyCalendar.ts"),
-  ]).finally(() => vite.close());
+const [
+  { createTrails, Surface },
+  { roadProfile },
+  { summitSites },
+  { studyCalendar },
+  { layoutGraph },
+  { roadNetwork },
+] = await Promise.all([
+  vite.ssrLoadModule("/src/lib/world/trails.ts"),
+  vite.ssrLoadModule("/src/lib/world/roads.ts"),
+  vite.ssrLoadModule("/src/lib/world/scenery.ts"),
+  vite.ssrLoadModule("/src/lib/studyCalendar.ts"),
+  vite.ssrLoadModule("/src/lib/graphLayout.ts"),
+  vite.ssrLoadModule("/src/lib/world/network.ts"),
+]).finally(() => vite.close());
+
+test("Dense roads share junctions, but only direct neighbours get highlighted doors", () => {
+  const nodes = Array.from({ length: 34 }, (_, i) => ({
+    id: "w" + i,
+    kind: i === 33 ? "gap" : "concept",
+    label: "n" + i,
+    revision: 34 - i,
+    contributors: ["a"],
+  }));
+  const edges = [];
+  const connect = (a, b, kind = "wikilink") =>
+    edges.push({ source: nodes[a].id, target: nodes[b].id, kind });
+  for (let i = 0; i < 22; i++)
+    for (let j = i + 1; j < 22; j++) {
+      if ((i + j) % 3 === 1 || j - i === 1 || i === 0) connect(i, j);
+    }
+  for (let i = 23; i < 31; i++) connect(22, i);
+  connect(30, 33, "gap");
+  connect(3, 33, "gap");
+  connect(31, 32, "section");
+  connect(7, 0); // reverse link shares the same physical track
+  const before = structuredClone({ nodes, edges });
+  for (const compact of [false, true]) {
+    const layout = layoutGraph({ nodes, edges }, compact);
+    const network = roadNetwork(layout);
+    assert.equal(network, roadNetwork(layout));
+    for (const detail of [true, false]) {
+      const physical = network.visible(-100, layout.svgHeight + 100, detail);
+      assert.equal(new Set(physical).size, physical.length);
+      const mains = physical.filter((r) => r.segment && !r.segment.spur);
+      assert.ok(mains.length >= 29 && mains.length <= 38);
+      if (!detail) assert.equal(mains.length, 29);
+      assert.ok(physical.length < edges.length);
+      assert.equal(physical.filter((r) => r.segment?.spur).length, 31);
+      assert.equal(
+        network.visible(-100, layout.svgHeight + 100, detail, "w33").filter((r) => r.kind === "gap")
+          .length,
+        2,
+      );
+      assert.equal(physical.filter((r) => r.kind === "section").length, 1);
+      assert.ok(mains.every((r) => r.from.row < 22 === r.to.row < 22));
+      const survey = createTrails(layout, () => Surface.Plain);
+      for (const road of physical) {
+        if (!road.segment) continue;
+        const parts = survey(road, -100, layout.svgHeight + 100);
+        assert.deepEqual(parts[0].points[0], road.segment.start);
+        assert.deepEqual(parts.at(-1).points.at(-1), road.segment.end);
+        assert.ok(parts.every((part) => part.points.every((p) => Number.isFinite(p.x + p.y))));
+      }
+      for (const n of nodes) {
+        const physicalSet = new Set(network.visible(-100, layout.svgHeight + 100, detail, n.id));
+        const highlighted = network.active(n.id, detail);
+        const ends = new Set();
+        for (const r of highlighted) {
+          assert.ok(physicalSet.has(r));
+          if (!r.segment || r.segment.spur) {
+            ends.add(r.from.node.id);
+            ends.add(r.to.node.id);
+          }
+        }
+        ends.delete(n.id);
+        assert.deepEqual(ends, new Set(layout.adjacency[n.id].map((n) => n.other)));
+      }
+    }
+  }
+  assert.deepEqual({ nodes, edges }, before);
+});
+
+test("A thousand-spoke hub keeps a bounded number of visible shared segments", () => {
+  const nodes = Array.from({ length: 1001 }, (_, i) => ({
+    id: "n" + i,
+    revision: 1001 - i,
+    kind: "concept",
+    label: "n" + i,
+    contributors: [],
+  }));
+  const edges = nodes.slice(1).map((n) => ({ source: "n0", target: n.id, kind: "wikilink" }));
+  const layout = layoutGraph({ nodes, edges });
+  const net = roadNetwork(layout);
+  const visible = net.visible(22000, 22800, true, "n0");
+  assert.ok(visible.length > 15 && visible.length < 70);
+  assert.ok(visible.every((road) => net.active("n0").has(road)));
+  assert.equal([...net.active("n980")].filter((r) => r.segment?.spur).length, 2);
+});
 
 test("A summit samples the whole snowy shelf, keeps clear of roads and survives strip seams", () => {
   const shelf = {

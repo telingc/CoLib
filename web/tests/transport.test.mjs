@@ -257,6 +257,7 @@ test("Saved Codex thread panels and fresh global tabs share the current bundle",
       "0.6.4",
       "0.6.5",
       "0.6.6",
+      "0.6.7",
     ];
     for (const uri of [
       "ui://colib/panel.html",
@@ -300,6 +301,22 @@ test(
         bounty: { action: "open", title: "电场恒为零，电势差是多少？", reward: "coffee" },
       });
       const id = posted.bounty_id;
+      const body = "## 条件\n只考虑连通区域内的路径，$E=0$。";
+      const edited = await call(owner, "app_bounty", {
+        action: "edit",
+        bounty_id: id,
+        body_sha: "",
+        markdown_body: body,
+      });
+      const question = (await call(peer, "locate", { view: "bounties", queries: [id] }))
+        .bounties[0];
+      assert.equal(question.markdown_body, body);
+      assert.equal(edited.bounty.body_sha, question.body_sha);
+      assert.equal(edited.bounty.markdown_body, undefined);
+      assert.equal(
+        (await call(peer, "locate", { view: "bounties" })).bounties[0].markdown_body,
+        undefined,
+      );
       await call(peer, "commit", {
         request_id: "test-join",
         bounty: { action: "claim", bounty_id: id },
@@ -353,6 +370,8 @@ test(
       await student.button("概念 · 恒零电场").waitFor();
       await student.frame.locator('[data-bounty="' + id + '"]').click();
       await student.button("请 Agent 验收").waitFor();
+      await student.frame.getByRole("heading", { name: "条件" }).waitFor();
+      assert.equal(await student.button("编辑题面").count(), 0);
 
       await lab.stop();
       await student.wake();
@@ -380,6 +399,7 @@ test(
         request_id: "test-review",
         bounty: {
           action: "review",
+          body_sha: question.body_sha,
           bounty_id: id,
           verdict: "pass",
           resolution: "已核对零场条件和线积分。",

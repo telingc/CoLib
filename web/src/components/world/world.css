@@ -65,6 +65,30 @@ html:has(.world-root) {
 .world-active {
   z-index: 3;
 }
+.world-landmark[data-world-linked] .world-label {
+  border-color: color-mix(in srgb, var(--map-active) 58%, var(--map-paper));
+}
+.world-trace {
+  fill: none;
+  opacity: 0;
+  stroke: #fffde1;
+  stroke-width: 2.1;
+  stroke-dasharray: 2 18;
+  stroke-linecap: round;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .world-trace {
+    opacity: 1;
+  }
+  .world-trace path {
+    animation: trail-pulse 1150ms ease-out both;
+  }
+}
+@keyframes trail-pulse {
+  0%,100% { opacity: 0; }
+  18%,62% { opacity: 0.95; }
+  100% { stroke-dashoffset: -36; }
+}
 .world-label {
   position: absolute;
   top: calc(100% - 1px);

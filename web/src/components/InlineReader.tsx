@@ -13,7 +13,7 @@ import type {
 } from "@/lib/types";
 
 export type ReaderTarget =
-  | { view: "note"; path: string }
+  | { view: "note"; path: string; section?: string }
   | { view: "pdf"; book_slug: string; page?: number };
 
 interface InlineReaderProps {
@@ -40,7 +40,10 @@ interface InlineReaderProps {
 
 function visit(target: ReaderTarget, section?: string) {
   // Two visits to the same article may start at different headings.
-  const place: NotePlace = { section, offsets: new Map() };
+  const place: NotePlace = {
+    section: section ?? (target.view === "note" ? target.section : undefined),
+    offsets: new Map(),
+  };
   return { target, place };
 }
 

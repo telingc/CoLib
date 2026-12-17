@@ -42,7 +42,9 @@ test(
         await source.screenshot({ path: join(process.env.COLIB_PREVIEW_DIR, name + ".png") });
     };
     const unix = await context.newPage();
-    await unix.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "MacIntel" }));
+    await unix.addInitScript(() =>
+      Object.defineProperty(navigator, "platform", { value: "MacIntel" }),
+    );
     await unix.goto(lab.origin + "/join");
     assert.equal(await unix.locator("#download").getAttribute("download"), "CoLib.zip");
     assert.equal(await unix.locator("[role=radiogroup]").count(), 0);
@@ -170,8 +172,28 @@ test(
     assert.match(last, /updated$/);
     await lab.login();
     assert.equal(await readFile(check, "utf8"), last);
+    const timer = join(lab.state, "updater", "simulate-periodic.task");
+    const status = join(lab.state, "updater", "schedule.txt");
+    assert.equal(await readFile(timer, "utf8"), "PT4H --periodic");
+    await lab.run(lab.updater, ["--periodic"]);
+    assert.match(await readFile(check, "utf8"), / current$/);
+    assert.ok(privateBytes.equals(await readFile(privateFile)));
+    // A restrictive Windows policy must leave the startup preference intact.
+    const deny = join(lab.state, "updater", "simulate-policy.denied");
+    await unlink(timer);
+    await writeFile(deny, "");
+    await assert.rejects(lab.run(lab.updater, ["--sync-schedule"]));
+    assert.equal(await readFile(status, "utf8"), "login-only");
+    assert.ok((await lab.status()).enabled);
+    await unlink(deny);
+    await lab.login();
+    assert.equal(await readFile(status, "utf8"), "periodic");
     await unlink(join(lab.state, "updater", "simulate-login.enabled"));
     await unlink(check);
+    await lab.run(lab.updater, ["--periodic"]);
+    await lab.run(lab.updater, ["--sync-schedule"]);
+    assert.equal(await readFile(status, "utf8"), "off");
+    assert.ok(!existsSync(timer));
     await lab.login();
     assert.ok(!existsSync(check));
     assert.deepEqual(errors, []);
@@ -183,70 +205,97 @@ test(
 
 const windows = { skip: process.platform !== "win32", timeout: 90000 };
 
-test("Windows: a returning admin can install with the current credential and no pairing", windows, async (t) => {
-  const lab = await startXavierLab();
-  t.after(() => lab.stop());
-  await lab.prepareExistingAdmin();
-  const account = join(lab.state, "credentials.json");
-  const original = await readFile(account);
-  await lab.run(lab.setup, ["--exercise-pair"]);
-  assert.ok((await readFile(account)).equals(original));
-  const status = await lab.status();
-  assert.ok(status.active && status.enabled);
-  assert.ok(!existsSync(join(lab.home, "challenge.txt")));
-  assert.ok(!existsSync(join(lab.home, "activation.png")));
-  for (const name of ["returning.png", "installed.png"]) {
-    const source = join(lab.home, name);
-    assert.ok(existsSync(source));
-    if (process.env.COLIB_PREVIEW_DIR)
-      await copyFile(source, join(process.env.COLIB_PREVIEW_DIR, "admin-" + name));
-  }
-});
-
-test("Windows: cancelling replacement preserves access, and first join omits that prompt", windows, async (t) => {
-  const lab = await startXavierLab();
-  t.after(() => lab.stop());
-  const pair = (data, cookie) =>
-    fetch(lab.origin + "/api/pair", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Origin: lab.origin,
-        ...(cookie ? { Cookie: cookie } : {}),
-      },
-      body: JSON.stringify(data),
-    });
-  const challengeFile = join(lab.home, "challenge.txt");
-  const gate = join(lab.home, "activation.txt");
-  const activation = join(lab.home, "activation.png");
-  for (const [action, member_id] of [["reinvite", "xavier"], ["issue", "new_member"]]) {
-    const ticket = await lab.adminCall("app_invite", { action, member_id });
-    const invite = new URL(ticket._meta.invitation_url).hash.slice(1);
-    const remembered = await pair({ action: "remember", invite });
-    assert.ok(remembered.ok);
-    const cookie = remembered.headers.get("set-cookie").split(";")[0];
-    const running = lab.run(lab.setup, ["--exercise-pair"]).then(
-      () => 0,
-      (e) => e.code || -1,
-    );
-    const challenge = await until(async () => existsSync(challengeFile) && (await readFile(challengeFile, "utf8")));
-    const approved = await pair({ action: "approve", challenge, member_id }, cookie);
-    assert.ok(approved.ok);
-    if (action === "reinvite") {
-      await until(() => existsSync(activation));
-      await writeFile(gate, "cancel");
-      assert.equal(await running, 0);
-      assert.ok(!existsSync(join(lab.state, "credentials.json")));
-      assert.ok(!existsSync(join(lab.state, "updater", "resume.dat")));
-      assert.ok((await lab.status()).old);
-      assert.ok((await pair({ action: "remember", invite })).ok);
-      for (const file of [activation, gate, challengeFile]) await unlink(file);
-    } else {
-      assert.equal(await running, 0);
-      const status = await lab.status();
-      assert.ok(status.active && status.old);
-      assert.ok(!existsSync(activation));
-      assert.ok(existsSync(join(lab.home, "installed.png")));
+test(
+  "Windows: a returning admin can install with the current credential and no pairing",
+  windows,
+  async (t) => {
+    const lab = await startXavierLab();
+    t.after(() => lab.stop());
+    await lab.prepareExistingAdmin();
+    const account = join(lab.state, "credentials.json");
+    const original = await readFile(account);
+    await lab.run(lab.setup, ["--exercise-pair"]);
+    assert.ok((await readFile(account)).equals(original));
+    const status = await lab.status();
+    assert.ok(status.active && status.enabled);
+    assert.ok(!existsSync(join(lab.home, "challenge.txt")));
+    assert.ok(!existsSync(join(lab.home, "activation.png")));
+    // Use the previous, separately compiled launcher as the login target.
+    // The replacement must come from the release pinned in the signed ZIP.
+    const old = join(lab.home, "previous.exe");
+    const current = await readFile(lab.setup);
+    assert.ok(!(await readFile(old)).equals(current));
+    await copyFile(old, lab.updater);
+    const timer = join(lab.state, "updater", "simulate-periodic.task");
+    await unlink(timer);
+    await unlink(join(lab.state, "updater", "schedule.txt"));
+    await lab.run(lab.updater, ["--auto"]);
+    assert.ok((await readFile(lab.updater)).equals(current));
+    assert.ok((await readFile(account)).equals(original));
+    assert.equal(await readFile(timer, "utf8"), "PT4H --periodic");
+    assert.equal((await lab.status()).installed, status.latest);
+    for (const name of ["returning.png", "installed.png"]) {
+      const source = join(lab.home, name);
+      assert.ok(existsSync(source));
+      if (process.env.COLIB_PREVIEW_DIR)
+        await copyFile(source, join(process.env.COLIB_PREVIEW_DIR, "admin-" + name));
     }
-  }
-});
+  },
+);
+
+test(
+  "Windows: cancelling replacement preserves access, and first join omits that prompt",
+  windows,
+  async (t) => {
+    const lab = await startXavierLab();
+    t.after(() => lab.stop());
+    const pair = (data, cookie) =>
+      fetch(lab.origin + "/api/pair", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: lab.origin,
+          ...(cookie ? { Cookie: cookie } : {}),
+        },
+        body: JSON.stringify(data),
+      });
+    const challengeFile = join(lab.home, "challenge.txt");
+    const gate = join(lab.home, "activation.txt");
+    const activation = join(lab.home, "activation.png");
+    for (const [action, member_id] of [
+      ["reinvite", "xavier"],
+      ["issue", "new_member"],
+    ]) {
+      const ticket = await lab.adminCall("app_invite", { action, member_id });
+      const invite = new URL(ticket._meta.invitation_url).hash.slice(1);
+      const remembered = await pair({ action: "remember", invite });
+      assert.ok(remembered.ok);
+      const cookie = remembered.headers.get("set-cookie").split(";")[0];
+      const running = lab.run(lab.setup, ["--exercise-pair"]).then(
+        () => 0,
+        (e) => e.code || -1,
+      );
+      const challenge = await until(
+        async () => existsSync(challengeFile) && (await readFile(challengeFile, "utf8")),
+      );
+      const approved = await pair({ action: "approve", challenge, member_id }, cookie);
+      assert.ok(approved.ok);
+      if (action === "reinvite") {
+        await until(() => existsSync(activation));
+        await writeFile(gate, "cancel");
+        assert.equal(await running, 0);
+        assert.ok(!existsSync(join(lab.state, "credentials.json")));
+        assert.ok(!existsSync(join(lab.state, "updater", "resume.dat")));
+        assert.ok((await lab.status()).old);
+        assert.ok((await pair({ action: "remember", invite })).ok);
+        for (const file of [activation, gate, challengeFile]) await unlink(file);
+      } else {
+        assert.equal(await running, 0);
+        const status = await lab.status();
+        assert.ok(status.active && status.old);
+        assert.ok(!existsSync(activation));
+        assert.ok(existsSync(join(lab.home, "installed.png")));
+      }
+    }
+  },
+);

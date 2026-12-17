@@ -20,6 +20,7 @@ export interface LandmarkActions {
     title: string,
     citation?: string,
     reward?: Reward,
+    body?: string,
   ) => Promise<void>;
   onAttachContext?: (label: string, text: string) => void;
 }
@@ -204,8 +205,8 @@ export const LandmarkDrawer = memo(function LandmarkDrawer({
                 autoFocus={false}
                 onPublish={
                   onOpenGapBounty &&
-                  (async (title, citation, reward) => {
-                    await onOpenGapBounty(node.slug ?? node.label, title, citation, reward);
+                  (async (title, citation, reward, body) => {
+                    await onOpenGapBounty(node.slug ?? node.label, title, citation, reward, body);
                     onClose(node.id);
                   })
                 }

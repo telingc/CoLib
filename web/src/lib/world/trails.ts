@@ -1,4 +1,5 @@
-import { GRAPH_TOP, routeGuide, type GraphLayout, type GraphRoute } from "../graphLayout";
+import { GRAPH_TOP, routeGuide, type GraphLayout } from "../graphLayout";
+import type { Road } from "./network";
 import type { Point } from "./camera";
 
 // Align the search corridor with the graph. Each station can move sideways
@@ -25,7 +26,22 @@ export interface Trail {
 
 // Keep anchors in the same place regardless of which Wiki linked to which.
 // Roads meet at the front of buildings, curving around the lower one's roof.
-function approaches(route: GraphRoute) {
+function approaches(route: Road) {
+  if (route.segment) {
+    const { start, end, spur } = route.segment;
+    const span = end.y - start.y;
+    if (spur || span < 58 || Math.abs(start.x - end.x) > 48) return [start, end];
+    // A low-amplitude bend along a lane keeps the path off the roof line.
+    // Keep the same endpoints when the trail is split across two bands.
+    const sign = route.from.col === 2 ? -1 : 1;
+    const reach = sign * Math.min(15, span * 0.1);
+    return [
+      start,
+      { x: start.x + reach, y: start.y + span * 0.34 },
+      { x: end.x + reach * 0.65, y: end.y - span * 0.32 },
+      end,
+    ];
+  }
   const guide = routeGuide(route);
   const lower = guide.at(-1)!;
   const door = route.to;
@@ -60,7 +76,7 @@ const distance = (a: Point, b: Point) => Math.hypot(b.y - a.y, b.x - a.x);
 // Dynamic programming on a narrow strip around the original centreline.
 // A small bend costs less than following a cliff, fording a bay or crossing
 // a third building. Only a short flight of steps is needed at a forced pass.
-function plan(layout: GraphLayout, route: GraphRoute, guide: Point[], survey: Survey) {
+function plan(layout: GraphLayout, route: Road, guide: Point[], survey: Survey) {
   const start = guide[0],
     end = guide.at(-1)!;
   const length = [0];
@@ -102,8 +118,7 @@ function plan(layout: GraphLayout, route: GraphRoute, guide: Point[], survey: Su
       const house = layout.rows[Math.round((y - GRAPH_TOP) / layout.rowStep)];
       if (
         house &&
-        house !== route.from &&
-        house !== route.to &&
+        (route.segment ? !route.segment.spur : house !== route.from && house !== route.to) &&
         Math.abs(house.x - x) < (house.isHub ? 29 : 20) &&
         Math.abs(house.y - y) < 21
       ) {
@@ -138,7 +153,8 @@ function plan(layout: GraphLayout, route: GraphRoute, guide: Point[], survey: Su
   // Ease the discrete bends into the verge. Keep both ends pinned so that
   // a different viewport or a cache eviction cannot move the junctions.
   const points = line.map((p, i) => {
-    if (!i || i === count) return p;
+    if (!i) return start;
+    if (i === count) return end;
     const a = line[i - 1],
       b = line[i + 1];
     return { x: (a.x + 2 * p.x + b.x) / 4, y: (a.y + 2 * p.y + b.y) / 4 };
@@ -160,16 +176,16 @@ function plan(layout: GraphLayout, route: GraphRoute, guide: Point[], survey: Su
 
 export function createTrails(layout: GraphLayout, survey: Survey) {
   const cache = new Map<string, Trail>();
-  return (route: GraphRoute, top: number, bottom: number) => {
+  return (route: Road, top: number, bottom: number) => {
     if (route.from.y > route.to.y) route = { ...route, from: route.to, to: route.from };
     const count = Math.max(1, Math.ceil((route.last - route.first) / 640));
-    const step = (route.last - route.first) / count;
+    const step = (route.last - route.first) / count || 1;
     const trails: Trail[] = [];
     const first = Math.max(0, Math.floor((top - ROAD_PAD - route.first) / step));
     const last = Math.min(count - 1, Math.floor((bottom + ROAD_PAD - route.first) / step));
     let path: Point[] | undefined;
     for (let i = first; i <= last; i++) {
-      const key = route.from.row + "/" + route.to.row + "/" + i;
+      const key = (route.segment ? "r" : "g") + route.from.row + "/" + route.to.row + "/" + i;
       let trail = cache.get(key);
       if (!trail) {
         path ??= approaches(route);
@@ -180,7 +196,7 @@ export function createTrails(layout: GraphLayout, survey: Survey) {
             ? path
             : sliceGuide(path, i ? low : -Infinity, i === count - 1 ? Infinity : high);
         const points = plan(layout, route, guide, survey);
-        if (i === count - 1) {
+        if (!route.segment && i === count - 1) {
           const door = route.to;
           points.push({ x: door.x, y: door.y + 10 });
         }

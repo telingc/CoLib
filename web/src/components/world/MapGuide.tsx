@@ -7,7 +7,7 @@ import { paintRoadLegend } from "@/lib/world/roads";
 const symbols = [
   ["castle-blue", "概念建筑", "已有 Wiki 笔记"],
   ["ruin", "迷雾废墟", "查看待补充的概念"],
-  ["wikilink", "小径与木桥", "笔记之间的直接链接"],
+  ["wikilink", "小径与木桥", "共用道路，选中后高亮直接关联"],
   ["section", "石板路", "引用同一章或节"],
   ["gap", "踏脚石", "指向知识缺口"],
 ] as const;

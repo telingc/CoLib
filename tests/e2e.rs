@@ -2744,6 +2744,213 @@ fn test_exact_cited_exercises_names_and_incremental_search() {
 }
 
 #[test]
+fn mixed_scripts_require_all_fragments_in_one_wiki() {
+    use colib::core::lookup::Filter;
+    let tmp = TempDir::new().unwrap();
+    let vault = tmp.path();
+    init_vault(vault).unwrap();
+    let db = Db::open_in_memory().unwrap();
+    for (slug, title, body) in [
+        (
+            "images",
+            "镜像法",
+            "汉克尔变换，参阅 [原稿所引](https://example.org/HankelTransform.html)",
+        ),
+        ("only-english", "Hankel matrix", "这是一种矩阵。"),
+        ("only-chinese", "变换", "傅里叶变换"),
+        ("chains", "从秩到 Jordan 分解", "用链给出构造"),
+        ("direct", "Hankel 变换", "直接命中"),
+        ("qr", "QR", "正交三角分解"),
+        ("only-qr", "QR", "数值线性代数"),
+    ] {
+        fs::write(
+            vault.join(format!("wiki/{slug}.md")),
+            format!(
+                "---\ntags: [\"{title}\"]\nsources: [raw/{slug}/note.md]\n---\n# {title}\n\n{body}"
+            ),
+        )
+        .unwrap();
+    }
+    rebuild_derived_files(vault, &db).unwrap();
+    for term in ["Hankel 变换", "hankel变换", "变换 HANKEL", "Hankel-变换"] {
+        let found = db.search_wiki_terms(&[term.into()], 8).unwrap();
+        assert_eq!(found.len(), 2, "{term}: {found:?}");
+        assert!(found
+            .iter()
+            .any(|r| r.slug == "images" && r.snippet.contains("汉克尔变换")));
+        if term == "Hankel 变换" {
+            assert_eq!(found[0].slug, "direct");
+        }
+    }
+    let one = db
+        .search_filtered(
+            &["Hankel变换".into()],
+            8,
+            Filter {
+                source: Some("raw/images/"),
+                exclude_tags: &[],
+            },
+        )
+        .unwrap();
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].slug, "images");
+    for term in ["QR分解", "qr 分解", "分解 QR"] {
+        let found = db.search_wiki_terms(&[term.into()], 8).unwrap();
+        assert_eq!(found.len(), 1, "{term}: {found:?}");
+        assert_eq!(found[0].slug, "qr");
+    }
+    assert!(db
+        .search_wiki_terms(&["Hankel 积分".into()], 8)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        db.search_wiki_terms(&["Jordan链".into()], 8).unwrap()[0].slug,
+        "chains"
+    );
+}
+
+#[tokio::test]
+async fn markdown_bounties_lazy_author_edits_and_review_versions() {
+    use colib::core::db::MemberRecord;
+    async fn call(s: &CoreService, actor: &MemberRecord, name: &str, args: Value) -> Value {
+        let input = json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":name,"arguments":args}});
+        let res = process_stdio_line(s, actor, &input.to_string())
+            .await
+            .unwrap();
+        assert!(res["result"].is_object(), "{res}");
+        res["result"]["structuredContent"].clone()
+    }
+    let tmp = TempDir::new().unwrap();
+    let cfg = AppConfig::for_test(tmp.path().join("data"));
+    let vault = &cfg.vault_dir;
+    init_vault(vault).unwrap();
+    git::ensure_repo(vault, &cfg.git_branch, None).unwrap();
+    fs::write(vault.join("wiki/OPEN_QUESTIONS.md"),"# 问题\n\n## 待解\n\n- [ ] **Q-005** | @conway | 2026-12-17 | reward:coffee | 待关联出处 | 保留的旧题\n").unwrap();
+    let solution = "# 解答\n\n答案";
+    fs::write(vault.join("wiki/solution.md"), solution).unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let (author, _) = create_member(&db, "conway", "Conway", false, None).unwrap();
+    let (other, _) = create_member(&db, "xavier", "Xavier", true, None).unwrap();
+    rebuild_derived_files(vault, &db).unwrap();
+    let s = CoreService::new(Arc::new(cfg.clone()), db, Arc::new(PromptStore::embedded()));
+    let body="## 分段证明\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n$V=0$，参见 [[solution|解答]]\n\n- [ ] **Q-999** | @x | 不应解析";
+    let open = call(
+        &s,
+        &author,
+        "app_open_bounty",
+        json!({"title":"新题","markdown_body":body.replace('\n',"\r\n")}),
+    )
+    .await;
+    assert_eq!(open["bounty_id"], "Q-006", "{open}");
+    assert!(!open.to_string().contains("分段证明"));
+    assert_eq!(s.list_bounties().unwrap().len(), 2);
+    let path = vault.join("bounties/Q-006.md");
+    assert_eq!(fs::read_to_string(&path).unwrap(), body);
+    let lookup = |id: &str| json!({"view":"bounties","queries":[id]});
+    let list = call(&s, &other, "locate", json!({"view":"bounties"})).await;
+    assert!(!list.to_string().contains("分段证明"));
+    let detail = call(&s, &other, "locate", lookup("q-006")).await;
+    assert_eq!(detail["bounties"][0]["markdown_body"], body);
+    assert_eq!(detail["bounties"][0]["body_revision"], 1);
+    assert_eq!(
+        call(&s, &other, "locate", lookup("Ｑ－００６")).await["bounties"][0]["markdown_body"],
+        body
+    );
+    let app = call(
+        &s,
+        &other,
+        "app_bounty",
+        json!({"action":"detail","bounty_id":"Q-006"}),
+    )
+    .await;
+    assert_eq!(app["bounty"], detail["bounties"][0]);
+    let sha = &app["bounty"]["body_sha"];
+    assert!(sha.is_string());
+    let edit = |id: &str, body: &str, sha: &str| json!({"action":"edit","bounty_id":id,"markdown_body":body,"body_sha":sha});
+    let first = edit("Q-005", "## 补充旧题", "");
+    assert_eq!(
+        call(&s, &other, "app_bounty", first.clone()).await["error_code"],
+        "permission_denied"
+    );
+    assert!(!vault.join("bounties/Q-005.md").exists());
+    let changed = call(&s, &author, "commit", json!({"bounty":first})).await;
+    assert_eq!(changed["bounty_id"], "Q-005");
+    assert_eq!(
+        s.bounty_status("Q-005").await.unwrap().reward.as_deref(),
+        Some("coffee")
+    );
+    assert_eq!(
+        call(&s, &author, "app_bounty", first).await["error_code"],
+        "body_changed"
+    );
+    let claim = call(
+        &s,
+        &other,
+        "app_bounty",
+        json!({"action":"claim","bounty_id":"Q-006"}),
+    )
+    .await;
+    assert_eq!(claim["bounty"]["status"], "claimed");
+    let mut review = json!({"bounty":{"action":"review","bounty_id":"Q-006","verdict":"pass","resolution":"依据充分","solution_slug":"solution","solution_sha":colib::core::vault::content_sha256(solution)}});
+    assert_eq!(
+        call(&s, &other, "commit", review.clone()).await["error_code"],
+        "body_changed"
+    );
+    review["bounty"]["body_sha"] = sha.clone();
+    let passed = call(&s, &other, "commit", review.clone()).await;
+    assert_eq!(passed["bounty_id"], "Q-006", "{passed}");
+    let ready = s.bounty_status("Q-006").await.unwrap();
+    assert_eq!(ready.status, "reviewed");
+    let old_review = ready.assessment.unwrap().id;
+    let update = edit("Q-006", "已修订", sha.as_str().unwrap());
+    let saved = call(&s, &author, "app_bounty", update.clone()).await;
+    assert_eq!(saved["bounty"]["status"], "claimed");
+    assert_eq!(saved["bounty"]["assessment"]["stale"], true);
+    assert_eq!(saved["bounty"]["body_revision"], 2);
+    assert_eq!(
+        call(&s, &author, "app_bounty", update).await["error_code"],
+        "body_changed"
+    );
+    assert_eq!(
+        call(&s, &other, "commit", review).await["error_code"],
+        "body_changed"
+    );
+    assert!(s
+        .archive_bounty(&author, "Q-006", &old_review)
+        .await
+        .is_err());
+    let inbox = s.db.inbox("xavier", None, false).unwrap();
+    assert!(inbox
+        .items
+        .unwrap()
+        .iter()
+        .any(|n| n.kind == "edit" && n.target == "Q-006"));
+    for invalid in ["\0hidden".into(), " ".into(), "界".repeat(22000)] {
+        assert_eq!(
+            call(
+                &s,
+                &author,
+                "app_open_bounty",
+                json!({"title":"Bad","markdown_body":invalid})
+            )
+            .await["error_code"],
+            "invalid_bounty_body"
+        );
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), "已修订");
+    assert!(!fs::read_to_string(vault.join("dashboard-data.json"))
+        .unwrap()
+        .contains("已修订"));
+    assert!(s
+        .db
+        .search_wiki_terms(&["已修订".into()], 8)
+        .unwrap()
+        .is_empty());
+    fs::write(path, "外部修改").unwrap();
+    assert!(s.bounty_detail("Q-006").await.is_err());
+}
+
+#[test]
 fn archived_heatmap_retains_note_targets_beyond_the_activity_limit() {
     let tmp = TempDir::new().unwrap();
     let vault = tmp.path();

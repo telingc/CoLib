@@ -95,6 +95,7 @@ function World({
 }: PixelWorldExploreProps & { art: Art }) {
   const root = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const pulse = useRef<SVGPathElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const [size, setSize] = useState(screenSize);
@@ -156,7 +157,14 @@ function World({
   );
   useLayoutEffect(() => {
     if (canvas.current)
-      return painter.paint(canvas.current, { camera, size, focus, neighbors, member });
+      return painter.paint(canvas.current, {
+        camera,
+        size,
+        focus,
+        neighbors,
+        member,
+        pulse: pulse.current,
+      });
   }, [camera, size, focus, neighbors, member, painter]);
 
   // Keep the source board mounted and inert. It maintains its own scroll
@@ -388,6 +396,14 @@ function World({
             aria-label="知识大陆，拖动平移，滚轮缩放，方向键切换地标，回车查看详情"
             tabIndex={0}
           />
+          {focus && (
+            <svg
+              aria-hidden="true"
+              className="world-trace absolute inset-0 size-full pointer-events-none"
+            >
+              <path key={focus} ref={pulse} />
+            </svg>
+          )}
         </div>
         {points.map((p) => {
           const { node } = p;
@@ -421,6 +437,7 @@ function World({
             <button
               key={node.id}
               data-world-id={node.id}
+              data-world-linked={neighbors?.has(node.id) || undefined}
               data-side={label?.side}
               className={cn("world-landmark", gap && "world-gap", active && "world-active")}
               style={

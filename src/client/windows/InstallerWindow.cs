@@ -69,14 +69,17 @@ internal sealed partial class InstallerWindow : Form
         automatic.Bounds = new Rectangle(29,241,395,28);
         automatic.Font = receipt.Font;
         automatic.ForeColor = muted;
-        automatic.Text = "每天首次登录 Windows 时检查并安装更新";
+        automatic.Text = "登录 Windows 时和每 4 小时自动检查并更新";
 #if SIMULATION
         automatic.Text = "启用模拟自动更新（不会修改系统启动项）";
 #endif
         automatic.Checked = !File.Exists(Setup.ProgramPath) || Setup.Automatic;
         automatic.CheckedChanged += delegate {
             if (!Setup.IsUpdater) return;
-            try { Setup.Automatic = automatic.Checked; }
+            try {
+                Setup.Automatic = automatic.Checked;
+                if (LoginOnly()) note.Text = "系统限制了定时检查，仍会在登录时更新。";
+            }
             catch { note.Text = "未能更改登录更新设置，请检查启动目录权限。"; }
         };
         action.Bounds = new Rectangle(238,283,186,42);
@@ -148,6 +151,11 @@ internal sealed partial class InstallerWindow : Form
         detail.Visible = true;
     }
 
+    static bool LoginOnly()
+    {
+        return Setup.Automatic && File.Exists(UpdateSchedule.Status) && File.ReadAllText(UpdateSchedule.Status)=="login-only";
+    }
+
     async Task Start()
     {
         progress.Visible = detail.Visible = false;
@@ -161,7 +169,7 @@ internal sealed partial class InstallerWindow : Form
         else if (Setup.IsUpdater)
         {
             title.Text = "本地组件   v" + Setup.Current;
-            note.Text = new Uri(global::Site.Origin).Host;
+            note.Text = LoginOnly() ? "系统限制了定时检查，仍会在登录时更新。" : new Uri(global::Site.Origin).Host;
             ShowAccount(Setup.Account);
             Buttons("检查并更新",async delegate { await Apply(null,true); },"关闭",Done);
         }
@@ -253,6 +261,7 @@ internal sealed partial class InstallerWindow : Form
                     try { Setup.Automatic=enable; }
                     catch { receipt.Text="未能保存自动更新设置，请在本地更新器中重试。"; }
                 }
+                if (LoginOnly()) receipt.Text="系统限制了定时检查，仍会在登录时更新。";
             }
             else
             {

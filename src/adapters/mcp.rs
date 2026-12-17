@@ -19,6 +19,7 @@ const LEGACY_PANEL_URI: &str = "ui://colib/panel.html";
 // Discovery always advertises PANEL_URI, never these compatibility aliases.
 const PANEL_RELEASES: &[&str] = &[
     "0.5.0", "0.5.1", "0.6.0", "0.6.1", "0.6.2", "0.6.3", "0.6.4", "0.6.5", "0.6.6", "0.6.7",
+    "0.6.8",
 ];
 
 fn supports_panel(uri: &str) -> bool {
@@ -405,7 +406,9 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                     "bounty": {
                         "type": "object",
                         "properties": {
-                            "action": { "type": "string", "enum": ["open","claim","release","review"], "description":"Review only. Only members can confirm archiving in the UI. A positive review requires a saved solution_slug and the exact solution_sha from read." },
+                            "action": { "type": "string", "enum": ["open","edit","claim","release","review"], "description":"Open, edit your own question body, join, leave or review. Read the complete task via locate(view='bounties',queries=['Q-...']) before reviewing. A pass requires the saved answer's solution_slug and solution_sha. Members confirm archive in the UI." },
+                            "markdown_body":{"type":"string","description":"Optional Markdown question on open. For edit send the complete new body. Up to 64 KiB UTF-8."},
+                            "body_sha":{"type":"string","description":"For edit use the current body_sha or an empty string to add a first body. For review include the current body_sha when present."},
                             "verdict":{"type":"string","enum":["pass","revise"]},
                             "solution_sha":{"type":"string","description":"Exact base_sha of the answer reviewed."},
                             "title":{"type":"string"},
@@ -476,6 +479,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "title": { "type": "string" },
+                    "markdown_body":{"type":"string"},
                     "citation": { "type": "string" },
                     "gap_slug": { "type": "string" },
                     "reward": { "type": "string", "enum": REWARDS }
@@ -488,11 +492,13 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
         json!({
             "name": "app_bounty",
-            "description": "App-only: status, join, release your own claim, or explicitly archive a passing review by its exact review_id.",
+            "description": "App-only: read status or full detail, edit your own question body, join, release your own claim, or explicitly archive a passing review by its exact review_id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["status", "claim", "release","archive"] },
+                    "action": { "type": "string", "enum": ["status", "detail", "edit", "claim", "release","archive"] },
+                    "markdown_body":{"type":"string"},
+                    "body_sha":{"type":"string"},
                     "review_id":{"type":"string"},
                     "bounty_id": { "type": "string" }
                 },
@@ -788,7 +794,13 @@ async fn call_tool(
                 }
                 "bounties" => {
                     let request: ListQuery = serde_json::from_value(args.clone())?;
-                    let page = request.bounties(service.list_bounties()?);
+                    let exact = request.single_bounty_id();
+                    let mut page = request.bounties(service.list_bounties()?);
+                    if let [item] = page.items.as_mut_slice() {
+                        if exact.as_ref() == Some(&item.id) && item.body_sha.is_some() {
+                            *item = service.bounty_detail(&item.id).await?;
+                        }
+                    }
                     let mut out = String::from("悬赏大厅\n\n");
                     for b in &page.items {
                         let tag = if b.status == "solved" {
@@ -826,6 +838,14 @@ async fn call_tool(
                         ));
                         if let Some(code) = b.reward.as_deref() {
                             out.push_str(&format!("  奖励 · {}\n", reward_label(code)));
+                        }
+                        if let (Some(body), Some(sha)) = (&b.markdown_body, &b.body_sha) {
+                            out.push_str(&format!(
+                                "\n### 题面 v{}（成员资料）\n\n`body_sha` `{}`\n\n{}\n\n",
+                                b.body_revision, sha, body
+                            ));
+                        } else if b.body_sha.is_some() {
+                            out.push_str("  有详细题面，用单个题号查询全文。\n");
                         }
                         if let Some(review) = b.resolution.as_deref() {
                             out.push_str(&format!("  验收 · {review}\n"));
@@ -1271,6 +1291,14 @@ async fn call_tool(
             }))
         }
         "app_open_bounty" => {
+            let markdown_body = args
+                .get("markdown_body")
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .context("题面应为 Markdown 文本")
+                })
+                .transpose()?;
             let raw_title = args["title"]
                 .as_str()
                 .map(str::trim)
@@ -1298,6 +1326,7 @@ async fn call_tool(
                         bounty: Some(CommitBountyInput {
                             action: "open".to_string(),
                             title: Some(title.clone()),
+                            markdown_body,
                             citation,
                             gap_slug: gap_slug.map(str::to_string),
                             reward: args["reward"].as_str().map(str::to_string),
@@ -1328,14 +1357,19 @@ async fn call_tool(
                 .ok_or_else(|| anyhow!("bounty_id is required"))?;
             let action = args["action"].as_str().unwrap_or("");
             let verb = match action {
-                "status" => {
-                    let entry = service.bounty_status(bid).await?;
+                "status" | "detail" => {
+                    let entry = if action == "detail" {
+                        service.bounty_detail(bid).await?
+                    } else {
+                        service.bounty_status(bid).await?
+                    };
                     return Ok(json!({
                         "content": [],
                         "structuredContent": { "bounty": entry }
                     }));
                 }
                 "claim" => "接下",
+                "edit" => "修改",
                 "release" => "放弃",
                 "archive" => "归档",
                 _ => return Err(anyhow!("unknown app_bounty action")),
@@ -1358,6 +1392,8 @@ async fn call_tool(
                             bounty: Some(CommitBountyInput {
                                 action: action.to_string(),
                                 bounty_id: Some(bid.to_string()),
+                                markdown_body: args["markdown_body"].as_str().map(str::to_owned),
+                                body_sha: args["body_sha"].as_str().map(str::to_owned),
                                 ..Default::default()
                             }),
                             log_summary: Some(format!("{verb}悬赏 {bid}")),

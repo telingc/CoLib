@@ -340,10 +340,7 @@ impl Db {
                 anyhow::bail!("该 ID 已有账号，请在成员列表中选择重新邀请或恢复。")
             }
             ("replace", Some((role, false))) | ("restore", Some((role, true)))
-                if role == "member" =>
-            {
-                ()
-            }
+                if role == "member" => {}
             _ => anyhow::bail!(
                 "无法操作该账号，请刷新列表并确认成员状态。管理员账号须在服务器管理。"
             ),
@@ -873,6 +870,7 @@ impl Db {
                 continue;
             }
             let mut term_scores = HashMap::<String, f64>::new();
+            let mixed = mixed_parts(&term_lower);
             let trigram = term_lower.chars().nth(2).is_some();
             let escaped = format!("\"{}\"", term_lower.replace('"', "\"\""));
             if trigram {
@@ -899,9 +897,10 @@ impl Db {
                     term_scores.insert(row.get(0)?, score);
                 }
                 // A Chinese question may contain a complete, shorter tag.
-                if term_lower
-                    .chars()
-                    .any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+                if mixed.is_none()
+                    && term_lower
+                        .chars()
+                        .any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
                 {
                     let mut stmt = conn.prepare_cached(
                         "SELECT DISTINCT slug FROM wiki_tags WHERE instr(?1,tag_lower)>0",
@@ -947,7 +946,7 @@ impl Db {
                 }
                 Ok(())
             };
-            if let Some(fts_q) = build_en_fts_query(&term_lower) {
+            if let Some(fts_q) = build_en_fts_query(&term_lower).filter(|_| mixed.is_none()) {
                 ranked_terms("SELECT slug,-bm25(wiki_fts_en) AS s FROM wiki_fts_en WHERE wiki_fts_en MATCH ?1 ORDER BY s DESC LIMIT ?2",&fts_q,2.0)?;
             }
             if trigram {
@@ -961,13 +960,64 @@ impl Db {
                 };
                 ranked_terms(query, &pattern, 2.5)?;
             }
+            // A Latin name often occurs in a reference and its Chinese
+            // qualifier in the text. Match every part in the same Wiki,
+            // including one/two-character terms too short for FTS5 trigrams.
+            if let Some(parts) = &mixed {
+                // An all-short query such as "QR 分解" can use unicode61
+                // postings for its Latin token instead of scanning every Wiki.
+                let trigrams = parts.iter().any(|part| part.chars().nth(2).is_some());
+                let (indexed, short): (Vec<&str>, Vec<&str>) =
+                    parts.iter().copied().partition(|part| {
+                        if trigrams {
+                            part.chars().nth(2).is_some()
+                        } else {
+                            part.is_ascii()
+                        }
+                    });
+                let query = indexed
+                    .iter()
+                    .map(|part| format!("\"{part}\""))
+                    .collect::<Vec<_>>()
+                    .join(" AND ");
+                let table = if trigrams {
+                    "wiki_fts_cjk"
+                } else {
+                    "wiki_fts_en"
+                };
+                let mut stmt = conn.prepare_cached(&format!(
+                    "SELECT slug,-bm25({table}) FROM {table}
+                     WHERE {table} MATCH ?1 AND NOT EXISTS (
+                        SELECT 1 FROM json_each(?2) AS p WHERE
+                        instr(lower(title),p.value)=0 AND instr(lower(tags),p.value)=0 AND instr(lower(body),p.value)=0
+                     ) ORDER BY 2 DESC LIMIT ?3"))?;
+                let mut rows = stmt.query(params![query, serde_json::to_string(&short)?, cap])?;
+                let mut count = 0;
+                while let Some(row) = rows.next()? {
+                    let slug: String = row.get(0)?;
+                    if !include(&slug) {
+                        continue;
+                    }
+                    let score = 1.5 + row.get::<_, f64>(1)?.clamp(0.0, 2.0);
+                    term_scores.entry(slug.clone()).or_insert(score);
+                    first_matched_term.entry(slug).or_insert_with(|| {
+                        term.split(|c: char| !c.is_ascii_alphanumeric())
+                            .max_by_key(|part| part.len())
+                            .unwrap_or(term)
+                    });
+                    count += 1;
+                    if count == 30 {
+                        break;
+                    }
+                }
+            }
             if allowed.is_some() {
                 term_scores.retain(|slug, _| include(slug));
             }
 
             // When a whole Chinese question has no literal result, rank
             // overlapping title words without treating them as verified claims.
-            if term_scores.is_empty() && trigram {
+            if term_scores.is_empty() && trigram && mixed.is_none() {
                 let chars: Vec<_> = term.chars().take(160).collect();
                 let pairs = chars
                     .windows(2)
@@ -1207,6 +1257,40 @@ fn extract_member_from_raw_path(rel_path: &str) -> Option<String> {
     } else {
         Some(member.to_string())
     }
+}
+
+// Split at script boundaries, including unspaced forms like "Hankel变换".
+// Require an indexed component so a mixed search never scans every body.
+fn mixed_parts(term: &str) -> Option<Vec<&str>> {
+    let class = |c: char| {
+        if c.is_ascii_alphanumeric() {
+            1
+        } else if ('\u{3400}'..='\u{9fff}').contains(&c) {
+            2
+        } else {
+            0
+        }
+    };
+    if !term.bytes().any(|b| b.is_ascii_alphabetic()) || !term.chars().any(|c| class(c) == 2) {
+        return None;
+    }
+    let mut kind = 0;
+    let mut start = 0;
+    let mut parts = Vec::new();
+    for (i, c) in term
+        .char_indices()
+        .chain(std::iter::once((term.len(), '\0')))
+    {
+        let next = class(c);
+        if kind != next {
+            if kind != 0 {
+                parts.push(&term[start..i]);
+            }
+            start = i;
+            kind = next;
+        }
+    }
+    (parts.len() <= 16).then_some(parts)
 }
 
 fn build_en_fts_query(query: &str) -> Option<String> {

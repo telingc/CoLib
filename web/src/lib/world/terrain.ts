@@ -1,4 +1,5 @@
-import { GRAPH_TOP, GRAPH_WIDTH, visibleRoutes, type GraphLayout } from "../graphLayout";
+import { GRAPH_TOP, GRAPH_WIDTH, type GraphLayout } from "../graphLayout";
+import { roadNetwork } from "./network";
 import { seed, type Art } from "./art";
 import { paintScenery } from "./scenery";
 import { createTrails, ROAD_PAD, Surface, type Survey } from "./trails";
@@ -398,7 +399,7 @@ function clearance(
   const maxY = top + BAND + PAD;
   const rows = (maxY - minY) / CELL + 1;
   const mask = new Uint16Array(stride * rows);
-  const routes = visibleRoutes(layout, null, minY - ROAD_PAD, maxY + ROAD_PAD);
+  const routes = roadNetwork(layout).visible(minY - ROAD_PAD, maxY + ROAD_PAD);
   for (const { points: path } of routes.flatMap((route) => trails(route, minY, maxY))) {
     for (let i = 1; i < path.length; i++) {
       const a = path[i - 1],

@@ -45,4 +45,6 @@ powershell.exe -NoProfile -File scripts\Build-Windows.ps1 -Url https://colib.exa
 4. 核对公开 HTTPS 站点的 `/health`、`/join`、`/install/CoLib-Setup.exe`、`/install/release.json` 与 `/install/client.zip`。确认下载文件摘要一致、未认证 MCP 被拒绝，保留既有用户和邀请。测试使用独立账号或隔离演练。
 5. 出现问题时先还原服务二进制和上一组签名文件。升级后的数据库只新增表和有默认值的列。旧服务不支持重新邀请，回退前先取消尚未激活的重新邀请及配对。不要用旧备份直接覆盖已有新写入的数据库。要撤回已安装的组件，发布版本号更高的修正版。
 
-Windows 通过当前用户启动目录中可见的 `CoLib Update` 快捷方式运行 `~/.colib/updater/CoLib-Setup.exe --auto`。当天成功检查后退出，网络或验签失败时不改凭据，可在下次登录重试。通过本机更新器可关闭登录更新或立即检查。旧安装器自身的更新须重新下载受信任的 EXE。ZIP 和 macOS/Linux 用户按需手动更新本地组件。
+Windows 通过当前用户启动目录的 `CoLib Update` 快捷方式运行 `~/.colib/updater/CoLib-Setup.exe --auto`。当天已成功检查时跳过。v0.6.8 起，已启用的账号也用当前用户的交互令牌注册 `CoLib Update <SID>`，首次在启用后 4 小时触发，此后每 4 小时运行一次 `--periodic`。该检查不受登录检查的每日去重限制，共用安装锁。无常驻进程，不需要管理员或用户口令。参见 [Windows 重复触发器](https://learn.microsoft.com/en-us/windows/win32/taskschd/repetitionpattern)。
+
+签名构建将安装器摘要写入 `client.zip` 内的 `install.ps1`，再为整个 ZIP 和安装器签名。已启用的 v0.6.7 本机更新器走原有验签路径即可迁移。脚本只在更新器的临时安装目录、仅更新模式及摘要匹配时替换启动程序，沿用开关。主机拒绝注册时保留登录更新，本机 `~/.colib/updater/schedule.txt` 显示 `login-only`。移除自动更新应在本机更新器取消勾选，启动快捷方式与计划任务都会移除。即使系统拒绝删除任务，缺少启动快捷方式时也不会联网更新。通用 ZIP 和 macOS/Linux 安装不注册计划任务。

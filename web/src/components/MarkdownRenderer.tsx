@@ -8,6 +8,8 @@ import { cn } from "@/lib/utils";
 interface MarkdownRendererProps {
   markdown: string;
   className?: string;
+  textOnlyLinks?: boolean;
+  omitImages?: boolean;
   onSelectWikiSlug?: (slug: string, section?: string) => void;
   onOpenExternal?: (url: string) => void;
 }
@@ -56,6 +58,8 @@ function preprocessWikilinks(src: string): string {
 export const MarkdownRenderer = memo(function MarkdownRenderer({
   markdown,
   className,
+  textOnlyLinks,
+  omitImages,
   onSelectWikiSlug,
   onOpenExternal,
 }: MarkdownRendererProps) {
@@ -99,7 +103,14 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         </blockquote>
       ),
       hr: () => <div className="my-4 h-px bg-border/50" />,
+      ...(omitImages && {
+        img: ({ alt }: { alt?: string }) => (
+          <span className="text-muted-foreground">[图片{alt ? " · " + alt : ""}]</span>
+        ),
+      }),
       a: ({ href = "", children }) => {
+        if (textOnlyLinks)
+          return <span className="font-medium underline decoration-dotted">{children}</span>;
         if (href.startsWith(WIKILINK_HASH_PREFIX)) {
           let destination;
           try {
@@ -107,6 +118,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           } catch {
             return <span>{children}</span>;
           }
+          if (!onSelectWikiSlug) return <span>{children}</span>;
           const [slug, section] = destination.split("#", 2);
           if ((!slug && !section) || /[\\/]/.test(slug)) return <span>{children}</span>;
           return (
@@ -119,6 +131,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
             </button>
           );
         }
+        if (omitImages && !/^https?:\/\//i.test(href)) return <span>{children}</span>;
         return (
           <a
             href={href}
@@ -167,7 +180,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         <td className="border-t border-border/35 px-3 py-1.5 text-foreground/90">{children}</td>
       ),
     }),
-    [onSelectWikiSlug, onOpenExternal],
+    [onSelectWikiSlug, onOpenExternal, omitImages, textOnlyLinks],
   );
 
   return (

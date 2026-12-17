@@ -1,7 +1,11 @@
 import type { BountyEntry, DashboardGraphNode } from "@/lib/types";
 
-export type BountyAction = "claim" | "release" | "status" | "archive";
-export type UpdateBounty = (entry: BountyEntry, action: BountyAction) => Promise<BountyEntry>;
+export type BountyAction = "claim" | "release" | "status" | "archive" | "detail" | "edit";
+export type UpdateBounty = (
+  entry: BountyEntry,
+  action: BountyAction,
+  body?: string,
+) => Promise<BountyEntry>;
 
 function reference(citation: string) {
   const match = citation.match(/《([^》]+)》\s*§\s*(\d+(?:\.\d+)*[a-z]?)/i);

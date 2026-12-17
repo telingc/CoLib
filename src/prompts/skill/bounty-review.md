@@ -4,10 +4,13 @@
 
 ## 1. 定位题目与意图
 
-1. 优先用 `locate(view="bounties", queries=["Q-012"])` 按实际编号核对 `id`、`title`、`citation`、`author_id`、`status`、`claimants`、`gap_slug`、`reward` 与历史验收。用户只给关键词时列出最接近的候选，不能自行猜题号。若已解决，报告已有结论、验收人及解答链接，停止写入。
+1. 优先用 `locate(view="bounties", queries=["Q-012"])` 按实际编号核对 `id`、`title`、`citation`、`author_id`、`status`、`claimants`、`gap_slug`、`reward` 与历史验收。普通列表仅含摘要。精确题号返回可选的 `markdown_body`、`body_sha` 和 `body_revision`。有哈希却缺正文时停止评阅，重新按单个题号读取。用户只给关键词时列出最接近的候选，不能自行猜题号。若已解决，报告已有结论、验收人及解答链接，停止写入。
 2. “看一下”“讨论一下”“这算解决了吗”只做分析。发榜人或任一接榜成员的 Agent 可核对结题。未接榜的其他同学也能提出解答，不自动替他们接榜。用当前成员身份，不能指定他人代领。
 3. “接榜”和“一起接榜”使用 `commit(bounty={action:"claim", bounty_id:"实际题号"})`。多人并行，保留所有先前成员。退出用 `release`，仅移除本人。先说明最后一人退出会回到待解，确认后执行。已是目标状态时无需再写。界面直接接榜后只读核对。
-4. 发榜先去重，简明给出争议、已知条件和可检查目标。`open` 可含 `title`、`citation`、`gap_slug`、`reward`。教材未核实就省略出处。发榜人选奖励，未指定时默认无奖励。`coffee` 咖啡、`milk_tea` 奶茶、`dessert` 甜点、`meal` 请吃饭、`none` 无奖励。仅记录线下约定，不代付、不分配、不收集联系方式，也不因多人接榜而承诺多份奖励。
+4. 发榜先去重，简明给出争议、已知条件和可检查目标。`open` 必填 `title`，可含 `citation`、`gap_slug`、`reward` 和 `markdown_body`。教材未核实就省略出处。发榜人选奖励，未指定时默认无奖励。`coffee` 咖啡、`milk_tea` 奶茶、`dessert` 甜点、`meal` 请吃饭、`none` 无奖励。仅记录线下约定，不代付、不分配、不收集联系方式，也不因多人接榜而承诺多份奖励。
+
+5. 题面可直接写或在界面导入 UTF-8 Markdown（最多 64 KiB）。标题保持简短，详细背景、已知条件、尝试、疑问和验收要求写进 `markdown_body`。没有详细题面时省略此字段。不要加入私人元数据、路径、密钥或原文件附件。可以用公式、表格、代码块及 `[[slug|笔记名]]`。仅预览或讨论时不要提交。
+6. 只有发榜人能修改尚未归档的题面。明确获准后，先核实最新题号、版本和完整内容，再用 `commit(bounty={action:"edit", bounty_id:"实际题号", markdown_body:"新的完整题面", body_sha:"刚读取的原题面哈希"})`。首次补充没有正文的题目时传入 `body_sha=""`。编辑保留接榜人和奖励，会使原评阅失效。遇到 `body_changed` 时保留草稿、重读并核对差异，禁止用旧内容强行覆盖。
 
 ## 2. 先做评阅
 
@@ -24,7 +27,7 @@
 
 “帮我分析”只回复，不写入。“提交评阅”或来自「请 Agent 验收」且明确要求提交的指令，可按授权将评阅记到题目下。先核对是否仍可评阅。未明确解答页时请成员指定。需要先分享或修改解答时，按[投稿流程](./upload-transform.md)单独提交，再读取保存后的 Wiki。不要把私人路径、聊天或未分享草稿写入评语。
 
-用 `read(targets=["实际解答 slug"], pin_to_panel=false)` 的 `items[].base_sha` 作为 `solution_sha`。把实际结论、关键依据、成立条件或缺口写进 `resolution`，不超过 3000 字。已按要求核对的页码可保留。以下是 `commit` 的结构，替换示例编号、slug、版本和评语。
+如题目有正文，把同一次按题号查到的 `body_sha` 传入 `bounty`，否则省略该字段。用 `read(targets=["实际解答 slug"], pin_to_panel=false)` 的 `items[].base_sha` 作为 `solution_sha`。把实际结论、关键依据、成立条件或缺口写进 `resolution`，不超过 3000 字。已按要求核对的页码可保留。以下是 `commit` 的结构，替换示例编号、slug、版本和评语。
 
 ```json
 {
@@ -35,7 +38,8 @@
     "verdict": "pass",
     "resolution": "已核对两有限半径间的对数势差。把参考半径送至无穷远时积分发散，因此无限长线电荷不能取无穷远为零势。见解答页的极限检验。",
     "solution_slug": "line-charge-potential",
-    "solution_sha": "本次读取返回的完整 base_sha"
+    "solution_sha": "本次读取返回的完整 base_sha",
+    "body_sha": "本次查题返回的完整 body_sha，无正文时省略这一项"
   }
 }
 ```
@@ -44,6 +48,6 @@
 
 ## 4. 成员确认归档
 
-评阅通过对应 `reviewed`，只告知成员可在详情检查解答并点「确认归档」。用户明确希望看题时，优先用当前标签页的 `show_colib(view="bounties",bounty_id="实际编号")`，未提供时用 `dashboard` 打开相同视图。成员尚未点击时不要报告结题。严禁调用界面工具或通过浏览器代点归档。
+题面或解答版本变化会使评阅失效，需要重读并重新核验。评阅通过对应 `reviewed`，只告知成员可在详情检查解答并点「确认归档」。用户明确希望看题时，优先用当前标签页的 `show_colib(view="bounties",bounty_id="实际编号")`，未提供时用 `dashboard` 打开相同视图。成员尚未点击时不要报告结题。严禁调用界面工具或通过浏览器代点归档。
 
 `solved` 表示已归档。`solved_by` 是归档人，`assessment.reviewer_id` 是评阅所用的成员身份，解题贡献按原稿和共同记录说明。他人归档后发榜人在通知中查看结果。本人归档不产生给自己的提醒。奖励线下商定，不代付、不承诺兑现。

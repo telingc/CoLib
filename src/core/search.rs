@@ -132,6 +132,16 @@ impl ListQuery {
             })
         })
     }
+
+    pub fn single_bounty_id(&self) -> Option<String> {
+        let [only] = self.queries.as_slice() else {
+            return None;
+        };
+        let normalized = search_term(only);
+        let number = normalized.strip_prefix("q-")?;
+        (!number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()))
+            .then(|| normalized.to_ascii_uppercase())
+    }
 }
 
 /// Deterministic, zero-LLM index sync scanning strictly `wiki/` Markdown files into SQLite graph & FTS5 tables.

@@ -1011,6 +1011,11 @@ impl CoreService {
             if matches!(action, "claim" | "archive") {
                 self.db
                     .notify(&b.author_id, &member.id, action, &b.id, &b.title, event)?;
+            } else if action == "edit" {
+                for recipient in &b.claimants {
+                    self.db
+                        .notify(recipient, &member.id, "edit", &b.id, &b.title, event)?;
+                }
             }
         }
         for page in &wiki_pages {
@@ -1138,6 +1143,11 @@ impl CoreService {
     pub async fn bounty_status(&self, id: &str) -> Result<BountyEntry> {
         let _guard = self.write_lock.lock().await;
         find_bounty(&self.config.vault_dir, id)
+    }
+
+    pub async fn bounty_detail(&self, id: &str) -> Result<BountyEntry> {
+        let _guard = self.write_lock.lock().await;
+        find_bounty(&self.config.vault_dir, id)?.with_details(&self.config.vault_dir)
     }
 
     pub fn list_bounties(&self) -> Result<Vec<BountyEntry>> {

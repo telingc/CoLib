@@ -87,8 +87,9 @@ Codex 重新打开旧会话时可能带回旧的面板地址。服务在 `resour
 ## 悬赏与图书馆
 
 - 磁贴打开详情，接榜需要另点一次。支持多人同时接榜，只能退出自己的席位。发榜可选咖啡、奶茶、甜点、请吃饭或无奖励，线下兑现。
-- `dashboard(view="bounties", bounty_id="Q-012")` 只定位题目。成员在详情用 `app_bounty` 接榜或退出。成功接榜显示印章。发榜人或接榜者请本地 Agent 按[验收流程](src/prompts/skill/bounty-review.md)核查推导和反例。获得授权后单独提交 `bounty.action="review"`、题号、评语、`verdict`、`solution_slug` 与 `solution_sha`。评阅只绑定本次读到的解答版本，解答改变后需重评。
-- `pass` 进入待归档，`revise` 保留补证意见。发榜人或接榜者在详情点「确认归档」，界面携带评阅 ID 调用 `app_bounty`。服务复核身份、评阅与解答版本。`assessment.reviewer_id` 记录评阅身份，`solved_by` 记录归档人。归档成功后只在操作端播放礼花，遵守减少动态效果偏好。历史结题仍可阅读。
+- `wiki/OPEN_QUESTIONS.md` 只登记摘要、题面版本和哈希。有正文才建立 `bounties/Q-012.md`，最多 64 KiB。题面与登记行同一提交。列表、同步和状态轮询不附带题面。界面 `app_bounty(action="detail")` 和 Agent 单个确切题号的 `locate(view="bounties",queries=["Q-012"])` 才读取并校验原文。作者在归档前可 `edit`，带 `markdown_body` 和当前 `body_sha`，首次补充填空串。正文变更时保留参与人，原评阅失效。
+- `dashboard(view="bounties", bounty_id="Q-012")` 只定位题目。成员在详情用 `app_bounty` 接榜或退出。成功接榜显示印章。发榜人或接榜者请本地 Agent 按[验收流程](src/prompts/skill/bounty-review.md)核查推导和反例。获得授权后单独提交 `bounty.action="review"`、题号、评语、`verdict`、`solution_slug` 与 `solution_sha`。有题面时同时传本次读取的 `body_sha`。评阅绑定题面版本与解答版本。
+- `pass` 进入待归档，`revise` 保留补证意见。发榜人或接榜者在详情点「确认归档」，界面携带评阅 ID 调用 `app_bounty`。服务复核身份、题面、评阅与解答版本。`assessment.reviewer_id` 记录评阅身份，`solved_by` 记录归档人。归档成功后只在操作端播放礼花，遵守减少动态效果偏好。历史结题仍可阅读。
 - 他人归档时发榜人收到站内通知。`notifications` 供已连接的 Agent 和 Dot 按需读取，不触发外发或已读。打开具体消息或手动全部已读时，界面才调用 `app_seen`。
 - 书架和馆藏页均可手动上传。`app_upload` 签发短时凭证，文件经 `POST /api/upload/pdf` 上传，不通过模型。宿主受限时打开 `/upload`，页面先清除 URL 片段，再兑换一次性凭证。上传窗口保留文件、书名与重试状态，切换布局不会清空。重名书目不会被手动上传覆盖。
 - 紧凑看板最多显示三条馆藏，全屏书架按可用高度显示至多十二条，优先最近阅读，再按入库时间补位。条目只展示类型图标、书名、续读标记和可用的下载入口。列表底部「更多书籍」或 `dashboard(view="library", query="电磁学 讲义")` 打开馆藏页。按类型、上传者、书名与 ID 过滤，每页 10 条。旧 PDF 缺少类型时按标题提供展示分类。分类不会改写旧书目。

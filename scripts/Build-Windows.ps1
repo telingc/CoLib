@@ -105,7 +105,27 @@ try {
     $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
     & $compiler @compilerOptions "/out:$work\CoLib-Setup.exe" "$work\Site.cs" @sources
     if ($LASTEXITCODE -ne 0) { throw "Windows installer compilation failed." }
-    Write-CoLibManifest $version "client.zip" "release.json" (Get-CoLibFileHash "CoLib-Setup.exe")
+    if ($lab) {
+        # A second build with the same disposable key exercises replacement
+        # of a running launcher. It stays outside the lab's download folder.
+        & $compiler @compilerOptions "/out:$work\previous.exe" "$work\Site.cs" @sources
+        if ($LASTEXITCODE -ne 0) { throw "Simulation launcher compilation failed." }
+        [IO.File]::Copy("$work\previous.exe",(Join-Path $LabHome "previous.exe"),$false)
+    }
+    $setupHash = Get-CoLibFileHash "CoLib-Setup.exe"
+    # Bind the launcher to the script verified by legacy Windows versions.
+    # The cross-platform ZIP remains independent of the signing computer.
+    if (!$ps.Contains("__SIGNED_SETUP_SHA256__")) { throw "Missing updater pin." }
+    $zip = [IO.Compression.ZipFile]::Open("$work\client.zip","Update")
+    try {
+        $zip.GetEntry("install.ps1").Delete()
+        $stream = $zip.CreateEntry("install.ps1").Open()
+        try {
+            $data = $utf8.GetBytes(([char]0xFEFF+$ps.Replace("__SIGNED_SETUP_SHA256__",$setupHash)))
+            $stream.Write($data,0,$data.Length)
+        } finally { $stream.Dispose() }
+    } finally { $zip.Dispose() }
+    Write-CoLibManifest $version "client.zip" "release.json" $setupHash
     foreach ($item in @("client.zip","CoLib-Setup.exe","release.json")) {
         [IO.File]::Copy((Join-Path $work $item),(Join-Path $dest $item),$true)
     }

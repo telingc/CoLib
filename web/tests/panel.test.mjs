@@ -2982,6 +2982,110 @@ function liveHost(start = liveBoard) {
   };
 }
 
+test("Local Markdown import previews formulas without uploading and opens versioned details on demand", async (t) => {
+  const live = liveHost();
+  let ticket;
+  let body;
+  const { frame, button, calls, page, wake } = await workspace(t, live.data, (name, args) => {
+    if (name === "app_open_bounty") {
+      body = args.markdown_body;
+      ticket = {
+        ...sharedBounty,
+        id: "Q-013",
+        title: args.title,
+        body_sha: "one",
+        body_revision: 1,
+        author_id: "conway",
+        claimants: [],
+        status: "open",
+      };
+      live.update({ bounties: [ticket] });
+      return { bounty_id: ticket.id, dashboard: live.data };
+    }
+    if (name === "app_bounty" && args.action === "detail")
+      return { bounty: { ...ticket, markdown_body: body } };
+    if (name === "app_bounty" && args.action === "edit") {
+      body = args.markdown_body;
+      ticket = { ...ticket, body_sha: "two", body_revision: 2 };
+      live.update({ bounties: [ticket] });
+      return { bounty: ticket };
+    }
+    if (name === "dashboard") return note(potential);
+    return live.action(name, args);
+  });
+  await button("更多悬赏").click();
+  await button("发起悬赏").click();
+  const input = frame.getByLabel("选择 Markdown 文件");
+  const select = (buffer) =>
+    input.setInputFiles({ name: "prompt.md", mimeType: "text/markdown", buffer });
+  await select(Buffer.alloc(65537));
+  await frame.getByText(/请选择不超过/).waitFor();
+  await select(Buffer.from([255, 254, 0]));
+  await frame.getByText(/确认文件采用 UTF-8/).waitFor();
+  const description =
+    "## 条件\n$E=0$ 与 [[potential|电势]]\n\n|列|值|\n|---|---|\n|场|零|\n\n![私图](https://blocked.invalid/test)\n<script>throw 1</script>";
+  await select(Buffer.from("\ufeff---\r\nprivate: 1\r\n---\r\n# 电场的问题\r\n\r\n" + description));
+  const field = frame.getByLabel("Markdown 题面");
+  await field.waitFor();
+  assert.equal(await frame.getByLabel("悬赏问题描述").inputValue(), "电场的问题");
+  assert.equal(await field.inputValue(), description);
+  await button("预览题面").click();
+  const preview = frame.getByLabel("题面预览");
+  await preview.locator("math").waitFor();
+  assert.equal(await preview.locator("table").count(), 1);
+  assert.equal(await preview.locator("img,script").count(), 0);
+  assert.ok(calls.every((c) => c.name === "app_sync"));
+  await button("发布悬赏").click();
+  const tile = frame.locator('[data-bounty="Q-013"]');
+  await tile.waitFor();
+  assert.equal(body, description);
+  assert.equal(calls.filter((c) => c.name === "app_bounty").length, 0);
+  await tile.click();
+  const bodyView = frame.getByLabel("悬赏题面");
+  await bodyView.locator("math").waitFor();
+  await bodyView.getByRole("button", { name: "电势" }).click();
+  await frame.getByRole("dialog").getByText("电势", { exact: true }).first().waitFor();
+  await page.keyboard.press("Escape");
+  await button("编辑题面").click();
+  await field.fill("**修改后的条件**");
+  await page.keyboard.press("Escape");
+  assert.equal(await field.inputValue(), "**修改后的条件**");
+  await button("保存题面").click();
+  await bodyView.getByText("修改后的条件").waitFor();
+  await bodyView.getByText("题面第 2 版").waitFor();
+  assert.equal(calls.find((c) => c.arguments.action === "edit").arguments.body_sha, "one");
+  assert.equal(calls.filter((c) => c.arguments.action === "detail").length, 1);
+  await button("编辑题面").click();
+  await field.fill("保留本机修改");
+  body = "同伴在另一台设备上保存的版本";
+  ticket = { ...ticket, body_sha: "three", body_revision: 3 };
+  live.update({ bounties: [ticket] });
+  await wake();
+  await frame.getByText(/草稿仍保留/).waitFor();
+  assert.equal(await field.inputValue(), "保留本机修改");
+  assert.ok(await button("保存题面").isDisabled());
+  await button("取消编辑").click();
+  await button("放弃修改").click();
+  await bodyView.getByText(body).waitFor();
+});
+
+test("Old client notice stays compact, opens on demand and can be dismissed for this release", async (t) => {
+  const live = liveHost();
+  const { button, frame, wake } = await workspace(t, live.data, (name, args) => ({
+    ...live.action(name, args),
+    client_update: { version: "0.6.8", url: "https://files.test/join" },
+  }));
+  await wake();
+  const update = button("查看更新 v0.6.8");
+  await update.waitFor();
+  assert.equal(await button("打开下载页").count(), 0);
+  await update.click();
+  await frame.getByText(/每 4 小时/).waitFor();
+  await button("稍后").click();
+  await wake();
+  await update.waitFor({ state: "detached" });
+});
+
 test("A new vault epoch drops old documents and search state even when counters repeat", async (t) => {
   const before = liveHost();
   const after = liveHost({

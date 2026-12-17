@@ -31,6 +31,61 @@ function Get-CoLibDigest([string]$Text) {
   try { return [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes($Text))).Replace("-","").ToLowerInvariant() }
   finally { $sha.Dispose() }
 }
+# The v0.6.7 launcher verifies and extracts only client.json and install.ps1.
+# Only the publisher-signed Windows ZIP pins the companion executable. Plain
+# ZIP installs, custom profiles and setup previews never enroll an updater.
+function Update-CoLibLauncher {
+  $expected = "__SIGNED_SETUP_SHA256__"
+  if (!$UpdateOnly -or $expected -cnotmatch '^[0-9a-f]{64}$') { return }
+  $updater = Join-Path $state "updater"
+  $installedExe = Join-Path $updater "CoLib-Setup.exe"
+  if (![IO.File]::Exists($installedExe) -or [IO.Path]::GetDirectoryName($PSScriptRoot) -ne $updater -or
+      [IO.Path]::GetFileName($PSScriptRoot) -notmatch '^install-[0-9a-f]{32}$') { return }
+  if ($customHome -and (!([uri]$url).IsLoopback -or ![IO.File]::Exists((Join-Path $HomeDir ".colib-simulation")))) { return }
+  foreach ($item in @($updater, $installedExe)) {
+    if ([IO.File]::GetAttributes($item) -band [IO.FileAttributes]::ReparsePoint) { throw "更新目录不能使用链接。" }
+  }
+  if ((Get-FileHash -Algorithm SHA256 -LiteralPath $installedExe).Hash -eq $expected) { return }
+  $request = [Net.HttpWebRequest]::Create("$url/install/CoLib-Setup.exe")
+  $request.AllowAutoRedirect = $false
+  $request.Timeout = 15000
+  $request.ReadWriteTimeout = 15000
+  $response = $request.GetResponse()
+  $buffer = [IO.MemoryStream]::new()
+  try {
+    if ([int]$response.StatusCode -ne 200) { throw "无法确认更新来源。" }
+    $source = $response.GetResponseStream()
+    $chunk = [byte[]]::new(16384)
+    while (($n=$source.Read($chunk,0,$chunk.Length)) -gt 0) {
+      if ($buffer.Length + $n -gt 4194304) { throw "更新器大小超限。" }
+      $buffer.Write($chunk,0,$n)
+    }
+    $bytes = $buffer.ToArray()
+  } finally { $buffer.Dispose(); $response.Dispose() }
+  $sha=[Security.Cryptography.SHA256]::Create()
+  try { $actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace("-","").ToLowerInvariant() }
+  finally { $sha.Dispose() }
+  if ($actual -cne $expected) { throw "更新器摘要与已验签的组件包不一致。" }
+  # The launcher still holds install.lock. Rename the running image on its
+  # own volume before installing the new one at the same Startup target.
+  $next = Join-Path $updater ("next-"+[guid]::NewGuid().ToString("N")+".exe")
+  $previous = Join-Path $archive "CoLib-Setup.exe"
+  [IO.Directory]::CreateDirectory($archive) | Out-Null
+  $stream=[IO.File]::Open($next,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+  try {
+    try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) }
+    finally { $stream.Dispose() }
+    [IO.File]::Move($installedExe,$previous)
+    try { [IO.File]::Move($next,$installedExe) }
+    catch { [IO.File]::Move($previous,$installedExe); throw }
+  } finally { if ([IO.File]::Exists($next)) { [IO.File]::Delete($next) } }
+  # Read the original opt-in, never enable a disabled account. Failure to
+  # register a timer does not invalidate the installed package or login link.
+  try {
+    $process = Start-Process -FilePath $installedExe -ArgumentList "--sync-schedule" -WindowStyle Hidden -PassThru -Wait
+    if ($process.ExitCode -ne 0) { Write-Warning "系统未开放定时更新，保留登录检查。" }
+  } catch { Write-Warning "下次登录时重试定时设置。" }
+}
 function Invoke-CoLibJoin([switch]$Activate) {
   $payload = @{invite=$code}
   if ($Activate) { $payload.token_hash = Get-CoLibDigest $token }
@@ -299,6 +354,7 @@ try {
   }
   $target = if ($useCodex -and $useGemini) { "Both" } elseif ($useCodex) { "Codex" } else { "Antigravity" }
   Write-CoLibFile $state "installation.json" ([ordered]@{version=$bundle.version;bundle="__BUNDLE_HASH__";member_id=$member;client=$target;codex_mode=$CodexMode} | ConvertTo-Json) "state"
+  Update-CoLibLauncher
   if ([IO.Directory]::Exists($archive)) { Write-Host "旧文件仅在本机备份至 $archive" }
   Write-Host "安装完成。重启已打开的客户端，在新对话中说「打开 CoLib 看板」。"
 } catch {

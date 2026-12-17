@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { BoardSync, Notice } from "./useBoardSync";
 
-const verbs = { claim: "接下了你的悬赏", archive: "归档了你的悬赏", wiki: "更新了共同笔记" };
+const verbs = { claim: "接下了你的悬赏", archive: "归档了你的悬赏", wiki: "更新了共同笔记", edit: "更新了你参与的题面" };
 
 export function BoardActions({ sync, open }: { sync: BoardSync; open: (notice: Notice) => void }) {
   const { inbox, busy, offline, refresh, mark } = sync;

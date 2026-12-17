@@ -1,11 +1,13 @@
 import { createContext, useContext, useState } from "react";
 import type { Reward } from "@/lib/types";
 import { RewardPicker } from "@/components/BountyReward";
+import { BountyMarkdownEditor, bodyError } from "./BountyMarkdownEditor";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 interface Draft {
   title: string;
+  body: string;
   citation: string;
   reward?: Reward;
   pending: boolean;
@@ -27,7 +29,7 @@ interface BountyFormProps {
   action?: React.ReactNode;
   gapSlug?: string;
   gap?: string;
-  onPublish: (title: string, citation?: string, reward?: Reward) => Promise<void>;
+  onPublish: (title: string, citation?: string, reward?: Reward, body?: string) => Promise<void>;
   onCancel?: () => void;
   autoFocus?: boolean;
 }
@@ -45,16 +47,17 @@ export function BountyForm({
   const initial = gap ? `补充概念页：${gap}` : "";
   const draft: Draft = drafts.get(key) ?? {
     title: initial,
+    body: "",
     citation: "",
     error: "",
     pending: false,
   };
-  const { title, citation, reward, pending, error } = draft;
-  const dirty = title !== initial || Boolean(citation || reward);
+  const { title, body, citation, reward, pending, error } = draft;
+  const dirty = title !== initial || Boolean(citation || reward || body);
   const update = (change?: Partial<Draft>) => {
     setDrafts((previous) => {
       const next = new Map(previous);
-      if (change) next.set(key, { ...draft, error: "", ...change });
+      if (change) next.set(key, { ...(previous.get(key) ?? draft), error: "", ...change });
       else next.delete(key);
       return next;
     });
@@ -91,6 +94,13 @@ export function BountyForm({
         disabled={pending}
         onChange={(event) => update({ title: event.target.value })}
       />
+      <BountyMarkdownEditor
+        key={key}
+        value={body}
+        disabled={pending}
+        useHeading={!title.trim() || title === initial}
+        onChange={(text, heading) => update({ body: text, ...(heading && { title: heading }) })}
+      />
       <input
         className={field}
         aria-label="参考出处"
@@ -123,11 +133,16 @@ export function BountyForm({
         )}
         <Button
           size="sm"
-          disabled={pending || !title.trim()}
+          disabled={pending || !title.trim() || !!bodyError(body)}
           onClick={async () => {
             update({ pending: true });
             try {
-              await onPublish(title.trim(), citation.trim() || undefined, reward);
+              await onPublish(
+                title.trim(),
+                citation.trim() || undefined,
+                reward,
+                body.trim() ? body : undefined,
+              );
               update();
             } catch (reason) {
               update({
