@@ -357,8 +357,11 @@ class Setup(unittest.TestCase):
         command = json.loads(next(s.split("=",1)[1] for s in local if s.startswith("command = ")))
         argv = json.loads(next(s.split("=",1)[1] for s in local if s.startswith("args = ")))
         self.assertEqual(argv[:2], ["-I","-B"])
-        self.assertEqual(Path(argv[-1]),self.state)
-        self.assertTrue(Path(argv[2]).is_file())
+        # Windows TEMP can use an 8.3 alias while the installer resolves the
+        # long path. Verify the actual directory and each host's own script.
+        self.assertTrue(Path(argv[-1]).samefile(self.state))
+        local_script = Path("skills/colib-librarian/scripts/workbench.py")
+        self.assertTrue(Path(argv[2]).samefile(self.home / ".codex" / local_script))
         self.assertNotIn(FAKE," ".join(argv))
         listing = json.dumps({"jsonrpc":"2.0", "id":1, "method":"tools/list"}) + "\n"
         rpc = subprocess.run([command, *argv, "--offline"],input=listing.encode(), env=self.env,
@@ -369,7 +372,8 @@ class Setup(unittest.TestCase):
         self.assertIn("lucide-book-open", (self.home/".codex/skills/colib-librarian/assets/tool-dark.svg").read_text("utf8"))
         config = json.loads((self.home/".gemini/config/plugins/colib/mcp_config.json").read_text("utf8"))
         gemini = config["mcpServers"]["colib_local"]
-        self.assertTrue(Path(gemini["args"][2]).is_file())
+        self.assertTrue(Path(gemini["args"][-1]).samefile(self.state))
+        self.assertTrue(Path(gemini["args"][2]).samefile(self.home / ".gemini/config/plugins/colib" / local_script))
         self.assertNotIn(FAKE, json.dumps(gemini))
         self.assertIn("https://team.example.invalid/mcp", saved)
         self.assertIn(FAKE, saved)
