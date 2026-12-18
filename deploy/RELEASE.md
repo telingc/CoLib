@@ -37,13 +37,23 @@ powershell.exe -NoProfile -File scripts\Build-Windows.ps1 -Url https://colib.exa
 - 发布脚本将站点和公钥编进 EXE，用 RSA/SHA-256 签署站点、版本、组件包与程序摘要。客户端只从固定站点下载，拒绝重定向、无效签名、旧版和文件摘要不匹配。签名验证用于组件更新。EXE 本身没有 Windows Authenticode 证书，系统可能提示未知发布者。首次运行前核对站点与通过可信渠道取得的文件摘要。
 - 只上传 `CoLib-Setup.exe`、`client.zip`、`release.json` 三个公开文件。禁止上传 `.colib`、个人导出目录、密钥或演练产物。
 
+## Apple Silicon 安装包
+
+Mac 安装器和 Windows 使用同一份已签名的 `client.zip` 和 `release.json`。Mac 包按站点构建，支持 macOS 13 及以上的 Apple Silicon 设备。
+
+1. 先在可信 Windows 发布电脑上按上文生成正式三件套。运行 `python scripts/mac-public-key.py target/client-release/CoLib-Setup.exe`，只会输出该安装器内嵌的 PKCS#1 公钥。
+2. 在 GitHub Actions 的 **Build Mac installer** 中手动选择同一发布标签。将站点 HTTPS 根地址填入 `origin`，上一步的公钥填入 `public_key`。构建机无需任何私钥或成员凭据。自建环境可在 Apple Silicon 构建机设置 `COLIB_PUBLIC_URL` 和 `COLIB_PUBLIC_KEY` 后运行 `bash scripts/build-mac.sh`。两项都省略仅会生成测试包。
+3. 工作流在临时用户目录验证签名、篡改、配置合并、配对、丢失激活回执和自动更新，再检查包内程序的架构与本地签名。下载 `colib-macos-arm64`，核对 `mac.json` 中的版本、站点、安装包摘要和公钥摘要。公钥摘要取不含换行的 Base64 文本的 SHA-256。
+4. 产物包含 `CoLib-Setup.pkg` 和 `mac.json`。应用使用临时签名，安装包没有 Developer ID 签名或 Apple 公证。下载页注明限制，系统阻止时改用通用 ZIP。[Apple 对 Mac 应用安全检查的说明](https://support.apple.com/zh-cn/102445)。
+5. Mac 自动更新按用户启用，使用 `~/Library/LaunchAgents/org.colib.client-check.plist` 在登录及每 4 小时运行一次 `CoLib --check`。只更新本地组件。变更安装器时重新分发 PKG。移除应用前在 CoLib 取消勾选自动更新并沿用本机账号执行一次更新。
+
 ## 上线和回滚
 
-1. 推送通过测试的代码和版本标签。下载 GitHub Actions 对应提交的 `colib-linux-x86_64`，核对工作流、提交及归档摘要。独立的 Windows 签名步骤由发布者保管，GitHub 不持有正式签名私钥。
-2. 在独立目录准备新二进制与上述签名包。先用临时数据目录和回环端口试运行，关闭自动推送。确认 `/health`、`/join` 和三个公开下载可用。
-3. 保留上一版二进制和签名目录。暂停服务，通过 SQLite 备份接口保存数据库。将三件套放进 `$COLIB_DATA_DIR/client-release/`，切换二进制后重启。权限仅授予服务读取公开工件所需的范围。缺包或校验不匹配时服务会回退到兼容 ZIP。
-4. 核对公开 HTTPS 站点的 `/health`、`/join`、`/install/CoLib-Setup.exe`、`/install/release.json` 与 `/install/client.zip`。确认下载文件摘要一致、未认证 MCP 被拒绝，保留既有用户和邀请。测试使用独立账号或隔离演练。
-5. 出现问题时先还原服务二进制和上一组签名文件。升级后的数据库只新增表和有默认值的列。旧服务不支持重新邀请，回退前先取消尚未激活的重新邀请及配对。不要用旧备份直接覆盖已有新写入的数据库。要撤回已安装的组件，发布版本号更高的修正版。
+1. 推送通过测试的代码和版本标签。下载 GitHub Actions 对应提交的 `colib-linux-x86_64`，核对工作流、提交及归档摘要。正式签名私钥只留在发布电脑。
+2. 在独立目录准备新二进制、Windows 三件套和可选的 Mac 两件套。先用临时数据目录和回环端口试运行，关闭 Git 自动推送。确认 `/health`、`/join` 和公开下载。
+3. 保留上一版二进制和安装包。暂停服务，通过 SQLite 备份接口保存数据库。将三件套放进 `$COLIB_DATA_DIR/client-release/`，两件套放进 `$COLIB_DATA_DIR/mac-release/`。切换二进制后重启。缺包或校验不匹配时相应平台回退到通用 ZIP。
+4. 核对公开 HTTPS 站点的 `/health`、`/join`、`/install/CoLib.zip`、`/install/CoLib-Setup.exe`、`/install/CoLib-Setup.pkg`、`/install/release.json` 与 `/install/client.zip`。确认摘要一致、未认证 MCP 被拒绝，保留既有用户和邀请。写入测试只在隔离环境运行。
+5. 如有问题先停止写入，还原二进制和上一组签名文件。v0.6.9 在首次启动时将原账号凭据登记为独立设备，v0.6.8 仅识别原凭据，无法识别后来新增的设备。已被移除的原凭据不能复用。保留当前数据库和新增设备记录，优先发布版本号更高的修正版。不要用旧备份覆盖已有新写入的数据库。
 
 Windows 通过当前用户启动目录的 `CoLib Update` 快捷方式运行 `~/.colib/updater/CoLib-Setup.exe --auto`。当天已成功检查时跳过。v0.6.8 起，已启用的账号也用当前用户的交互令牌注册 `CoLib Update <SID>`，首次在启用后 4 小时触发，此后每 4 小时运行一次 `--periodic`。该检查不受登录检查的每日去重限制，共用安装锁。无常驻进程，不需要管理员或用户口令。参见 [Windows 重复触发器](https://learn.microsoft.com/en-us/windows/win32/taskschd/repetitionpattern)。
 

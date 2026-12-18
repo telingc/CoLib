@@ -5,6 +5,7 @@ import { ArrowUpCircle, Moon, RotateCcw, Sun, X } from "lucide-react";
 import { Popover } from "radix-ui";
 import { BoardActions } from "@/components/BoardActions";
 import { useBoardSync } from "@/components/useBoardSync";
+import { AccountPanel } from "@/components/AccountPanel";
 import {
   hasOpenEditor,
   useAgentNavigation,
@@ -69,6 +70,7 @@ function isPdfPayload(sc: unknown): sc is PdfViewPayload {
 }
 
 function ReceiptBar({
+  account,
   receipt,
   onRevert,
   inviteApp,
@@ -76,6 +78,7 @@ function ReceiptBar({
   onDownload,
   onDismissUpdate,
 }: {
+  account?: React.ReactNode;
   update?: { version: string; url: string };
   onDownload: (url: string) => void;
   onDismissUpdate: () => void;
@@ -144,6 +147,7 @@ function ReceiptBar({
         </>
       )}
       <div className="ml-auto flex items-center gap-2">
+        {account}
         {inviteApp && <MemberManager app={inviteApp} />}
         {update && (
           <Popover.Root>
@@ -171,8 +175,7 @@ function ReceiptBar({
                   当前连接仍在用旧版。如果已经更新，重启客户端即可生效。
                 </p>
                 <p className="leading-relaxed text-muted-foreground">
-                  Windows 开启自动更新后会在登录时检查。升级到 v0.6.8 后也会每 4
-                  小时检查一次。手动运行安装器可沿用本机账号。
+                  安装器会沿用本机账号。开启自动更新后，每 4 小时检查一次本地组件。
                 </p>
                 <div className="flex justify-end gap-1">
                   <Button size="xs" variant="ghost" onClick={onDismissUpdate}>
@@ -1369,6 +1372,24 @@ export function PanelApp() {
   const receipt = (
     <>
       <ReceiptBar
+        account={
+          live && appRef.current && activeData.viewer_id ? (
+            <AccountPanel
+              key={activeData.viewer_id}
+              app={appRef.current}
+              viewer={activeData.viewer_id}
+              sync={sync}
+              idle={
+                !reader &&
+                !activeBountyId &&
+                !gapModalSlug &&
+                !uploadFor &&
+                !exploring &&
+                !posting.current
+              }
+            />
+          ) : undefined
+        }
         update={standalone ? undefined : sync.update}
         onDownload={openExternalUrl}
         onDismissUpdate={sync.dismissUpdate}

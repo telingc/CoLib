@@ -139,14 +139,12 @@ impl Db {
         }
         let owner:Option<(String, String)>=self.conn.lock().unwrap().query_row(
             "DELETE FROM pdf_upload_tickets WHERE ticket_hash=?1 AND purpose=?2 AND expires>?3
-             AND EXISTS (SELECT 1 FROM members WHERE id=member_id AND token_hash=owner_hash AND revoked=0)
+             AND EXISTS (SELECT 1 FROM member_devices d WHERE d.member_id=pdf_upload_tickets.member_id AND d.digest=owner_hash)
              RETURNING member_id,owner_hash",
              params![super::auth::hash_token(grant),if page{"page"}else{"pdf"},Utc::now().timestamp()],
              |r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         match owner {
-            Some((id, hash)) => Ok(self
-                .get_member(&id)?
-                .filter(|m| !m.revoked && m.token_hash == hash)),
+            Some((id, hash)) => self.device_member(&id, &hash),
             None => Ok(None),
         }
     }

@@ -144,7 +144,7 @@ function Get-CoLibToml([string]$Current) {
   $table = '^\s*\[\s*["'']?mcp_servers["'']?\s*\.\s*["'']?colib["'']?(\s*\.\s*["'']?http_headers["'']?)?\s*\]\s*(?:#[^\n]*)?$'
   $eol = if ($Current.Contains(([string][char]13+[char]10))) { [Environment]::NewLine } else { [string][char]10 }
   $endpoint = 'url = "' + $url + '/mcp"'
-  $auth = @(('Authorization = "Bearer ' + $token + '"'), 'X-CoLib-Client = "Codex"', ('X-CoLib-Version = "' + $bundle.version + '"')) -join $eol
+  $auth = @(('Authorization = "Bearer ' + $token + '"'), 'X-CoLib-Client = "Codex"', 'X-CoLib-Platform = "Windows"', ('X-CoLib-Version = "' + $bundle.version + '"')) -join $eol
   $output = New-Object Text.StringBuilder
   $lines = [regex]::Split($Current,"(?<=\n)")
   $code = [regex]::Split($visible,"(?<=\n)")
@@ -170,7 +170,7 @@ function Get-CoLibToml([string]$Current) {
         throw "检测到自定义 CoLib 传输配置，未覆盖原来的连接。"
       }
     }
-    if ($section -eq "headers" -and $active -match '^\s*["'']?(?:Authorization|X-CoLib-Client|X-CoLib-Version)["'']?\s*=') { continue }
+    if ($section -eq "headers" -and $active -match '^\s*["'']?(?:Authorization|X-CoLib-Client|X-CoLib-Version|X-CoLib-Platform)["'']?\s*=') { continue }
     [void]$output.Append($line)
   }
   $result = $output.ToString()
@@ -223,7 +223,7 @@ try {
     $url = ([string]$creds.url).TrimEnd("/")
     $token = [string]$creds.token
     if ($UpdateOnly -and ($url -cne $bundle.url -or $member -cne $installed.member_id)) { throw "安装来源或账号已变化，未自动更新。" }
-    if ($invitation -and ($url -cne $bundle.url -or $invitation -cnotmatch ('^cl[jp]_'+[regex]::Escape($member)+'_[0-9a-f]{48}$'))) {
+    if ($invitation -and ($url -cne $bundle.url -or $invitation -cnotmatch ('^cl[jpd]_'+[regex]::Escape($member)+'_[0-9a-f]{48}$'))) {
       throw "本机已连接其他账号或小组。请使用通用更新包，原配置未改动。"
     }
     if ($invitation -and $hadPrivate -and $Credentials -ne $privateFile) { throw "私人邀请不能与其他凭据同时安装。" }
@@ -238,7 +238,7 @@ try {
     }
     $prefix = "$url/join#"
     if ($invitation.StartsWith($prefix, [StringComparison]::Ordinal)) { $invitation = $invitation.Substring($prefix.Length) }
-    if ($invitation -cmatch '^cl[jp]_([a-z0-9_-]{1,32})_[0-9a-f]{48}$') {
+    if ($invitation -cmatch '^cl[jpd]_([a-z0-9_-]{1,32})_[0-9a-f]{48}$') {
       if ($Offline) { throw "首次激活邀请必须联网。" }
       $member = $Matches[1]
       $code = $invitation
@@ -332,7 +332,7 @@ try {
     Write-CoLibFile $plugin "plugin.json" ($bundle.antigravity | ConvertTo-Json -Depth 10) "antigravity"
     Write-CoLibFile $plugin "assets/logo.svg" $bundle.logo "antigravity"
     Write-CoLibFile $plugin "rules/AGENTS.md" $bundle.skill.'references/constitution.md' "antigravity"
-    $mcp = [ordered]@{mcpServers=[ordered]@{colib=[ordered]@{url="$url/mcp";headers=@{Authorization="Bearer $token";"X-CoLib-Client"="Antigravity";"X-CoLib-Version"=$bundle.version}}}}
+    $mcp = [ordered]@{mcpServers=[ordered]@{colib=[ordered]@{url="$url/mcp";headers=@{Authorization="Bearer $token";"X-CoLib-Client"="Antigravity";"X-CoLib-Platform"="Windows";"X-CoLib-Version"=$bundle.version}}}}
     Write-CoLibFile $plugin "mcp_config.json" ($mcp | ConvertTo-Json -Depth 10) "antigravity"
     Install-CoLibSkill $plugin "antigravity"
   }

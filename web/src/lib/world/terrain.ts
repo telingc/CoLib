@@ -380,6 +380,11 @@ function createGround(
         else if (h > -0.185) color = 3;
         else if (h > -0.29) color = 2;
         else if (h > -0.4) color = 1;
+        // Share the visible beach and snow line with the road painter.
+        // Keep the cliff/elevation bits so a change of climate cannot add steps.
+        if (color >= 34 && color <= 37) surfaces[row * width + col] |= Surface.Snow;
+        else if (!inShadow && h > 0 && (color === 9 || color === 7 || color === 8 || color === 39))
+          surfaces[row * width + col] = Surface.Shore;
         rgba[row * width + col] = color ? pixels[color] : 0;
       }
     }

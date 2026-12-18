@@ -1,8 +1,8 @@
 import { type GraphLayout, type GraphRoute, type PositionedNode } from "../graphLayout";
 import { building, type Art } from "./art";
-import { inView, type Camera, type Size } from "./camera";
+import { inView, type Camera, type Size, type Point } from "./camera";
 import { roadNetwork } from "./network";
-import { roadPainter } from "./roads";
+import { paintJunction, roadPainter } from "./roads";
 import { ROAD_PAD } from "./trails";
 import { createTerrain, ocean } from "./terrain";
 
@@ -115,9 +115,19 @@ function createPainter(layout: GraphLayout, dark: boolean, art: Art) {
     snapshots.set(canvas, { ...frame, left, top });
     const active: GraphRoute[] = [];
     const highlighted = focus && network.active(focus, detail);
+    const gates = new Map<Point, { count: number; alpha: number; active: boolean }>();
+    const join = (point: Point, alpha: number, active: boolean) => {
+      const gate = gates.get(point);
+      if (gate) {
+        gate.count++;
+        gate.alpha = Math.max(gate.alpha, alpha);
+        gate.active ||= active;
+      } else gates.set(point, { count: 1, alpha, active });
+    };
     for (const road of network.visible(top - ROAD_PAD, bottom + ROAD_PAD, detail, focus)) {
       const { from, to } = road;
-      if (highlighted && highlighted.has(road)) {
+      const onRoute = !!highlighted && highlighted.has(road);
+      if (onRoute) {
         active.push(road);
       } else {
         const muted =
@@ -127,11 +137,23 @@ function createPainter(layout: GraphLayout, dark: boolean, art: Art) {
         ctx.globalAlpha = muted ? 0.26 : focus ? 0.39 : road.shortcut ? 0.8 : 1;
         drawRoad(ctx, road, false);
       }
+      if (road.segment) {
+        const { start, end, spur } = road.segment;
+        const alpha = onRoute ? 1 : ctx.globalAlpha;
+        if (!spur) join(start, alpha, onRoute);
+        join(end, alpha, onRoute);
+      }
     }
     ctx.globalAlpha = 1;
     const trace: string[] | undefined =
       pulse && !matchMedia("(prefers-reduced-motion: reduce)").matches ? [] : undefined;
     for (const road of active) drawRoad(ctx, road, true, trace);
+    for (const [point, gate] of gates) {
+      if (gate.count < 3) continue;
+      ctx.globalAlpha = gate.alpha;
+      paintJunction(ctx, point, terrain.surface, dark, gate.active);
+    }
+    ctx.globalAlpha = 1;
     if (pulse) pulse.setAttribute("d", trace?.join("") ?? "");
 
     for (const p of points) {

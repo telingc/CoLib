@@ -32,9 +32,11 @@ pub async fn run_stdio(service: CoreService, member: MemberRecord) -> Result<()>
             continue;
         }
         // A long-lived stdio session must not survive a credential change.
-        if !service.db.get_member(&member.id)?.is_some_and(|m| {
-            !m.revoked && m.token_hash == member.token_hash && m.role == member.role
-        }) {
+        if !service
+            .db
+            .device_member(&member.id, &member.token_hash)?
+            .is_some_and(|m| m.role == member.role)
+        {
             anyhow::bail!("成员凭据已失效，请重新连接");
         }
         service.db.record_connection(&member, None)?;

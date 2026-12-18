@@ -2,6 +2,8 @@ use crate::core::vault::CatalogChapter;
 use anyhow::{bail, Context, Result};
 use lopdf::{Document, Object, ObjectId};
 use std::collections::HashMap;
+use std::fs;
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::{Arc, Weak};
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -10,6 +12,101 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 /// are independent. Keep locks only while there are active readers or writers.
 #[derive(Default)]
 pub(super) struct BookJobs(Mutex<HashMap<String, Weak<Mutex<()>>>>);
+
+// Previews are disposable. Work only in the locked volume's own directory,
+// on writes, leaving hot page reads and the original PDF untouched.
+const PAGE_LIMIT: usize = 32;
+const BYTE_LIMIT: u64 = 64 * 1024 * 1024;
+
+pub(super) fn cache_page(dir: &Path, page: u32, bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() as u64 > BYTE_LIMIT {
+        return Ok(());
+    }
+    fs::create_dir_all(dir)?;
+    if fs::symlink_metadata(dir)?.is_symlink() {
+        return Ok(());
+    }
+    let dest = dir.join(format!("p{page}.pdf"));
+    let tmp = dir.join(format!("p{page}-{:016x}.tmp", rand::random::<u64>()));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&tmp)?;
+    let written = file.write_all(bytes);
+    drop(file);
+    if let Err(error) = written.and_then(|_| fs::rename(&tmp, &dest)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    prune(dir, &dest, PAGE_LIMIT, BYTE_LIMIT)
+}
+
+fn prune(dir: &Path, current: &Path, max_pages: usize, max_bytes: u64) -> io::Result<()> {
+    let mut entries = Vec::new();
+    let mut total = 0u64;
+    for entry in fs::read_dir(dir)?.flatten() {
+        let name = entry.file_name();
+        let Some(number) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix('p'))
+            .and_then(|s| s.strip_suffix(".pdf"))
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if number == 0 || name.to_str() != Some(&format!("p{number}.pdf")) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        total = total.saturating_add(meta.len());
+        entries.push((
+            entry.path() == current,
+            meta.modified().ok(),
+            entry.path(),
+            meta.len(),
+        ));
+    }
+    if entries.len() <= max_pages && total <= max_bytes {
+        return Ok(());
+    }
+    entries.sort_unstable();
+    let mut count = entries.len();
+    for (protected, _, path, len) in entries {
+        if protected || (count <= max_pages && total <= max_bytes) {
+            break;
+        }
+        if fs::remove_file(path).is_ok() {
+            count -= 1;
+            total = total.saturating_sub(len);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    #[test]
+    fn evicts_only_page_slices_and_keeps_the_just_rendered_page() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        for name in ["source.pdf", "p01.pdf", "p0.pdf", "p1.tmp", "preview.pdf"] {
+            fs::write(dir.join(name), b"keep").unwrap();
+        }
+        for page in 1..=35 {
+            cache_page(dir, page, b"%PDF-page").unwrap();
+        }
+        assert_eq!(fs::read_dir(dir).unwrap().count(), PAGE_LIMIT + 5);
+        let current = dir.join("p35.pdf");
+        prune(dir, &current, 10, 9).unwrap();
+        assert_eq!(fs::read(&current).unwrap(), b"%PDF-page");
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 6);
+        assert_eq!(fs::read(dir.join("source.pdf")).unwrap(), b"keep");
+    }
+}
 
 impl BookJobs {
     pub async fn lock(&self, slug: &str) -> OwnedMutexGuard<()> {

@@ -77,15 +77,23 @@ internal sealed class Release
         internal bool Replaces;
     }
 
-    internal static Pairing Claim(string proof)
+    internal static string RequestDevice(string challenge)
     {
-        var response = Fetch("/api/pair", new JavaScriptSerializer().Serialize(new {action="claim",proof=proof}), 4096);
+        var body = new JavaScriptSerializer().Serialize(new {action="register_device",challenge=challenge,platform="Windows"});
+        var code = Parse(Utf8.GetString(Fetch("/api/pair", body, 4096)))["code"] as string;
+        if (code == null || !Regex.IsMatch(code, @"\A[A-F0-9]{10}\z")) throw new InvalidDataException("配对码无效。");
+        return code;
+    }
+
+    internal static Pairing Claim(string proof, bool device = false)
+    {
+        var response = Fetch("/api/pair", new JavaScriptSerializer().Serialize(new {action=device?"check_device":"claim",proof=proof}), 4096);
         if (response == null) return null;
         var data = Parse(Utf8.GetString(response));
         string member = data["member_id"] as string;
         string kind = data["kind"] as string;
         if (member == null || !Regex.IsMatch(member, @"\A[a-z0-9_-]{1,32}\z") ||
-            (kind != "join" && kind != "replace" && kind != "restore"))
+            (device ? kind != "device" : (kind != "join" && kind != "replace" && kind != "restore")))
             throw new InvalidDataException("无法确认成员身份。");
         return new Pairing { Member = member, Replaces = kind == "replace" };
     }

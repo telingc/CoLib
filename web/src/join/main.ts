@@ -18,16 +18,21 @@ const personal = element<HTMLButtonElement>("personal");
 const feedback = element("feedback");
 const action = element("action");
 const welcome = element("welcome");
-// Prefer the signed installer. Keep the existing ZIP for Unix desktops
-// and for self-hosted sites without a Windows release.
-const unixDesktop = /^(Mac|Linux)/i.test(navigator.platform) && !/Android/i.test(navigator.userAgent);
-const useSetup = document.documentElement.dataset.windows === "1" && !unixDesktop;
+const mac = /^Mac/i.test(navigator.platform) && navigator.maxTouchPoints < 2;
+const windows = /^Win/i.test(navigator.platform);
+const macDigest = document.documentElement.dataset.macos;
+const macSetup = mac && !!macDigest && /^[a-f0-9]{64}$/.test(macDigest);
+const useSetup = macSetup || (document.documentElement.dataset.windows === "1" && windows);
 const invitation = /^clj_([a-z0-9_-]{1,32})_[0-9a-f]{48}$/;
 const challenge = /^pair_([a-f0-9]{64})$/.exec(invite)?.[1];
 
 if (useSetup) {
-  shared.download = "CoLib-Setup.exe";
+  shared.download = macSetup ? "CoLib-Setup.pkg" : "CoLib-Setup.exe";
   shared.href = "./install/" + shared.download;
+  if (macSetup && !challenge) {
+    element("mac").hidden = false;
+    element("mac-digest").textContent = macDigest!;
+  }
 }
 
 function greet(member: string) {
@@ -39,7 +44,15 @@ function unavailable(expired: boolean) {
   element("lead").textContent = expired
     ? "这份邀请已过期、撤销或使用过。请联系管理员重新邀请。"
     : "请重新打开管理员发来的完整邀请链接。";
-  for (const item of [shared, personal, feedback, welcome, element("pair"), element("version")]) {
+  for (const item of [
+    shared,
+    personal,
+    feedback,
+    welcome,
+    element("pair"),
+    element("version"),
+    element("mac"),
+  ]) {
     item.hidden = true;
   }
   const back = element("return");

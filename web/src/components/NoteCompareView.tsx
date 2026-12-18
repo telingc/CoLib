@@ -148,8 +148,8 @@ function NotePane({
     const el = body.current;
     if (!visible || !el || markdown === undefined) return;
     const y = place.offsets.get(path);
-    if (y !== undefined) el.scrollTop = y;
-    else if (section) {
+    el.scrollTop = y ?? 0;
+    if (y === undefined && section) {
       const titles = Array.from(el.querySelectorAll<HTMLElement>("h2,h3,h4"));
       scrollToSection(
         el,
@@ -183,7 +183,7 @@ function NotePane({
               {headings.map((heading, i) => (
                 <option key={i} value={i}>
                   {"　".repeat(Number(heading.tagName[1]) - 2)}
-                  {heading.innerText}
+                  {heading.textContent}
                 </option>
               ))}
             </select>

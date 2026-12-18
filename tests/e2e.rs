@@ -513,7 +513,7 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         "authenticate before parsing a request"
     );
 
-    // 2. MCP initialize & tools/list check (5 model + 6 app tools for members, plus admin & app_invite for admins)
+    // 2. MCP initialize & tools/list check (administrators also have admin and app_invite)
     let init_raw = client
         .post(format!("{base}/mcp"))
         .bearer_auth(&xavier_tok)
@@ -550,8 +550,14 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(xavier_tools.len(), 15);
-    for name in ["notifications", "app_sync", "app_seen", "app_upload"] {
+    assert_eq!(xavier_tools.len(), 16);
+    for name in [
+        "notifications",
+        "app_sync",
+        "app_seen",
+        "app_upload",
+        "app_devices",
+    ] {
         assert!(xavier_tools.contains(&name));
     }
     assert!(xavier_tools.contains(&"locate"));
@@ -577,7 +583,7 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .json()
         .await
         .unwrap();
-    assert_eq!(admin_tools["result"]["tools"].as_array().unwrap().len(), 17);
+    assert_eq!(admin_tools["result"]["tools"].as_array().unwrap().len(), 18);
     assert!(!xavier_tools.contains(&"app_invite"));
 
     // 3. Commit raw + flat 5-field YAML wiki page + bounty as @xavier
@@ -1653,7 +1659,7 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
     .await
     .unwrap();
     let tools = list_reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 17);
+    assert_eq!(tools.len(), 18);
 
     let dash_reply = process_stdio_line(
         &service,

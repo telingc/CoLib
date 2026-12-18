@@ -12,9 +12,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from urllib import request
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
+
+PLATFORM = "macOS" if sys.platform == "darwin" else "Windows" if os.name == "nt" else "Linux"
 
 
 def encode(data):
@@ -41,7 +44,7 @@ def merge_toml(current, url, token, version):
     eol = "\r\n" if "\r\n" in current else "\n"
     endpoint = f'url = "{url}/mcp"'
     header = eol.join((f'Authorization = "Bearer {token}"', 'X-CoLib-Client = "Codex"',
-                       f'X-CoLib-Version = "{version}"'))
+                       f'X-CoLib-Version = "{version}"', f'X-CoLib-Platform = "{PLATFORM}"'))
     output = []
     section = ""
     seen = set()
@@ -61,7 +64,7 @@ def merge_toml(current, url, token, version):
                 continue
             if re.match(r"""^\s*["']?(?:command|args|http_headers|env_http_headers)["']?\s*[.=]""", visible):
                 raise ValueError("检测到自定义 CoLib 传输配置，未覆盖原来的连接。")
-        if section == "headers" and re.match(r"""^\s*["']?(?:Authorization|X-CoLib-Client|X-CoLib-Version)["']?\s*=""", visible, re.I):
+        if section == "headers" and re.match(r"""^\s*["']?(?:Authorization|X-CoLib-Client|X-CoLib-Version|X-CoLib-Platform)["']?\s*=""", visible, re.I):
             continue
         output.append(line)
 
@@ -99,6 +102,36 @@ def check_connection(url, token):
     print("已验证 CoLib 服务和成员连接。")
 
 
+def link_device(url):
+    if not url.startswith("https://") and urlsplit(url).hostname not in ("127.0.0.1", "::1", "localhost"):
+        raise ValueError("仅支持 HTTPS 或本机测试。")
+    def send(**fields):
+        req = request.Request(url + "/api/pair", data=encode(fields).encode(),
+                              headers={"Content-Type": "application/json"})
+        with request.build_opener(NoRedirect).open(req, timeout=12) as res:
+            return json.load(res)
+
+    proof = secrets.token_hex(24)
+    challenge = hashlib.sha256(("device:" + proof).encode()).hexdigest()
+    code = send(action="register_device", challenge=challenge, platform=PLATFORM)["code"]
+    if not re.fullmatch("[A-F0-9]{10}", code):
+        raise ValueError("配对码无效。")
+    print("在自己已登录的看板打开「我的设备 → 添加设备」，输入", code[:5], code[5:], "（5 分钟内有效）", flush=True)
+    deadline = time.monotonic() + 300
+    while time.monotonic() < deadline:
+        time.sleep(2)
+        reply = send(action="check_device", proof=proof)
+        if reply.get("pending"):
+            continue
+        member = reply.get("member_id", "")
+        if reply.get("kind") != "device" or not re.fullmatch("[a-z0-9_-]{1,32}", member):
+            raise ValueError("配对结果无效。")
+        if input(f"确认连接本人的 @{member} 账号？[y/N] ").strip().lower() != "y":
+            raise ValueError("已取消。")
+        return f"cld_{member}_{proof}"
+    raise ValueError("配对超时，请重新运行。")
+
+
 def exchange(url, code, member, token=None):
     payload = {"invite": code}
     if token:
@@ -131,6 +164,7 @@ def main():
     ap.add_argument("--codex-mode", choices=("auto", "plugin", "skill"), default="auto")
     ap.add_argument("--home-dir", type=Path)
     ap.add_argument("--credentials", type=Path)
+    ap.add_argument("--add-device", action="store_true", help="使用已登录设备授权本机")
     ap.add_argument("--offline", action="store_true")
     ap.add_argument("--check-only", action="store_true")
     args = ap.parse_args()
@@ -155,11 +189,15 @@ def main():
     code = None
     invite_file = root / "invitation.txt"
     invitation = invite_file.read_text("utf-8-sig").strip() if invite_file.is_file() else ""
+    if args.add_device:
+        if invitation or args.credentials or args.offline or args.check_only or (root / "credentials.json").exists():
+            raise ValueError("添加设备请使用通用在线安装包，勿同时传入邀请或凭据。")
+        invitation = link_device(bundle["url"])
     if source:
         creds = read_json(source)
         url = creds["url"].rstrip("/")
         member, token = creds["member_id"], creds["token"]
-        if invitation and (bundle["url"] != url or not re.fullmatch("clj_" + re.escape(member) + "_[0-9a-f]{48}", invitation)):
+        if invitation and (bundle["url"] != url or not re.fullmatch("cl[jd]_" + re.escape(member) + "_[0-9a-f]{48}", invitation)):
             raise ValueError("本机已连接其他账号或小组。请使用通用更新包，原配置未改动。")
         if invitation and had_private and (source != existing or existing.is_symlink()):
             raise ValueError("私人邀请不能与其他凭据同时安装。")
@@ -170,7 +208,7 @@ def main():
         print("首次接入", url)
         secret = invitation or getpass.getpass("粘贴私人邀请链接或已有 Token（输入隐藏）").strip()
         secret = secret.removeprefix(url + "/join#")
-        match = re.fullmatch(r"clj_([a-z0-9_-]{1,32})_[0-9a-f]{48}", secret)
+        match = re.fullmatch(r"cl[jd]_([a-z0-9_-]{1,32})_[0-9a-f]{48}", secret)
         if match:
             if args.offline:
                 raise ValueError("首次激活邀请必须联网。")
@@ -298,7 +336,7 @@ def main():
         if use_gemini:
             base = gemini / "config/plugins/colib"
             auth = {"url": url + "/mcp", "headers": {"Authorization": "Bearer " + token,
-                    "X-CoLib-Client": "Antigravity", "X-CoLib-Version": bundle["version"]}}
+                    "X-CoLib-Client": "Antigravity", "X-CoLib-Platform": PLATFORM, "X-CoLib-Version": bundle["version"]}}
             write(base, "antigravity", "plugin.json", encode(bundle["antigravity"]))
             write(base, "antigravity", "assets/logo.svg", bundle["logo"])
             write(base, "antigravity", "rules/AGENTS.md", bundle["skill"]["references/constitution.md"])

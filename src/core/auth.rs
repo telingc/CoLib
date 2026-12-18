@@ -3,7 +3,6 @@ use anyhow::{bail, ensure, Result};
 use chrono::Utc;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 
 /// Curated palette pairs (light_hex, dark_hex) cycling automatically for any N members.
 pub const DEFAULT_COLOR_PALETTE: &[(&str, &str)] = &[
@@ -132,10 +131,23 @@ fn issue_link(
 }
 
 pub fn invited_member(db: &Db, invite: &str) -> Result<Option<String>> {
+    if let Some((id, challenge)) = linked_grant(invite) {
+        return Ok(db
+            .approved_device(&challenge)?
+            .filter(|actual| actual == id));
+    }
     let Some(hash) = grant_hash(db, invite)? else {
         return Ok(None);
     };
     db.pending_invitation(&hash)
+}
+
+fn linked_grant(invite: &str) -> Option<(&str, String)> {
+    let (id, proof) = invite.strip_prefix("cld_")?.rsplit_once('_')?;
+    (proof.len() == 48
+        && proof.bytes().all(|c| c.is_ascii_hexdigit())
+        && validate_member_id(id).is_ok())
+    .then(|| (id, hash_token(&format!("device:{proof}"))))
 }
 
 fn grant_hash(db: &Db, invite: &str) -> Result<Option<String>> {
@@ -160,6 +172,9 @@ fn grant_hash(db: &Db, invite: &str) -> Result<Option<String>> {
 pub fn redeem_invitation(db: &Db, invite: &str, token_hash: &str) -> Result<Option<String>> {
     if token_hash.len() != 64 || !token_hash.as_bytes().iter().all(u8::is_ascii_hexdigit) {
         return Ok(None);
+    }
+    if let Some((id, challenge)) = linked_grant(invite) {
+        return db.activate_device(&challenge, id, &token_hash.to_ascii_lowercase());
     }
     let Some(hash) = grant_hash(db, invite)? else {
         return Ok(None);
@@ -191,17 +206,5 @@ pub fn authenticate_bearer(db: &Db, auth_header: Option<&str>) -> Result<Option<
     if secret.len() != 40 || id.len() > 32 {
         return Ok(None);
     }
-    let Some(member) = db.get_member(id)? else {
-        return Ok(None);
-    };
-    if !member.revoked
-        && bool::from(
-            hash_token(token)
-                .as_bytes()
-                .ct_eq(member.token_hash.as_bytes()),
-        )
-    {
-        return Ok(Some(member));
-    }
-    Ok(None)
+    db.device_member(id, &hash_token(token))
 }

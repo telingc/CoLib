@@ -39,6 +39,7 @@ export function useMapCamera(
   const zoomGoal = useRef<{ from: Camera; to: Camera; start: number } | null>(null);
   const pointers = useRef(new Map<number, Point>());
   const press = useRef<{ id: string | null; start: Point } | null>(null);
+  const tap = useRef<{ id: string | null } | null>(null);
   const previous = useRef({ layout, size });
 
   const stop = useCallback(() => {
@@ -183,6 +184,7 @@ export function useMapCamera(
   };
   const bindings = {
     onPointerDown(event: Pointer) {
+      tap.current = null;
       if (event.button !== 0 || pointers.current.size >= 2) return;
       if (direct.current) setCamera(current.current);
       stop();
@@ -214,7 +216,14 @@ export function useMapCamera(
       const click = press.current;
       if (!pointers.current.has(event.pointerId)) return;
       cancel(event);
-      if (click) onTap(click.id);
+      // Opening on pointerup lets a synthetic touch click hit a newly
+      // mounted drawer (including Publish). Consume the click here first.
+      tap.current = click;
+    },
+    onClick(event: React.MouseEvent<HTMLDivElement>) {
+      const hit = tap.current;
+      tap.current = null;
+      if (hit && event.detail > 0) onTap(hit.id);
     },
     onPointerCancel: cancel,
     onLostPointerCapture: cancel,

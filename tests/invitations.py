@@ -4,6 +4,8 @@ from hashlib import sha256
 from io import BytesIO
 import json
 import os
+import re
+import secrets
 from pathlib import Path
 import socket
 import sqlite3
@@ -160,6 +162,154 @@ class Invitations(unittest.TestCase):
         return self.call("/mcp", {"jsonrpc":"2.0", "id":1, "method":"tools/list"},
                          status, Authorization="Bearer " + token, **headers)
 
+    def devices(self, token, action="list", ok=True, **fields):
+        args = {"action": action, **fields}
+        result, _ = self.call("/mcp", {
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": {"name": "app_devices", "arguments": args},
+        }, Authorization="Bearer " + token)
+        receipt = json.loads(result)["result"]
+        self.assertEqual(not receipt.get("isError", False), ok, receipt.get("content"))
+        if ok:
+            self.assertNotIn("structuredContent", receipt)
+        self.assertNotIn(digest(token), str(receipt))
+        self.assertNotIn("clb_", str(receipt))
+        if ok:
+            self.assertEqual(receipt["content"], [])
+            return receipt["_meta"]
+
+    def request_device(self, token, member, approve=True):
+        proof = secrets.token_hex(24)
+        challenge = digest("device:" + proof)
+        register = {"action": "register_device", "platform": "macOS", "challenge": challenge}
+        reply, headers = self.call("/api/pair", register)
+        self.assertIn("no-store", headers["Cache-Control"])
+        code = json.loads(reply)["code"]
+        self.assertRegex(code, r"^[A-F0-9]{10}$")
+        poll = {"action": "check_device", "proof": proof}
+        self.call("/api/pair", poll, 202)
+        self.call("/api/pair", {"action": "claim", "proof": proof}, 202)
+        ticket = "cld_" + member + "_" + proof
+        self.call("/api/join", {"invite": ticket}, 410)
+        inspected = self.devices(token, "inspect", code=code.lower()[:5]+" "+code[5:])["request"]
+        self.assertEqual(inspected["platform"], "macOS")
+        self.assertEqual(inspected["challenge"], challenge)
+        self.devices(token, "approve", code=code, challenge="0"*64, ok=False)
+        if approve:
+            self.devices(token, "approve", code=code, challenge=challenge)
+            self.devices(token, "approve", code=code, challenge=challenge, ok=False)
+            self.devices(token, "inspect", code=code, ok=False)
+            approved, _ = self.call("/api/pair", poll)
+            self.assertEqual(json.loads(approved), {"kind": "device", "member_id": member})
+            self.call("/api/join", {"invite": "cld_not_this_user_" + proof}, 410)
+            self.call("/api/join", {"invite": ticket})
+        return ticket, code
+
+    def test_device_link_remove_and_legacy_restart(self):
+        member = "multi_device"
+        old = self.add(member)
+        other = self.add("other_device", "--admin")
+        self.authorized(old, **{"X-CoLib-Platform": "Windows", "X-CoLib-Client": "Codex",
+                               "X-CoLib-Version": "0.6.8"})
+        self.call("/api/pair", {"action": "register_device", "challenge": "0"*64, "platform": "web"}, 400)
+        ticket, _ = self.request_device(old, member)
+        self.call("/api/join", {"invite": ticket, "token_hash": digest(old)}, 410)
+        new = f"clb_{member}_" + "c"*40
+        self.call("/api/join", {"invite": ticket, "token_hash": digest(new)})
+        self.call("/api/join", {"invite": ticket, "token_hash": digest(new)}, 410)
+        self.authorized(old)
+        self.authorized(new)
+        current, prior = self.devices(new)["devices"]
+        self.assertTrue(current["current"])
+        self.assertFalse(prior["current"])
+        self.assertEqual([current["platform"], prior["platform"]], ["macOS", "Windows"])
+        self.devices(new, "remove", id=current["id"], ok=False)
+        self.devices(other, "remove", id=prior["id"], ok=False)
+        self.devices(other, "rename", id=current["id"], name="not mine", ok=False)
+        self.devices(new, "rename", id=current["id"], name="bad\nname", ok=False)
+        self.devices(old, "rename", id=current["id"], name="MacBook")
+        self.assertEqual(self.devices(new)["devices"][0]["name"], "MacBook")
+        pending, _ = self.request_device(old, member)
+        self.devices(new, "remove", id=prior["id"])
+        self.call("/api/join", {"invite": pending}, 410)
+        self.authorized(old, 401)
+        self.authorized(new)
+        self.cli("list")  # Reopen the same DB and run the legacy migration a second time.
+        self.authorized(old, 401)
+        self.assertEqual(len(self.devices(new)["devices"]), 1)
+
+    def test_device_expiry_race_and_recovery(self):
+        member = "recovery_devices"
+        admin = self.add("device_admin", "--admin")
+        first = self.add(member)
+        expired, stale = self.request_device(first, member, approve=False)
+        with sqlite3.connect(self.store / "state.db") as db:
+            db.execute("UPDATE device_requests SET expires=0 WHERE code=?", (stale,))
+        db.close()
+        self.devices(first, "inspect", code=stale, ok=False)
+        self.call("/api/join", {"invite": expired}, 410)
+        ticket, _ = self.request_device(first, member)
+        candidates = ["clb_" + member + "_" + char*40 for char in "12"]
+        def redeem(value):
+            body = json.dumps({"invite": ticket, "token_hash": digest(value)}).encode()
+            try:
+                with LOCAL.open(Request(self.url+"/api/join", data=body,
+                                      headers={"Content-Type": "application/json"}), timeout=10) as r:
+                    return r.status
+            except HTTPError as error:
+                with error:
+                    return error.code
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results = list(workers.map(redeem, candidates))
+        self.assertEqual(sorted(results), [200, 410])
+        linked = candidates[results.index(200)]
+        pending, _ = self.request_device(linked, member)
+        reset = self.rpc(admin, "reinvite", member)["_meta"]["invitation_url"].split("#")[1]
+        self.call("/api/join", {"invite": reset, "token_hash": digest(linked)}, 410)
+        self.authorized(first)
+        self.authorized(linked)
+        fresh = f"clb_{member}_" + "3"*40
+        self.call("/api/join", {"invite": reset, "token_hash": digest(fresh)})
+        self.call("/api/join", {"invite": pending}, 410)
+        self.authorized(first, 401)
+        self.authorized(linked, 401)
+        self.authorized(fresh)
+        self.assertEqual(len(self.devices(fresh)["devices"]), 1)
+        alias, _ = self.request_device(fresh, member)
+        self.rpc(admin, "disable", member)
+        self.call("/api/join", {"invite": alias}, 410)
+        self.authorized(fresh, 401)
+
+    def test_zip_add_device(self):
+        old = self.add("portable_mac")
+        home = self.base / "portable_device"
+        kit = home / "kit"
+        with ZipFile(BytesIO(self.call("/install/CoLib.zip")[0])) as archive:
+            archive.extractall(kit)
+        cmd = [sys.executable, kit / "install.py", "--home-dir", home, "--client", "both",
+               "--codex-mode", "skill", "--add-device"]
+        with subprocess.Popen(cmd, cwd=kit, env=self.env, text=True, encoding="utf-8",
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                line = proc.stdout.readline()
+                match = re.search(r"\b([0-9A-F]{5}) ([0-9A-F]{5})\b", line)
+                self.assertIsNotNone(match, line)
+                code = "".join(match.groups())
+                request = self.devices(old, "inspect", code=code)["request"]
+                self.devices(old, "approve", code=code, challenge=request["challenge"])
+                out, err = proc.communicate("y\n", timeout=15)
+                self.assertEqual(proc.returncode, 0, err)
+                self.assertNotIn("clb_", out+err)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        new = json.loads((home / ".colib/credentials.json").read_text("utf-8"))["token"]
+        self.assertNotEqual(old, new)
+        self.authorized(old)
+        self.authorized(new)
+        self.assertEqual(len(self.devices(old)["devices"]), 2)
+        self.assertIn("X-CoLib-Platform", (home / ".codex/config.toml").read_text("utf-8"))
+
     def test_admin_renew_disable_and_restore(self):
         admin = self.add("owner", "--admin")
         name = "rejoined"
@@ -280,7 +430,16 @@ class Invitations(unittest.TestCase):
         override.unlink()
         legacy=tool("app_sync",{},"0.5.1")["structuredContent"]
         self.assertEqual(legacy["client_update"]["url"],self.url+"/join")
-        fresh=tool("app_sync",{"since":legacy["revision"]},legacy["client_update"]["version"])["structuredContent"]
+        self.assertTrue(legacy["release"]["unseen"])
+        version=legacy["client_update"]["version"]
+        self.devices(token,"seen",ok=False,version="0.0.0")
+        self.devices(token,"seen",version=version)
+        fresh=tool("app_sync",{"since":legacy["revision"]},version)["structuredContent"]
+        self.assertFalse(fresh["release"]["unseen"])
+        self.assertTrue(fresh["release"]["updated"])
+        marked=tool("app_devices",{"action":"seen","version":version},version)
+        self.assertTrue(marked["_meta"]["seen"])
+        self.assertFalse(tool("app_sync",{},version)["structuredContent"]["release"]["updated"])
         self.assertNotIn("client_update",fresh)
         self.assertNotIn("patch",fresh)
         self.assertNotIn("last_seen",str(legacy))

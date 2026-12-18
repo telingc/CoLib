@@ -59,7 +59,7 @@ fn setup_files(base_url: &str, prompts: &PromptStore) -> Result<BTreeMap<&'stati
             }
         }
     }))?;
-    if Regex::new(r"(?i)\bcl[bj]_[a-z0-9_-]{1,32}_[a-f0-9]{40,48}\b")?.is_match(&bundle) {
+    if Regex::new(r"(?i)\bcl[bjdp]_[a-z0-9_-]{1,32}_[a-f0-9]{40,48}\b")?.is_match(&bundle) {
         bail!("a prompt override contains a member token, remove it before packaging");
     }
     let digest = hex::encode(Sha256::digest(bundle.as_bytes()));

@@ -299,3 +299,54 @@ test(
     }
   },
 );
+
+test(
+  "Windows: add a second device only after both confirmations and retain it across automatic updates",
+  windows,
+  async (t) => {
+    const lab = await startXavierLab();
+    t.after(() => lab.stop());
+    const codeFile = join(lab.home, "device-code.txt");
+    await writeFile(join(lab.home, "link-device.test"), "1");
+    const running = lab.run(lab.setup, ["--exercise-pair"]).then(
+      () => 0,
+      (e) => e.code || -1,
+    );
+    const code = await until(
+      async () => existsSync(codeFile) && (await readFile(codeFile, "utf8")),
+    );
+    assert.match(code, /^[0-9A-F]{10}$/);
+    const devices = async (action = "list", extra = {}) =>
+      (await lab.adminCall("app_devices", { action, ...extra }))._meta;
+    const { request } = await devices("inspect", { code });
+    assert.equal(request.platform, "Windows");
+    assert.equal(
+      (await devices("approve", { code, challenge: request.challenge })).devices.length,
+      1,
+    );
+    await until(() => existsSync(join(lab.home, "link.png")));
+    assert.equal((await devices()).devices.length, 1);
+    assert.ok(!existsSync(join(lab.state, "credentials.json")));
+    await writeFile(join(lab.home, "activation.txt"), "confirm");
+    assert.equal(await running, 0);
+    const fresh = await devices();
+    assert.equal(fresh.devices.length, 2);
+    const account = join(lab.state, "credentials.json");
+    const before = await readFile(account);
+    assert.ok((await lab.status()).active);
+    await lab.login();
+    assert.ok((await lab.status()).active);
+    assert.ok(before.equals(await readFile(account)));
+    assert.equal(
+      (await devices("remove", { id: fresh.devices.find((d) => !d.current).id })).devices.length,
+      1,
+    );
+    assert.equal((await lab.status()).active, false);
+    if (process.env.COLIB_PREVIEW_DIR)
+      for (const screen of ["device", "link", "welcome"])
+        await copyFile(
+          join(lab.home, screen + ".png"),
+          join(process.env.COLIB_PREVIEW_DIR, screen + ".png"),
+        );
+  },
+);

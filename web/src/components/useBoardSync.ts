@@ -22,6 +22,7 @@ export interface Notice {
 }
 type Inbox = { cursor: string; unread: number; items: Notice[] };
 interface Changes {
+  release?: { version: string; unseen: boolean; client?: string; updated: boolean };
   client_update?: { version: string; url: string };
   viewer_id: string;
   revision: Revisions;
@@ -46,6 +47,7 @@ export function useBoardSync(
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
   const [update, setUpdate] = useState<Changes["client_update"]>();
+  const [releaseInfo, setRelease] = useState<Changes["release"]>();
   const [dismissed, setDismissed] = useState("");
   const check = useRef<(manual: boolean) => void>(() => {});
   const inboxRef = useRef(empty);
@@ -62,6 +64,7 @@ export function useBoardSync(
   useLayoutEffect(() => {
     seenRequest.current++;
     setUpdate(undefined);
+    setRelease(undefined);
     setDismissed("");
     saveInbox(empty);
     setOffline(false);
@@ -111,6 +114,15 @@ export function useBoardSync(
         }
         failures = 0;
         const release = delta.client_update;
+        const info = delta.release;
+        setRelease((prev) =>
+          prev?.version === info?.version &&
+          prev?.client === info?.client &&
+          prev?.unseen === info?.unseen &&
+          prev?.updated === info?.updated
+            ? prev
+            : info,
+        );
         if (!release || /^https:\/\/|^http:\/\/(127\.0\.0\.1|localhost)(:|\/)/.test(release.url))
           setUpdate((old) =>
             old?.version === release?.version && old?.url === release?.url ? old : release,
@@ -196,6 +208,7 @@ export function useBoardSync(
   };
   return {
     inbox,
+    release: releaseInfo,
     busy,
     offline,
     refresh: () => check.current(true),

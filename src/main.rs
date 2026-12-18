@@ -318,7 +318,9 @@ async fn main() -> Result<()> {
                 }
             } else if let Some(member_id) = member {
                 match db.get_member(&member_id)? {
-                    Some(m) if !m.revoked => m,
+                    Some(m) if !m.revoked => db
+                        .local_device(&member_id)?
+                        .ok_or_else(|| anyhow::anyhow!("no active device for '{member_id}'"))?,
                     Some(_) => bail!("member '{member_id}' is revoked"),
                     None => {
                         bail!("member '{member_id}' not found; run `colib member add {member_id}` first")

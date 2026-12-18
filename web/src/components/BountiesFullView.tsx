@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, useEffect } from "react";
-import { ArrowLeft, Plus, X } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { BountyTile } from "@/components/BountiesCard";
 import { rewardName } from "./BountyReward";
 import { BountyForm } from "@/components/BountyForm";
@@ -38,7 +38,6 @@ export function BountiesFullView({
   const [statusFilter, setStatusFilter] = useState<"all" | BountyEntry["status"]>("all");
   const [memberFilter, setMemberFilter] = useState<string | null>(null);
   const [query, setQuery] = useState(initialQuery);
-  const [showComposer, setShowComposer] = useState(false);
   const search = useRef<HTMLInputElement>(null);
   const sorted = useMemo(
     () =>
@@ -99,8 +98,11 @@ export function BountiesFullView({
       )
         return;
       event.preventDefault();
-      if (showComposer) setShowComposer(false);
-      else if (query) {
+      if (event.target instanceof HTMLElement && event.target.closest("[data-composer]")) {
+        event.target.blur();
+        return;
+      }
+      if (query) {
         setQuery("");
         firstPage();
       } else if (filtering) reset();
@@ -108,7 +110,7 @@ export function BountiesFullView({
     };
     document.addEventListener("keydown", handleEscape);
     return () => document.removeEventListener("keydown", handleEscape);
-  }, [onBack, showComposer, filtering, query]);
+  }, [onBack, filtering, query]);
 
   return (
     <main className="bounties-full mx-auto min-h-screen space-y-3 px-3 pt-3 pb-6 sm:space-y-5 sm:px-6 sm:pt-7">
@@ -133,33 +135,13 @@ export function BountiesFullView({
             if (filtered.length === 1) onSelectBounty(filtered[0].item.id);
           }}
         />
-        {onOpenBounty && (
-          <Button
-            variant={showComposer ? "secondary" : "default"}
-            size="sm"
-            className="gap-1.5 text-xs max-sm:ml-auto"
-            onClick={() => setShowComposer((v) => !v)}
-          >
-            {showComposer ? (
-              <>
-                <X />
-                取消
-              </>
-            ) : (
-              <>
-                <Plus />
-                发起悬赏
-              </>
-            )}
-          </Button>
-        )}
       </header>
 
-      {showComposer && onOpenBounty && (
+      {onOpenBounty && (
         <BountyForm
+          autoFocus={false}
           onPublish={async (title, citation, reward, body) => {
             await onOpenBounty(title, citation, reward, body);
-            setShowComposer(false);
             reset();
             setStatusFilter("open");
           }}

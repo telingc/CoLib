@@ -155,8 +155,8 @@ export function LibraryCard(
     // The desktop shelf is size-contained, so adding rows never changes
     // the measurement. Reserve the bottom action in every viewport.
     const fit = () => {
-      const all = el.querySelector<HTMLElement>("[data-library-launcher]");
-      const free = el.clientHeight - (all?.offsetHeight ?? 40);
+      // Measure the list's actual grid track, excluding the reserved footer.
+      const free = el.querySelector<HTMLElement>(".volume-preview")?.clientHeight ?? 0;
       const filling = getComputedStyle(el).contain.includes("size");
       setSlots(filling ? Math.max(1, Math.min(12, Math.floor(free / 50))) : 3);
     };

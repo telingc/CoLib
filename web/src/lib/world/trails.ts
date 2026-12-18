@@ -16,6 +16,8 @@ export const enum Surface {
   Plateau,
   Ridge,
   Face,
+  // Only the rasterizer sets this bit. Snow never changes route elevation.
+  Snow = 8,
 }
 export type Survey = (x: number, y: number) => Surface;
 export interface Trail {

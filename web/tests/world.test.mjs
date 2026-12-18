@@ -12,7 +12,7 @@ const vite = await createServer({
 });
 const [
   { createTrails, Surface },
-  { roadProfile },
+  { roadProfile, paintJunction },
   { summitSites },
   { studyCalendar },
   { layoutGraph },
@@ -188,6 +188,40 @@ test("An avoidable cliff bends the trail without moving either gate or the graph
   const reversed = { ...route, from: route.to, to: route.from };
   assert.equal(plan(reversed, 0, 220)[0], road);
   assert.deepEqual(route, initial);
+});
+
+test("Snow and boardwalks follow the ground without cutting extra stairs or painting over ledges", () => {
+  const guide = [
+    { x: 0, y: 10 },
+    { x: 240, y: 10 },
+  ];
+  const survey = (x) =>
+    x < 55
+      ? Surface.Shore
+      : x < 100
+        ? Surface.Plain
+        : x < 150
+          ? Surface.Snow | Surface.Plain
+          : x < 195
+            ? Surface.Plateau
+            : Surface.Ridge;
+  const { marks, material, finish } = roadProfile(guide, "wikilink", survey);
+  assert.ok(marks.every((m, i) => m.x >= 135 || material[i] === Surface.Plain));
+  for (const [x, expected] of [
+    [30, Surface.Shore],
+    [80, Surface.Plain],
+    [120, Surface.Snow],
+    [175, Surface.Plateau],
+  ]) {
+    assert.equal(finish[marks.findIndex((m) => m.x >= x)], expected);
+  }
+  const strokes = [];
+  const ctx = { fillRect: (...rect) => strokes.push(rect) };
+  for (const tile of [Surface.Water, Surface.Face])
+    paintJunction(ctx, guide[0], () => tile, false, false);
+  assert.equal(strokes.length, 0);
+  paintJunction(ctx, guide[0], () => Surface.Plain, false, false);
+  assert.ok(strokes.length > 2 && strokes.flat().every(Number.isInteger));
 });
 
 test("The road brush distinguishes plain, stairs, dry beach and continuous water on all link types", () => {

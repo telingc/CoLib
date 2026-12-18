@@ -84,6 +84,34 @@ pub(super) fn routes(url: &str, root: &Path) -> Router<CoreService> {
     let mut page = include_str!("../../web/dist/join.html").to_owned();
     match Release::load(root, url) {
         Ok(Some(release)) => {
+            // The native Mac app verifies updates against the same manifest and client.zip.
+            let mac_dir = root.join("mac-release");
+            if mac_dir.is_dir() {
+                match load_macos(&mac_dir, url) {
+                    Ok((package, digest)) => {
+                        page =
+                            page.replacen("<html ", &format!("<html data-macos=\"{digest}\" "), 1);
+                        router = router.route(
+                            "/install/CoLib-Setup.pkg",
+                            get(move || async move {
+                                (
+                                    [
+                                        (header::CONTENT_TYPE, "application/octet-stream"),
+                                        (
+                                            header::CONTENT_DISPOSITION,
+                                            "attachment; filename=\"CoLib-Setup.pkg\"",
+                                        ),
+                                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                                        (header::CACHE_CONTROL, "no-cache"),
+                                    ],
+                                    package,
+                                )
+                            }),
+                        );
+                    }
+                    Err(e) => tracing::warn!(%e,"macOS release unavailable, keeping ZIP fallback"),
+                }
+            }
             page = page.replacen("<html ", "<html data-windows=\"1\" ", 1);
             router = router
                 .route(
@@ -131,6 +159,21 @@ pub(super) fn routes(url: &str, root: &Path) -> Router<CoreService> {
         .route("/api/pair", post(pair))
         .layer(DefaultBodyLimit::max(1024))
         .layer(Extension(downloads))
+}
+
+fn load_macos(dir: &Path, url: &str) -> anyhow::Result<(Bytes, String)> {
+    let details: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("mac.json"))?)?;
+    let bytes = Bytes::from(std::fs::read(dir.join("CoLib-Setup.pkg"))?);
+    let digest = hex::encode(Sha256::digest(&bytes));
+    anyhow::ensure!(
+        details["url"] == url.trim_end_matches('/')
+            && details["version"] == crate::CLIENT_VERSION
+            && details["arch"] == "arm64"
+            && details["sha256"] == digest
+            && bytes.starts_with(b"xar!"),
+        "Mac package does not match release"
+    );
+    Ok((bytes, digest))
 }
 
 async fn landing(page: Bytes) -> impl IntoResponse {
@@ -236,6 +279,13 @@ async fn personal_kit(
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum PairRequest {
+    RegisterDevice {
+        challenge: String,
+        platform: String,
+    },
+    CheckDevice {
+        proof: String,
+    },
     Remember {
         invite: String,
     },
@@ -284,6 +334,33 @@ async fn pair(
     let valid = |s: &str, size| s.len() == size && s.bytes().all(|b| b.is_ascii_hexdigit());
     let ok = |data| private_json(StatusCode::OK, data);
     match req {
+        PairRequest::RegisterDevice {
+            challenge,
+            platform,
+        } => {
+            if !valid(&challenge, 64) || !matches!(platform.as_str(), "macOS" | "Windows" | "Linux")
+            {
+                return private_json(StatusCode::BAD_REQUEST, json!({"error":"配对请求无效。"}));
+            }
+            match db.begin_device_request(&challenge.to_ascii_lowercase(), &platform) {
+                Ok(Some(code)) => ok(json!({"code":code,"expires_in":300})),
+                Ok(None) => private_json(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    json!({"error":"请稍后重新生成配对码。"}),
+                ),
+                Err(_) => problem(),
+            }
+        }
+        PairRequest::CheckDevice { proof } => {
+            if !valid(&proof, 48) {
+                return unavailable();
+            }
+            match db.approved_device(&auth::hash_token(&format!("device:{proof}"))) {
+                Ok(Some(id)) => ok(json!({"member_id":id,"kind":"device"})),
+                Ok(None) => private_json(StatusCode::ACCEPTED, json!({"pending":true})),
+                Err(_) => problem(),
+            }
+        }
         PairRequest::Remember { invite } => {
             if !invite.starts_with("clj_") {
                 return unavailable();

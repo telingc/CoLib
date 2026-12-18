@@ -40,6 +40,26 @@ export function renderJoin(version: string) {
             <LoaderCircle data-busy="" className="animate-spin" />
             <span id="action">Join now</span>
           </Button>
+          <div
+            id="mac"
+            hidden
+            className="mt-3 space-y-2 text-xs leading-relaxed text-muted-foreground"
+          >
+            <p>Apple Silicon · macOS 13 及以上</p>
+            <p>安装后从「应用程序」打开 CoLib。添加第二台电脑时选「已有账号」。</p>
+            <p>组内安装包未经 Apple 开发者签名和公证。若系统阻止打开，请用下方通用包。</p>
+            <details>
+              <summary className="cursor-pointer text-foreground">安装包 SHA-256</summary>
+              <code id="mac-digest" className="mt-1 block break-all select-all" />
+            </details>
+            <a
+              href="./install/CoLib.zip"
+              download="CoLib.zip"
+              className="inline-block font-medium text-foreground underline underline-offset-4"
+            >
+              下载通用 ZIP
+            </a>
+          </div>
           <div id="pair" className="space-y-3" hidden>
             <div id="pair-check" className="space-y-3" hidden>
               <p

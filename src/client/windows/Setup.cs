@@ -117,7 +117,8 @@ internal static class Setup
             if (HasAccount && Release.ReadField(Credentials, "url").TrimEnd('/') != Site.Origin)
                 throw new InvalidOperationException("本机已连接其他小组，未更改配置。");
             if (invitation != null && HasAccount &&
-                !invitation.StartsWith("clp_" + Account + "_", StringComparison.Ordinal))
+                !invitation.StartsWith("clp_" + Account + "_", StringComparison.Ordinal) &&
+                !invitation.StartsWith("cld_" + Account + "_", StringComparison.Ordinal))
                 throw new InvalidOperationException("本机是其他成员的账号，未更改配置。请切换系统用户。");
             if (invitation == null && !HasAccount)
                 throw new InvalidOperationException("请先打开管理员发来的私人邀请。");

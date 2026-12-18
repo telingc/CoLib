@@ -78,7 +78,8 @@ impl FromRequestParts<CoreService> for Authenticated {
             let header=|name:&str|parts.headers.get(name).and_then(|v|v.to_str().ok());
             let client=header("x-colib-client").filter(|s|matches!(*s,"Codex"|"Antigravity"));
             m.client_version=header("x-colib-version").filter(|s|valid_version(s)).map(str::to_owned);
-            if let Err(err)=service.db.record_connection(&m,client) {
+            let platform=header("x-colib-platform").filter(|s|matches!(*s,"macOS"|"Windows"|"Linux"));
+            if let Err(err)=service.db.record_device_connection(&m,client,platform) {
                 tracing::warn!(%err,"failed to record client activity");
             }
             Ok(Self(m))

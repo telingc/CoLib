@@ -1202,6 +1202,7 @@ test("Drag, anchored zoom and two-finger pinch do not open notes or displace the
   await drawer.waitFor({ state: "detached" });
   await page.keyboard.press("Escape");
   await map.waitFor({ state: "detached" });
+  assert.equal(calls.filter((c) => c.name === "app_open_bounty").length, 0);
 });
 
 test("Empty map and reduced-motion mode work without bitmap decoding", async (t) => {
@@ -3014,7 +3015,8 @@ test("Local Markdown import previews formulas without uploading and opens versio
     return live.action(name, args);
   });
   await button("更多悬赏").click();
-  await button("发起悬赏").click();
+  assert.equal(await button("添加题面").count(), 0);
+  assert.equal(await frame.getByLabel("Markdown 题面").isVisible(), true);
   const input = frame.getByLabel("选择 Markdown 文件");
   const select = (buffer) =>
     input.setInputFiles({ name: "prompt.md", mimeType: "text/markdown", buffer });
@@ -3046,23 +3048,24 @@ test("Local Markdown import previews formulas without uploading and opens versio
   await bodyView.getByRole("button", { name: "电势" }).click();
   await frame.getByRole("dialog").getByText("电势", { exact: true }).first().waitFor();
   await page.keyboard.press("Escape");
+  const existingBody = frame.getByLabel("修改已有题面");
   await button("编辑题面").click();
-  await field.fill("**修改后的条件**");
+  await existingBody.fill("**修改后的条件**");
   await page.keyboard.press("Escape");
-  assert.equal(await field.inputValue(), "**修改后的条件**");
+  assert.equal(await existingBody.inputValue(), "**修改后的条件**");
   await button("保存题面").click();
   await bodyView.getByText("修改后的条件").waitFor();
   await bodyView.getByText("题面第 2 版").waitFor();
   assert.equal(calls.find((c) => c.arguments.action === "edit").arguments.body_sha, "one");
   assert.equal(calls.filter((c) => c.arguments.action === "detail").length, 1);
   await button("编辑题面").click();
-  await field.fill("保留本机修改");
+  await existingBody.fill("保留本机修改");
   body = "同伴在另一台设备上保存的版本";
   ticket = { ...ticket, body_sha: "three", body_revision: 3 };
   live.update({ bounties: [ticket] });
   await wake();
   await frame.getByText(/草稿仍保留/).waitFor();
-  assert.equal(await field.inputValue(), "保留本机修改");
+  assert.equal(await existingBody.inputValue(), "保留本机修改");
   assert.ok(await button("保存题面").isDisabled());
   await button("取消编辑").click();
   await button("放弃修改").click();
@@ -3701,4 +3704,220 @@ test("Two originals and PDF pages 95 and 84 return to three saved reading positi
     assert.equal(await snapScroll(body), 410 + i * 100);
   }
   assert.equal(calls.filter((c) => c.name === "app_raw_note").length, 2);
+});
+
+test("A full library keeps every pixel of the last action clickable at typical 100, 125 and 150 percent desktop sizes", async (t) => {
+  const many = {
+    ...tickets(),
+    bounties: Array.from({ length: 5 }, (_, index) => ({
+      ...sharedBounty,
+      id: "Q-0" + index,
+      title: "我们怎样理解不同边界条件下的场与唯一性定理？",
+      citation: "《电动力学》第三章",
+    })),
+    books: Array.from({ length: 36 }, (_, index) => ({
+      ...data.books[0],
+      id: "vol-" + index,
+      title: "经典电动力学 · 第" + (index + 1) + "卷",
+    })),
+  };
+  const { page, button, embedded } = await workspace(t, many, () => null);
+  await button("更多书籍").waitFor();
+  for (const [width, height] of [
+    [1280, 720],
+    [1366, 768],
+    [1440, 710],
+    [1536, 864],
+    [1024, 576],
+    [1920, 1080],
+    [1100, 488],
+    [900, 502],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await button("更多书籍").scrollIntoViewIfNeeded();
+    await button("更多书籍").click({ trial: true });
+    const values = await embedded.evaluate(() => {
+      const more = document.querySelector("[data-library-launcher]");
+      const bounds = more.getBoundingClientRect();
+      const hit = Array.from(
+        { length: 40 },
+        (_, i) =>
+          document
+            .elementFromPoint(bounds.left + bounds.width / 2, bounds.top + i + 0.5)
+            ?.closest("[data-library-launcher]") === more,
+      ).filter(Boolean).length;
+      const rows = [...document.querySelectorAll(".volume-preview .volume-entry")].map((row) =>
+        row.getBoundingClientRect(),
+      );
+      return [
+        hit,
+        rows.length,
+        rows.every((row) => row.bottom <= bounds.top + 0.5 && row.height >= 44),
+      ];
+    });
+    assert.deepEqual(
+      [values[0], values[1] > 0, values[2]],
+      [40, true, true],
+      width + "×" + height + " " + values,
+    );
+  }
+  await button("更多书籍").click();
+  await button("返回看板").first().waitFor();
+});
+
+test("Only a ready Apple Silicon package changes the Mac download, with a visible ZIP alternative", async (t) => {
+  const join = readFileSync(new URL("../dist/join.html", import.meta.url), "utf8");
+  const page = await browser.newPage({ viewport: { width: 380, height: 740 } });
+  t.after(() => page.close());
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, "platform", { value: "MacIntel" }),
+  );
+  let mac = "";
+  await page.route("**/*", (r) =>
+    r.fulfill({
+      contentType: "text/html",
+      body: join.replace("<html ", '<html data-windows="1" data-macos="' + mac + '" '),
+    }),
+  );
+  await page.goto(origin + "join");
+  assert.equal(await page.locator("#download").getAttribute("download"), "CoLib.zip");
+  mac = "d".repeat(64);
+  await page.reload();
+  assert.equal(await page.locator("#download").getAttribute("download"), "CoLib-Setup.pkg");
+  assert.equal(await page.locator("#mac-digest").textContent(), mac);
+  assert.ok(await page.getByText(/Apple Silicon/).isVisible());
+  assert.ok(await page.getByText(/下载通用 ZIP/).isVisible());
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+test("Obsidian callouts, display equations, table and footnotes stay in the same reader", async (t) => {
+  const doc = note(potential);
+  doc.polished.markdown = [
+    "# 电势",
+    "",
+    "> [!NOTE]",
+    "> 连续的 $E=0$ 和 [[gauss-law|高斯定律]]",
+    "",
+    "> [!tip]- 检验步骤",
+    "> 从边界出发",
+    "",
+    "> [!warning]+ 验算",
+    "> 检查符号",
+    "",
+    "> 普通引文",
+    "",
+    "~~~md",
+    "> [!NOTE]",
+    "~~~",
+    "",
+    "$$",
+    "\\begin{aligned}a&=b\\\\c&=d\\end{aligned}",
+    "$$",
+    "",
+    "|位置|取值|",
+    "|---|---|",
+    "|边界|$0$|",
+    "",
+    "注释[^test]",
+    "",
+    "[^test]: 见课本第 2 页",
+  ].join("\n");
+  const { page, frame, embedded } = await workspace(t, doc, () => null, {
+    viewport: { width: 370, height: 720 },
+  });
+  const box = frame.locator(".note-callout");
+  await box.first().waitFor();
+  assert.equal(await box.count(), 3);
+  assert.ok(await box.first().getByText("笔记", { exact: true }).isVisible());
+  assert.equal(await box.first().locator("math").count(), 1);
+  assert.equal(await box.first().getByRole("button", { name: "高斯定律" }).count(), 1);
+  assert.equal(await frame.locator("details.note-callout[open]").count(), 1);
+  await frame.getByText("检验步骤").click();
+  await frame.getByText("从边界出发").waitFor();
+  assert.equal(await frame.locator("blockquote").count(), 1);
+  assert.equal(await frame.locator("table math").count(), 1);
+  assert.equal(await frame.locator("math[display=block]").count(), 1);
+  const forward = frame.locator("sup a[href^='#colib-']");
+  await forward.click();
+  assert.match(await embedded.evaluate(() => document.activeElement.innerText), /见课本/);
+  await frame.locator("section.footnotes a").click();
+  assert.equal(
+    await embedded.evaluate(() => document.activeElement.id),
+    await forward.getAttribute("id"),
+  );
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+test("Account devices require preview and approval, remove individually, and distinguish release history", async (t) => {
+  const live = liveHost();
+  const release = { version: "0.6.9", unseen: true, client: "0.6.8", updated: false };
+  const devices = [
+    { id: "one", platform: "Windows", current: true, version: "0.6.8", client: "Codex" },
+    { id: "two", platform: "macOS", name: "MacBook", current: false },
+  ];
+  const actions = [];
+  const { frame, button, wake, embedded } = await workspace(
+    t,
+    live.data,
+    (name, args) => {
+      if (name === "app_sync") return { ...live.action(name, args), release };
+      if (name !== "app_devices") return;
+      actions.push(args);
+      if (args.action === "seen") {
+        release.unseen = false;
+        release.updated = false;
+        return { content: [], _meta: { seen: true } };
+      }
+      if (args.action === "inspect")
+        return {
+          content: [],
+          _meta: { request: { platform: "macOS", challenge: "a".repeat(64), expires: 2000000000 } },
+        };
+      if (args.action === "remove") devices.pop();
+      if (args.action === "rename") devices[1].name = args.name;
+      return { content: [], _meta: { viewer_id: live.data.viewer_id, devices } };
+    },
+    { viewport: { width: 352, height: 635 }, colorScheme: "dark" },
+  );
+  await frame.getByText("CoLib 看板已更新至 v0.6.9").waitFor();
+  await button("知道了").click();
+  await wake();
+  await button("我的设备").click();
+  await frame.getByText("MacBook", { exact: true }).waitFor();
+  assert.equal(await button("移除 Windows 电脑").count(), 0);
+  await button("重命名 MacBook").click();
+  await frame.getByLabel("设备名称").fill("笔记本");
+  await button("保存名称").click();
+  await button("移除 笔记本").click();
+  assert.ok(!actions.some((a) => a.action === "remove"));
+  await button("确认移除").click();
+  await frame.getByText("设备已移除。").waitFor();
+  await button("添加设备").click();
+  assert.ok(await button("核对设备").isDisabled());
+  await frame.getByLabel("新设备配对码").fill("abcde-12345");
+  await button("核对设备").click();
+  await frame.getByText("macOS", { exact: true }).waitFor();
+  assert.ok(!actions.some((a) => a.action === "approve"));
+  await button("授权这台设备").click();
+  await frame.getByText(/已授权/).waitFor();
+  assert.deepEqual(
+    actions.find((a) => a.action === "approve"),
+    { action: "approve", code: "ABCDE12345", challenge: "a".repeat(64) },
+  );
+  await button("更新日志").click();
+  await frame.getByText("v0.6.8", { exact: true }).waitFor();
+  assert.ok(
+    await embedded.evaluate(
+      () =>
+        document.querySelector("dialog").scrollWidth <=
+        document.querySelector("dialog").clientWidth,
+    ),
+  );
+  await button("关闭账号窗口").click();
+  assert.equal(actions.filter((a) => a.action === "seen").length, 1);
+  release.client = "0.6.9";
+  release.updated = true;
+  await wake();
+  await frame.getByText("本机插件已更新至 v0.6.9").waitFor();
+  await button("知道了").click();
 });

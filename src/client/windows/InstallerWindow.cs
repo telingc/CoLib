@@ -164,7 +164,7 @@ internal sealed partial class InstallerWindow : Form
         {
             title.Text = "上次安装尚未完成";
             note.Text = "可以继续使用本机保存的激活进度，或打开新的私人邀请。";
-            Buttons("继续安装",async delegate { await Apply(Setup.Resume(),false); },"重新配对",Pair);
+            Buttons("继续安装",async delegate { await Apply(Setup.Resume(),false); },"重新配对",ChoosePair);
         }
         else if (Setup.IsUpdater)
         {
@@ -178,40 +178,69 @@ internal sealed partial class InstallerWindow : Form
             title.Text = "已找到本机账号";
             note.Text = "安装或更新时可以沿用本机账号。\n收到新的邀请时，请选择「重新配对」。";
             ShowAccount(Setup.Account);
-            Buttons("沿用本机账号",async delegate { await Apply(null,false); },"重新配对",Pair);
+            Buttons("沿用本机账号",async delegate { await Apply(null,false); },"重新配对",ChoosePair);
         }
-        else await Pair();
+        else await ChoosePair();
     }
 
-    async Task Pair()
+    Task ChoosePair()
+    {
+        detail.Visible = false;
+        title.Text = "连接 CoLib";
+        note.Text = "第一次加入，请使用私人邀请。\n已经在另一台电脑登录，可以授权这台设备。";
+        Buttons("使用邀请",Pair,"已有账号",()=>Pair(true));
+        return Task.FromResult(true);
+    }
+
+    Task Pair() { return Pair(false); }
+
+    async Task Pair(bool device)
     {
         Buttons(null,null,"取消",Done);
-        title.Text = "核对配对码";
-        note.Text = PairHelp;
+        title.Text = device ? "添加这台设备" : "核对配对码";
+        string help = device ? "在已登录的看板打开「我的设备 → 添加设备」。\n输入下方配对码并确认，5 分钟内有效。" : PairHelp;
+        note.Text = help;
         string proof = Release.Nonce();
-        string challenge = Release.Hash(Release.Utf8.GetBytes(proof));
+        string challenge = Release.Hash(Release.Utf8.GetBytes((device?"device:":"")+proof));
         detail.Font = digits;
-        detail.Text = challenge.Substring(0,8).ToUpperInvariant().Insert(4,"  ");
-        detail.Visible = true;
         try
         {
-            openPairing(challenge);
-            for (int i=0; i<150; i++)
+            if (device)
+            {
+                string code = await Task.Run(()=>Release.RequestDevice(challenge));
+                if (IsDisposed) return;
+                detail.Text = code.Insert(5,"  ");
+            }
+            else
+            {
+                detail.Text = challenge.Substring(0,8).ToUpperInvariant().Insert(4,"  ");
+                openPairing(challenge);
+            }
+            detail.Visible = true;
+            var until = DateTime.UtcNow.AddMinutes(5);
+            while (DateTime.UtcNow < until)
             {
                 await Task.Delay(2000);
                 if (IsDisposed) return;
                 Release.Pairing pairing;
-                try { pairing = await Task.Run(()=>Release.Claim(proof)); }
+                try { pairing = await Task.Run(()=>Release.Claim(proof,device)); }
                 catch (WebException) {
                     if (IsDisposed) return;
                     note.Text="网络连接中断，正在重试…";
                     continue;
                 }
                 if (IsDisposed) return;
-                if (pairing == null) { note.Text=PairHelp; continue; }
+                if (pairing == null) { note.Text=help; continue; }
 
-                string invitation = "clp_"+pairing.Member+"_"+proof;
-                if (pairing.Replaces)
+                string invitation = (device?"cld_":"clp_")+pairing.Member+"_"+proof;
+                if (device)
+                {
+                    title.Text="确认连接账号";
+                    note.Text="请核对下方账号。接入后，原设备保持登录。";
+                    ShowAccount(pairing.Member);
+                    Buttons("确认接入",()=>Apply(invitation,false),"取消",Done);
+                }
+                else if (pairing.Replaces)
                 {
                     // Approval only pairs the browser. No saved ticket, profile
                     // changes or credential rotation until the member opts in.
@@ -230,7 +259,7 @@ internal sealed partial class InstallerWindow : Form
         catch { if (IsDisposed) return; note.Text="无法完成配对，请检查网络和默认浏览器。"; }
         title.Text="配对尚未完成";
         detail.Visible=false;
-        Buttons("重新配对",Pair,"关闭",Done);
+        Buttons("重新配对",()=>Pair(device),"返回",Start);
     }
 
     async Task Apply(string invitation, bool update)

@@ -10,6 +10,7 @@ interface Mark extends Point {
   index: number;
   wet: boolean;
   steep: boolean;
+  finish: Surface;
 }
 
 function ticks(guide: Point[], spacing: number, surface: Survey) {
@@ -31,16 +32,25 @@ function ticks(guide: Point[], spacing: number, surface: Survey) {
         y = a.y + dy * u;
       // Probe the whole tread, not just its centre. The painter's exact
       // cliff pixels include the shadow cast onto the lower terrace.
-      const mid = surface(x, y);
-      const l = surface(x - nx * 2.6, y - ny * 2.6);
-      const r = surface(x + nx * 2.6, y + ny * 2.6);
+      const site = surface(x, y);
+      const mid = site & ~Surface.Snow;
+      const l = surface(x - nx * 2.6, y - ny * 2.6) & ~Surface.Snow;
+      const r = surface(x + nx * 2.6, y + ny * 2.6) & ~Surface.Snow;
       const wet = mid === Surface.Water || (l === Surface.Water && r === Surface.Water);
       const steep =
         mid === Surface.Face ||
         l === Surface.Face ||
         r === Surface.Face ||
         (previous !== undefined && mid !== previous && Math.max(mid, previous) >= Surface.Plateau);
-      result.push({ x, y, nx, ny, index: j, wet, steep });
+      const finish =
+        site & Surface.Snow
+          ? Surface.Snow
+          : mid === Surface.Shore
+            ? Surface.Shore
+            : mid === Surface.Plateau || mid === Surface.Ridge
+              ? Surface.Plateau
+              : Surface.Plain;
+      result.push({ x, y, nx, ny, index: j, wet, steep, finish });
       previous = mid;
     }
     distance += length;
@@ -73,7 +83,15 @@ export function roadProfile(guide: Point[], kind: string, surface: Survey) {
       return Surface.Face;
     return Surface.Plain;
   });
-  return { marks, material };
+  // Suppress isolated speckles along the shore without changing a bridge
+  // or flattening even a short, unavoidable flight of steps.
+  const finish = marks.map((p, i) => {
+    if (material[i] !== Surface.Plain || kind === "gap") return material[i];
+    const left = marks[i - 1]?.finish,
+      right = marks[i + 1]?.finish;
+    return left !== undefined && left === right ? left : p.finish;
+  });
+  return { marks, material, finish };
 }
 
 // Group strokes by material. Repainting a selection doesn't retrace the
@@ -81,7 +99,8 @@ export function roadProfile(guide: Point[], kind: string, surface: Survey) {
 function decorate(guide: Point[], kind: string, surface: Survey) {
   const missing = kind === "gap";
   const section = kind === "section";
-  const { marks, material } = roadProfile(guide, kind, surface);
+  const { marks, material, finish } = roadProfile(guide, kind, surface);
+  const regions = new Map<Surface, { road: Path2D; shade: Path2D; light: Path2D }>();
   const stairs = new Path2D(),
     risers = new Path2D(),
     treads = new Path2D(),
@@ -132,6 +151,39 @@ function decorate(guide: Point[], kind: string, surface: Survey) {
       continue;
     }
 
+    if (material[i] === Surface.Plain && finish[i] !== Surface.Plain) {
+      const style = finish[i];
+      let coat = regions.get(style);
+      if (!coat) {
+        coat = { road: new Path2D(), shade: new Path2D(), light: new Path2D() };
+        regions.set(style, coat);
+      }
+      const { road, shade, light } = coat;
+      if (style !== finish[i - 1])
+        road.moveTo(prev ? (prev.x + x) / 2 : x, prev ? (prev.y + y) / 2 : y);
+      road.lineTo(x, y);
+      if (style !== finish[i + 1] && next) road.lineTo((x + next.x) / 2, (y + next.y) / 2);
+      if (style === Surface.Shore) {
+        cross(shade, p, 2.8);
+        cross(light, p, 2.45, 0.72);
+        if (!(index % 2)) shade.rect(half(x + nx * 2), half(y + ny * 2), 0.82, 0.82);
+      } else if (style === Surface.Snow) {
+        const side = index % 2 ? 0.85 : -0.85;
+        const fx = half(x + nx * side),
+          fy = half(y + ny * side);
+        shade.rect(fx - 0.55, fy - 0.5, 1.35, 1.35);
+        light.rect(fx - 0.55, fy + 0.85, 1.35, 0.55);
+        if (index % 3 === 0) light.rect(half(x + nx * 3.2), half(y + ny * 3.2), 1.5, 0.9);
+      } else {
+        // Staggered paving follows the contour of the high ground.
+        const side = index % 2 ? 0.8 : -0.8;
+        cross(shade, p, 2.52);
+        shade.moveTo(x + nx * side, y + ny * side);
+        shade.lineTo(x + nx * side + ny * 2.85, y + ny * side - nx * 2.85);
+        light.rect(half(x - nx * side) - 0.75, half(y - ny * side) + 0.25, 1.65, 0.72);
+      }
+      continue;
+    }
     if (material[i] === Surface.Water) {
       if (first) deck.moveTo(x, y);
       else deck.lineTo(x, y);
@@ -175,6 +227,7 @@ function decorate(guide: Point[], kind: string, surface: Survey) {
     risers,
     stones,
     hasStairs,
+    regions,
     deck,
     joints,
     edges,
@@ -243,6 +296,24 @@ function paint(
     fill(d.bright, dark ? "#e2a577" : "#ffe2a5");
   }
   ctx.lineCap = "round";
+  for (const [style, coat] of d.regions) {
+    if (style === Surface.Shore) {
+      stroke(coat.road, dark ? "#6e4f50" : "#a57b52", 6.9);
+      stroke(coat.road, active ? "#ffe5ac" : dark ? "#b28a74" : "#e5b87c", 5.7);
+      stroke(coat.shade, dark ? "#6e4e51" : "#a87c4d", 0.72);
+      stroke(coat.light, dark ? "#dfb297" : "#ffe3ae", 0.59);
+    } else if (style === Surface.Snow) {
+      stroke(coat.road, dark ? "#455a78" : "#9dabb0", 7.2);
+      stroke(coat.road, active ? "#fff3b6" : dark ? "#8098ad" : "#cddde0", 5.7);
+      fill(coat.shade, dark ? "#526380" : "#8da0af");
+      fill(coat.light, dark ? "#cbdeee" : "#fffefa");
+    } else {
+      stroke(coat.road, dark ? "#464557" : "#8f765e", 6.6);
+      stroke(coat.road, active ? "#ffe6a3" : dark ? "#958389" : "#d8bc8b", 5.55);
+      stroke(coat.shade, dark ? "#655661" : "#aa8a68", 0.68);
+      fill(coat.light, dark ? "#c2a59b" : "#fae3bb");
+    }
+  }
   if (d.hasStairs) {
     // Cut stone follows the slope, with a dark riser and sunlit nosing.
     stroke(d.stairs, dark ? "#192336" : "#625346", 10);
@@ -312,6 +383,49 @@ export function roadPainter(dark: boolean, terrain: ReturnType<typeof createTerr
       }
     }
   };
+}
+
+// A single chamfered apron covers the stroke ends where three or more
+// tracks share a gate. Crossings at unrelated positions remain independent.
+export function paintJunction(
+  ctx: CanvasRenderingContext2D,
+  gate: Point,
+  survey: Survey,
+  dark: boolean,
+  active: boolean,
+) {
+  const tile = survey(gate.x, gate.y);
+  if (tile === Surface.Water || tile === Surface.Face) return;
+  const cold = !!(tile & Surface.Snow);
+  const high = tile === Surface.Plateau || tile === Surface.Ridge;
+  const x = Math.round(gate.x),
+    y = Math.round(gate.y);
+  const base = active
+    ? "#ffe59a"
+    : cold
+      ? dark
+        ? "#8298b0"
+        : "#cddde0"
+      : high
+        ? dark
+          ? "#958489"
+          : "#d8bc8b"
+        : dark
+          ? "#bf8969"
+          : "#efc67d";
+  const light = cold ? (dark ? "#c2d9e5" : "#fffefa") : dark ? "#edb88b" : "#ffe5aa";
+  const shadow = cold ? (dark ? "#526380" : "#94adba") : dark ? "#815c60" : "#be8c51";
+  ctx.fillStyle = base;
+  ctx.fillRect(x - 5, y - 3, 11, 7);
+  ctx.fillRect(x - 3, y - 5, 7, 11);
+  ctx.fillStyle = shadow;
+  ctx.fillRect(x - 2, y + 2, 4, 1);
+  ctx.fillRect(x + 2, y - 1, 1, 2);
+  ctx.fillRect(x - 3, y, 1, 1);
+  ctx.fillStyle = light;
+  ctx.fillRect(x - 1, y - 2, 3, 1);
+  ctx.fillRect(x - 2, y - 1, 1, 1);
+  ctx.fillRect(x + 3, y + 3, 1, 1);
 }
 
 export function paintRoadLegend(ctx: CanvasRenderingContext2D, kind: string, dark: boolean) {

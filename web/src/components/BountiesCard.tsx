@@ -119,7 +119,7 @@ export function BountyTile({
           {entry.title}
         </span>
         {entry.citation && (
-          <span className="mt-1 block truncate text-[11px] text-muted-foreground">
+          <span className="bounty-citation mt-1 block truncate text-[11px] text-muted-foreground">
             {entry.citation}
           </span>
         )}

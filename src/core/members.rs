@@ -105,17 +105,43 @@ impl Db {
     // Untrusted client hints are for display only. At most one timestamp
     // write per five minutes, with immediate updates for a version change.
     pub fn record_connection(&self, member: &MemberRecord, client: Option<&str>) -> Result<()> {
+        self.record_device_connection(member, client, None)
+    }
+
+    pub fn record_device_connection(
+        &self,
+        member: &MemberRecord,
+        client: Option<&str>,
+        platform: Option<&str>,
+    ) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         let version = member.client_version.as_deref();
         let now = Utc::now().timestamp();
-        let mut stmt=conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM member_activity
-            WHERE member_id=?1 AND last_seen>?2 AND (?3 IS NULL OR client IS NOT NULL) AND (?4 IS NULL OR version=?4))")?;
-        if !stmt.query_row(params![member.id, now - 300, client, version], |r| {
-            r.get::<_, bool>(0)
-        })? {
+        let mut stmt = conn.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM member_devices
+            WHERE member_id=?1 AND digest=?5 AND last_seen>?2 AND (?3 IS NULL OR client=?3)
+            AND (?4 IS NULL OR version=?4) AND (?6 IS NULL OR platform=?6))",
+        )?;
+        if !stmt.query_row(
+            params![
+                member.id,
+                now - 300,
+                client,
+                version,
+                member.token_hash,
+                platform
+            ],
+            |r| r.get::<_, bool>(0),
+        )? {
+            conn.execute(
+                "UPDATE member_devices SET last_seen=?1,client=coalesce(?2,client),
+                announced=coalesce(announced,version,?3),version=coalesce(?3,version),
+                platform=coalesce(?4,platform) WHERE member_id=?5 AND digest=?6",
+                params![now, client, version, platform, member.id, member.token_hash],
+            )?;
             conn.execute(
                 "INSERT INTO member_activity(member_id,last_seen,client,version)
-                SELECT id,?2,?3,?4 FROM members WHERE id=?1 AND token_hash=?5 AND revoked=0
+                SELECT member_id,?2,?3,?4 FROM member_devices WHERE member_id=?1 AND digest=?5
                 ON CONFLICT(member_id) DO UPDATE SET last_seen=excluded.last_seen,
                 client=coalesce(excluded.client,client),version=coalesce(excluded.version,version)",
                 params![member.id, now, client, version, member.token_hash],

@@ -1,4 +1,5 @@
-import { memo, useMemo } from "react";
+import { memo, useId, useMemo } from "react";
+import { readingBlocks } from "@/lib/reading";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
@@ -64,6 +65,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   onOpenExternal,
 }: MarkdownRendererProps) {
   const processed = useMemo(() => preprocessWikilinks(markdown), [markdown]);
+  const prefix = "colib-" + useId().replace(/[^a-z0-9_-]/gi, "") + "-";
 
   const components = useMemo<Components>(
     () => ({
@@ -72,11 +74,16 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           {children}
         </h1>
       ),
-      h2: ({ children }) => (
-        <h2 className="mt-6 mb-2 text-[17px] font-semibold tracking-tight text-foreground">
-          {children}
-        </h2>
-      ),
+      h2: ({ children, id }) =>
+        id === "footnote-label" ? (
+          <div className="sr-only" id={prefix + id}>
+            脚注
+          </div>
+        ) : (
+          <h2 className="mt-6 mb-2 text-[17px] font-semibold tracking-tight text-foreground">
+            {children}
+          </h2>
+        ),
       h3: ({ children }) => (
         <h3 className="mt-4 mb-1.5 text-[15px] font-semibold text-foreground/95">{children}</h3>
       ),
@@ -96,7 +103,11 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           {children}
         </ol>
       ),
-      li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+      li: ({ children, id }) => (
+        <li className="leading-relaxed" id={id}>
+          {children}
+        </li>
+      ),
       blockquote: ({ children }) => (
         <blockquote className="my-2.5 rounded-r-lg border-l-2 border-primary/45 bg-muted/45 px-3 py-2 text-sm text-muted-foreground">
           {children}
@@ -108,7 +119,26 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           <span className="text-muted-foreground">[图片{alt ? " · " + alt : ""}]</span>
         ),
       }),
-      a: ({ href = "", children }) => {
+      a: ({ href = "", children, id }) => {
+        if (href.startsWith("#" + prefix + "fn")) {
+          return (
+            <a
+              id={id}
+              href={href}
+              className="font-medium text-foreground underline underline-offset-2"
+              onClick={(e) => {
+                e.preventDefault();
+                const target = document.getElementById(href.slice(1));
+                if (!target) return;
+                target.scrollIntoView({ block: "nearest" });
+                target.setAttribute("tabindex", "-1");
+                target.focus({ preventScroll: true });
+              }}
+            >
+              {children}
+            </a>
+          );
+        }
         if (textOnlyLinks)
           return <span className="font-medium underline decoration-dotted">{children}</span>;
         if (href.startsWith(WIKILINK_HASH_PREFIX)) {
@@ -180,14 +210,19 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         <td className="border-t border-border/35 px-3 py-1.5 text-foreground/90">{children}</td>
       ),
     }),
-    [onSelectWikiSlug, onOpenExternal, omitImages, textOnlyLinks],
+    [onSelectWikiSlug, onOpenExternal, omitImages, textOnlyLinks, prefix],
   );
 
   return (
     <div className={cn("min-w-0 break-words", className)}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[[rehypeKatex, { output: "mathml", throwOnError: false }]]}
+        remarkRehypeOptions={{
+          clobberPrefix: prefix,
+          footnoteLabel: "脚注",
+          footnoteBackLabel: "返回正文",
+        }}
+        rehypePlugins={[readingBlocks, [rehypeKatex, { output: "mathml", throwOnError: false }]]}
         components={components}
       >
         {processed}

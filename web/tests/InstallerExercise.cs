@@ -42,12 +42,35 @@ internal sealed partial class InstallerWindow
             window.ShowInTaskbar=false;
             window.Opacity=0;
             bool reuse = File.Exists(Setup.Credentials);
+            bool link = File.Exists(Path.Combine(Setup.Home,"link-device.test"));
             var deadline=DateTime.UtcNow.AddSeconds(48);
             timer.Tick += delegate {
                 try
                 {
                     if (DateTime.UtcNow>=deadline || window.action.Text=="重试" ||
                         window.title.Text=="配对尚未完成") { window.Close(); return; }
+                    if (window.title.Text=="连接 CoLib" && window.action.Visible)
+                    {
+                        window.Snapshot("welcome");
+                        if (link) window.alternate.PerformClick();
+                        else window.action.PerformClick();
+                    }
+                    if (link && window.title.Text=="添加这台设备" && window.detail.Visible)
+                    {
+                        string printed = window.detail.Text.Replace(" ","");
+                        string output = Path.Combine(Setup.Home,"device-code.txt");
+                        if (printed.Length==10 && !File.Exists(output)) {
+                            window.Snapshot("device");
+                            File.WriteAllText(output,printed,Release.Utf8);
+                        }
+                    }
+                    if (link && window.action.Text=="确认接入" && window.action.Visible)
+                    {
+                        if (window.detail.Text!="@conway" || !window.note.Text.Contains("保持登录"))
+                            throw new InvalidDataException();
+                        window.Snapshot("link");
+                        if (File.Exists(gate) && File.ReadAllText(gate)=="confirm") window.action.PerformClick();
+                    }
                     if (reuse && window.action.Text=="沿用本机账号" && window.action.Visible)
                     {
                         if (window.detail.Text!="@conway") throw new InvalidDataException();

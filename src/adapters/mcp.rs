@@ -19,7 +19,7 @@ const LEGACY_PANEL_URI: &str = "ui://colib/panel.html";
 // Discovery always advertises PANEL_URI, never these compatibility aliases.
 const PANEL_RELEASES: &[&str] = &[
     "0.5.0", "0.5.1", "0.6.0", "0.6.1", "0.6.2", "0.6.3", "0.6.4", "0.6.5", "0.6.6", "0.6.7",
-    "0.6.8",
+    "0.6.8", "0.6.9",
 ];
 
 fn supports_panel(uri: &str) -> bool {
@@ -542,6 +542,14 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         json!({
             "name":"app_sync","description":"Check the dashboard, graph, current member's inbox and focus for changes.",
             "inputSchema":{"type":"object","properties":{"since":{"type":"object"},"inbox_cursor":{"type":"string"},"force":{"type":"boolean"}}},
+            "_meta":{"ui":{"visibility":["app"]}}
+        }),
+        json!({
+            "name":"app_devices","description":"Manage only the signed-in member's devices, or acknowledge the current release.",
+            "inputSchema":{"type":"object","required":["action"],"properties":{
+                "action":{"type":"string","enum":["list","inspect","approve","rename","remove","seen"]},
+                "code":{"type":"string"},"challenge":{"type":"string"},"id":{"type":"string"},
+                "name":{"type":"string"},"version":{"type":"string"}},"additionalProperties":false},
             "_meta":{"ui":{"visibility":["app"]}}
         }),
         json!({
@@ -1414,6 +1422,7 @@ async fn call_tool(
                 }
             }))
         }
+        "app_devices" => Ok(json!({"content":[],"_meta":service.db.manage_devices(member,&args)?})),
         "app_invite" => {
             use crate::core::auth;
             if member.role != "admin" {
@@ -1521,6 +1530,7 @@ async fn call_tool(
             let focus = service.get_member_focus(&member.id)?;
             let mut data =
                 json!({"revision":rev,"inbox":inbox,"focus":focus,"viewer_id":member.id});
+            data["release"] = service.db.release_status(member)?;
             let current = member.client_version.as_deref().unwrap_or("0.0.0");
             let numbers = |s: &str| {
                 s.split('.')

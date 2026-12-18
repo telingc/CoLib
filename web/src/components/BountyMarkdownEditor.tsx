@@ -1,5 +1,5 @@
-import { useId, useRef, useState } from "react";
-import { FileUp, PenLine, Plus, Eye } from "lucide-react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { FileUp, PenLine, Eye } from "lucide-react";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { Button } from "@/components/ui/button";
 
@@ -28,13 +28,20 @@ export function BountyMarkdownEditor({
 }: EditorProps) {
   const input = useRef<HTMLInputElement>(null);
   const id = useId();
-  const [expanded, setExpanded] = useState(!!editing || !!value);
-  const [preview, setPreview] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [showPreview, setPreview] = useState(false);
+  const preview = showPreview && !!value.trim();
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const readSequence = useRef(0);
+  useLayoutEffect(() => {
+    readSequence.current++;
+    if (!value) setPreview(false);
+  }, [value, disabled, useHeading]);
   const invalid = bodyError(value);
 
   async function load(file: File) {
+    const sequence = ++readSequence.current;
     setError("");
     setNotice("");
     try {
@@ -43,7 +50,7 @@ export function BountyMarkdownEditor({
       const source = new TextDecoder("utf-8", { fatal: true })
         .decode(await file.arrayBuffer())
         .replace(/\r\n?/g, "\n");
-      if (!input.current) return;
+      if (!input.current || sequence !== readSequence.current) return;
       const problem = bodyError(source);
       if (problem) throw new Error(problem);
       const text = source.replace(/^---[ \t]*\n[\s\S]*?\n(?:---|\.\.\.)[ \t]*(?:\n|$)/, "");
@@ -57,9 +64,9 @@ export function BountyMarkdownEditor({
       setNotice(
         (text !== source ? "已略过文件头元数据。" : "") + "内容仅在本机预览，提交前请检查。",
       );
-      setExpanded(true);
       setPreview(false);
     } catch (reason) {
+      if (!input.current || sequence !== readSequence.current) return;
       setError(
         reason instanceof TypeError
           ? "无法读取，请确认文件采用 UTF-8 编码。"
@@ -70,36 +77,48 @@ export function BountyMarkdownEditor({
     }
   }
   return (
-    <div className="space-y-1.5">
+    <div
+      className={"space-y-1.5 rounded-lg " + (dragging ? "ring-2 ring-primary/35" : "")}
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        if (!disabled) setDragging(true);
+      }}
+      onDragLeave={(event) => {
+        if (
+          !(event.relatedTarget instanceof Node) ||
+          !event.currentTarget.contains(event.relatedTarget)
+        )
+          setDragging(false);
+      }}
+      onDrop={(event) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        setDragging(false);
+        if (disabled) return;
+        if (event.dataTransfer.files.length !== 1) {
+          setError("每次拖入一个 Markdown 文件。");
+          return;
+        }
+        void load(event.dataTransfer.files[0]);
+      }}
+    >
       <div className="flex flex-wrap items-center justify-between gap-1">
-        {expanded ? (
-          <div className="flex items-center gap-1">
-            <label htmlFor={id} className="text-xs font-medium">
-              题面
-            </label>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              disabled={disabled || (!preview && (!value.trim() || !!invalid))}
-              onClick={() => setPreview(!preview)}
-            >
-              {preview ? <PenLine /> : <Eye />}
-              {preview ? "编辑题面" : "预览题面"}
-            </Button>
-          </div>
-        ) : (
+        <div className="flex items-center gap-1">
+          <label htmlFor={id} className="text-xs font-medium">
+            题面
+          </label>
           <Button
             type="button"
-            size="xs"
             variant="ghost"
-            disabled={disabled}
-            onClick={() => setExpanded(true)}
+            size="xs"
+            disabled={disabled || (!preview && (!value.trim() || !!invalid))}
+            onClick={() => setPreview(!preview)}
           >
-            <Plus />
-            添加题面
+            {preview ? <PenLine /> : <Eye />}
+            {preview ? "返回编辑" : "预览题面"}
           </Button>
-        )}
+        </div>
         <input
           ref={input}
           type="file"
@@ -125,31 +144,29 @@ export function BountyMarkdownEditor({
           {value.trim() ? "追加 Markdown" : "导入 Markdown"}
         </Button>
       </div>
-      {expanded &&
-        (preview ? (
-          <div
-            className="reading-body max-h-[40dvh] overflow-auto rounded-lg border bg-background p-3"
-            aria-label="题面预览"
-          >
-            <MarkdownRenderer markdown={value} textOnlyLinks omitImages />
-          </div>
-        ) : (
-          <textarea
-            id={id}
-            aria-label="Markdown 题面"
-            className="reading-body block min-h-28 w-full resize-y rounded-lg border bg-background p-3 text-sm leading-relaxed"
-            autoFocus={!value && !editing}
-            rows={editing ? 9 : 5}
-            disabled={disabled}
-            value={value}
-            placeholder="写下背景、问题和验收条件。支持 Markdown、公式和 [[笔记链接]]。"
-            onChange={(e) => {
-              setNotice("");
-              setError("");
-              onChange(e.target.value);
-            }}
-          />
-        ))}
+      {preview ? (
+        <div
+          className="reading-body max-h-[40dvh] overflow-auto rounded-lg border bg-background p-3"
+          aria-label="题面预览"
+        >
+          <MarkdownRenderer markdown={value} textOnlyLinks omitImages />
+        </div>
+      ) : (
+        <textarea
+          id={id}
+          aria-label={editing ? "修改已有题面" : "Markdown 题面"}
+          className="reading-body block min-h-16 w-full resize-y rounded-lg border bg-background p-3 text-sm leading-relaxed"
+          rows={editing ? 9 : Math.min(9, Math.max(2, value.split("\n").length))}
+          disabled={disabled}
+          value={value}
+          placeholder="写下背景和解答要求，或拖入 Markdown。支持公式和 [[笔记链接]]。"
+          onChange={(e) => {
+            setNotice("");
+            setError("");
+            onChange(e.target.value);
+          }}
+        />
+      )}
       {notice && (
         <p role="status" className="text-[11px] text-muted-foreground">
           {notice}

@@ -88,6 +88,8 @@
   color: var(--popover-foreground);
 }
 .note-body {
+  overflow-anchor: none;
+  overscroll-behavior-y: contain;
   height: clamp(200px, 100dvh - var(--note-controls, 174px), 960px);
   overscroll-behavior-x: contain;
   padding: 12px 20px 22px;
@@ -179,7 +181,7 @@
   }
   @keyframes note-in {
     from {
-      opacity: 0.65;
+      opacity: 0.86;
       translate: var(--page-shift, -5px) 0;
     }
   }
@@ -187,7 +189,7 @@
     --page-shift: 5px;
   }
   .note-reader[data-compare="false"] [role="tabpanel"]:not([hidden]) .note-body {
-    animation: note-in 175ms var(--motion-ease);
+    animation: note-in 135ms var(--motion-ease);
   }
 }
 @media (prefers-reduced-motion: reduce) {

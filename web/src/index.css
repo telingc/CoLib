@@ -174,10 +174,66 @@
   border-radius: 6px;
 }
 
+.note-callout {
+  --accent-note: light-dark(#3368aa,#97bdf1);
+  border-inline-start: 3px solid var(--accent-note);
+  border-radius: 3px 10px 10px 3px;
+  margin-block: 14px;
+  padding: 10px 14px;
+  background: color-mix(in srgb,var(--accent-note) 7%,var(--background));
+  overflow-wrap:anywhere;
+}
+.dark .note-callout { color-scheme: dark; }
+.note-callout > :last-child {margin-bottom:0;}
+.note-callout:is([data-callout="tip"],[data-callout="success"]) {--accent-note:light-dark(#25765c,#82ccb1);}
+.note-callout:is([data-callout="important"],[data-callout="example"]) {--accent-note:light-dark(#7651a3,#c9a4ee);}
+.note-callout:is([data-callout="warning"],[data-callout="caution"],[data-callout="danger"]) {--accent-note:light-dark(#a24014,#ffb481);}
+.callout-label {font-size: 13px; font-weight: 600; color:var(--accent-note);}
+summary.callout-label {cursor:pointer;}
+.footnotes {border-top:1px solid var(--border);margin-top:20px;padding-top:8px}
+.account-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  width: min(410px, 100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.account-dialog::backdrop { background: rgb(12 18 28 / 28%); }
+@media (prefers-reduced-motion:no-preference) {
+  .account-dialog[open] {animation: account-entry 150ms ease-out}
+}
+@keyframes account-entry {
+  from { opacity:0; transform: translateY(4px) scale(.992); }
+  to { opacity:1; transform: none; }
+}
 .global-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
+}
+.bounties-full [data-composer] textarea[aria-label="Markdown 题面"] {
+  transition: min-height 150ms ease;
+}
+.bounties-full [data-composer] textarea[aria-label="Markdown 题面"]:focus {
+  min-height: clamp(100px, 16dvh, 200px);
+}
+@media (min-width: 860px) {
+  .bounties-full [data-composer] {
+    display:grid;
+    grid-template-columns: minmax(0, 4fr) minmax(0, 6fr);
+    gap: 9px 18px;
+    align-items: start;
+  }
+  .bounties-full [data-composer] > * {margin:0; min-width:0}
+  .bounties-full [data-composer] > :nth-child(3) {grid-area: 1 / 2 / 4 / 3;}
+  .bounties-full [data-composer] > :last-child {grid-column: 1 / -1}
+  .bounties-full [data-composer] textarea[aria-label="Markdown 题面"] { min-height: 87px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bounties-full [data-composer] textarea[aria-label="Markdown 题面"] {transition:none;}
 }
 .board-primary:not(.hidden) {
   display: flex;
@@ -231,11 +287,20 @@
     align-items: stretch;
   }
   .board-shelves .bounty-cover {
-    height: clamp(64px, 34dvh - 158px, 22dvh);
+    height: clamp(48px, 23dvh - 102px, 15dvh);
     max-height: none;
   }
   .board-shelves:has(.shelf-empty) .bounty-cover {
-    height: clamp(80px, 38dvh - 156px, 26dvh);
+    height: clamp(58px, 25dvh - 100px, 16dvh);
+  }
+  .board-shelves .bounty-caption {
+    padding: 7px 11px 8px;
+  }
+  .board-shelves .bounty-caption > :last-child {
+    padding-top: 5px;
+  }
+  .board-shelves .bounty-caption > :first-child {
+    line-height: 1.43;
   }
   .board-shelves .library-overview {
     display: flex;
@@ -246,25 +311,34 @@
   }
   .board-shelves .shelf-preview {
     contain: size;
-    min-height: 146px;
+    min-height: 96px;
     flex: 1;
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-rows: minmax(0,1fr) 40px;
   }
   .board-shelves .volume-preview {
-    flex: 1;
+    min-height: 0;
+    overflow: hidden;
     display: grid;
     grid-auto-rows: minmax(0, 68px);
     align-content: start;
   }
+  .board-shelves .volume-entry { min-height: 0; max-height: 68px; }
   .board-shelves .volume-preview .volume-hit {
     min-height: 0;
     height: 100%;
     padding-block: 6px;
   }
   .board-shelves .shelf-preview [data-library-launcher] {
-    flex: 0 0 40px;
+    height: 40px;
   }
+}
+@media (min-width: 1024px) and (max-height: 680px) {
+  .global-shell { --board-pad: 12px }
+  .board-shelves, .board-side, .board-primary { gap: 10px; }
+  .board-shelves .bounty-cover { height: 42px; }
+  .board-shelves .bounty-citation {display: none;}
+  .board-shelves .bounty-caption {padding-block: 5px;}
 }
 /* On wide monitors the calendar keeps its 11px cells. Reuse the remaining
    space for a full activity column so neither dates nor titles stretch. */

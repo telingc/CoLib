@@ -246,6 +246,7 @@ impl Db {
 
         super::live::migrate(&conn)?;
         super::members::migrate(&conn)?;
+        super::devices::migrate(&conn)?;
         let migrate = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM wiki_nodes n
             LEFT JOIN wiki_names d ON n.slug=d.slug WHERE d.slug IS NULL)",
@@ -409,7 +410,8 @@ impl Db {
             insert_member(&tx, &member)?;
         } else if tx.execute(
             "UPDATE members SET token_hash=?1,revoked=0 WHERE id=?2 AND role='member'
-             AND revoked=?3 AND token_hash<>?1",
+             AND revoked=?3 AND token_hash<>?1 AND NOT EXISTS (
+               SELECT 1 FROM member_devices WHERE member_id=?2 AND digest=?1)",
             params![member.token_hash, member.id, kind == "restore"],
         )? != 1
         {
@@ -1202,7 +1204,7 @@ impl Db {
     }
 }
 
-fn map_member(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemberRecord> {
+pub(super) fn map_member(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemberRecord> {
     Ok(MemberRecord {
         id: row.get(0)?,
         display_name: row.get(1)?,

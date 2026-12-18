@@ -2,6 +2,7 @@ pub mod auth;
 pub mod bounty;
 pub mod config;
 pub mod db;
+mod devices;
 pub mod git;
 pub mod live;
 pub mod lookup;

@@ -66,6 +66,7 @@ export function BountyForm({
 
   return (
     <div
+      data-composer=""
       data-colib-draft={dirty || pending ? "" : undefined}
       className="space-y-2.5 rounded-xl border border-border/65 bg-card/70 p-3"
     >
@@ -85,7 +86,7 @@ export function BountyForm({
         )}
       </div>
       <textarea
-        rows={2}
+        rows={title.length > 36 ? 2 : 1}
         className={field}
         autoFocus={autoFocus}
         aria-label="悬赏问题描述"
@@ -109,51 +110,53 @@ export function BountyForm({
         disabled={pending}
         onChange={(event) => update({ citation: event.target.value })}
       />
-      <RewardPicker
-        value={reward}
-        disabled={pending}
-        onChange={(value) => update({ reward: value })}
-      />
-      {error && (
-        <p role="alert" className="text-xs break-words text-destructive">
-          {error}
-        </p>
-      )}
-      <div className="flex justify-end gap-1.5">
-        {dirty && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-xs text-muted-foreground"
-            disabled={pending}
-            onClick={() => update()}
-          >
-            {gap ? "恢复默认" : "清空草稿"}
-          </Button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <RewardPicker
+          value={reward}
+          disabled={pending}
+          onChange={(value) => update({ reward: value })}
+        />
+        {error && (
+          <p role="alert" className="text-xs break-words text-destructive">
+            {error}
+          </p>
         )}
-        <Button
-          size="sm"
-          disabled={pending || !title.trim() || !!bodyError(body)}
-          onClick={async () => {
-            update({ pending: true });
-            try {
-              await onPublish(
-                title.trim(),
-                citation.trim() || undefined,
-                reward,
-                body.trim() ? body : undefined,
-              );
-              update();
-            } catch (reason) {
-              update({
-                pending: false,
-                error: reason instanceof Error ? reason.message : String(reason),
-              });
-            }
-          }}
-        >
-          {pending ? "发布中…" : "发布悬赏"}
-        </Button>
+        <div className="flex justify-end gap-1.5">
+          {dirty && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-xs text-muted-foreground"
+              disabled={pending}
+              onClick={() => update()}
+            >
+              {gap ? "恢复默认" : "清空草稿"}
+            </Button>
+          )}
+          <Button
+            size="sm"
+            disabled={pending || !title.trim() || !!bodyError(body)}
+            onClick={async () => {
+              update({ pending: true });
+              try {
+                await onPublish(
+                  title.trim(),
+                  citation.trim() || undefined,
+                  reward,
+                  body.trim() ? body : undefined,
+                );
+                update();
+              } catch (reason) {
+                update({
+                  pending: false,
+                  error: reason instanceof Error ? reason.message : String(reason),
+                });
+              }
+            }}
+          >
+            {pending ? "发布中…" : "发布悬赏"}
+          </Button>
+        </div>
       </div>
     </div>
   );

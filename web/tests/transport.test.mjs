@@ -496,7 +496,8 @@ test("The public installer keeps one Join now action, four tiles and an automati
   assert.equal(await page.locator("button:visible, a:visible, input:visible").count(), 1);
   assert.equal(await page.locator("#heading").textContent(), "CoLib");
   assert.equal(await page.locator("#lead").textContent(), "by Fundamental Fysiks Group");
-  assert.equal(await page.locator("summary, [data-slot=card-footer], #privacy").count(), 0);
+  assert.equal(await page.locator("summary:visible, [data-slot=card-footer], #privacy").count(), 0);
+  assert.ok(await page.locator("#mac").isHidden());
   await page.emulateMedia({ colorScheme: "dark" });
   await page.locator("html.dark").waitFor();
   for (const width of [1080, 390, 320]) {

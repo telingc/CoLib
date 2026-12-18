@@ -1474,7 +1474,7 @@ impl CoreService {
             // Keep ownership in the worker if an MCP request is cancelled.
             let _working = volume;
             let src_mtime = fs::metadata(&pdf_path)?.modified().ok();
-            if cache_path.is_file() {
+            if !cache_dir.is_symlink() && !cache_path.is_symlink() && cache_path.is_file() {
                 let cache_mtime = fs::metadata(&cache_path)?.modified().ok();
                 let is_fresh = match (src_mtime, cache_mtime) {
                     (Some(s), Some(c)) => c >= s,
@@ -1490,15 +1490,7 @@ impl CoreService {
             }
 
             let sliced = pdf::slice_pdf_pages(&pdf_path, page, page)?;
-            if fs::create_dir_all(&cache_dir).is_ok() {
-                let tmp_cache = cache_dir.join(format!("p{page}.tmp"));
-                if fs::write(&tmp_cache, &sliced)
-                    .and_then(|_| fs::rename(&tmp_cache, &cache_path))
-                    .is_err()
-                {
-                    let _ = fs::remove_file(&tmp_cache);
-                }
-            }
+            let _ = pdf::cache_page(&cache_dir, page, &sliced);
             Ok(sliced)
         })
         .await
