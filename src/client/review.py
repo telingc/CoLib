@@ -1,7 +1,8 @@
 """Prepare a private, offline side-by-side review of an agent's transcription.
 
 Use only explicitly selected local notes. Does not perform OCR, upload, or write
-to the notes directory. The HTML contains the draft and references to originals.
+to the notes directory. The HTML includes original PDF bytes only on explicit
+--embed-pdf. Otherwise originals are referenced by their local paths.
 """
 import argparse
 import base64
@@ -15,6 +16,7 @@ import tempfile
 
 MARKER = "__COLIB_REVIEW__"
 LIMIT = 2 << 20
+EMBED_LIMIT = 16 << 20
 PHOTOS = {".png", ".jpg", ".jpeg", ".webp"}
 
 
@@ -34,7 +36,7 @@ def document(path, extensions):
     return file
 
 
-def prepare(draft, originals, state):
+def prepare(draft, originals, state, embed_pdf=False):
     draft = document(draft, {".md", ".markdown", ".txt"})
     sources = [document(p, PHOTOS | {".pdf"}) for p in originals]
     if len(sources) > 1 and any(p.suffix.casefold() == ".pdf" for p in sources):
@@ -56,8 +58,20 @@ def prepare(draft, originals, state):
     if html.count(MARKER) != 1:
         raise ValueError("核对模板版本不匹配，请更新 CoLib。")
     # Never interpolate unescaped filenames, markup or Markdown into HTML.
-    data = json.dumps({"name": draft.name, "draft": text, "sources": [p.as_uri() for p in sources]},
-                      ensure_ascii=False).encode("utf-8")
+    seed = {"name": draft.name, "draft": text, "sources": [p.as_uri() for p in sources]}
+    if embed_pdf:
+        if len(sources) != 1 or sources[0].suffix.casefold() != ".pdf":
+            raise ValueError("--embed-pdf 仅适用于已选定的一份本机 PDF。")
+        with sources[0].open("rb") as handle:
+            pdf = handle.read(EMBED_LIMIT + 1)
+        if len(pdf) > EMBED_LIMIT:
+            raise ValueError("原件超过 16 MiB，请省略 --embed-pdf，打开核对页后拖入 PDF。")
+        if not pdf.lstrip().startswith(b"%PDF-"):
+            raise ValueError("无法识别 PDF 文件，请核对原件。")
+        # An embedded page has no reason to retain an absolute source path.
+        seed["sources"] = []
+        seed["pdf"] = {"name": sources[0].name, "data": base64.b64encode(pdf).decode("ascii")}
+    data = json.dumps(seed, ensure_ascii=False).encode("utf-8")
     payload = html.replace(MARKER, base64.b64encode(data).decode("ascii"))
     state = local_path(state)
     folder = state / "reviews"
@@ -84,9 +98,12 @@ def main():
     args.add_argument("--source", type=Path, action="append", required=True,
                       help="One handwritten PDF, or repeat in page order for photos")
     args.add_argument("--state-dir", type=Path, default=Path.home() / ".colib")
+    args.add_argument("--embed-pdf", action="store_true",
+                      help="Include a private copy of the chosen PDF (up to 16 MiB) in the local HTML")
     opts = args.parse_args()
-    result = prepare(opts.draft, opts.source, opts.state_dir)
-    print(json.dumps({"review": str(result), "private": True, "uploaded": False}))
+    result = prepare(opts.draft, opts.source, opts.state_dir, opts.embed_pdf)
+    print(json.dumps({"review": str(result), "private": True, "uploaded": False,
+                      "includes_pdf": opts.embed_pdf}))
 
 
 if __name__ == "__main__":

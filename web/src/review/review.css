@@ -3,6 +3,8 @@
 @source "./";
 @source "../components/ui/button.tsx";
 @source "../components/MarkdownRenderer.tsx";
+@source "../components/PdfViewer.tsx";
+@source "../components/PdfSheet.tsx";
 
 :root {
   color-scheme: light;
@@ -45,6 +47,23 @@ body {
   border-bottom: 1px solid var(--border);
   padding: 8px 12px;
 }
+.review-sheet .pdf-reader,
+.review-sheet .pdf-reader > .panel-surface,
+.review-sheet .pdf-viewport {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+}
+.review-sheet .pdf-viewport {
+  display: block;
+}
+.review-sheet .pdf-reader canvas {
+  color-scheme: light;
+}
+
 .paper-grid {
   background-color: var(--card);
   background-image: radial-gradient(

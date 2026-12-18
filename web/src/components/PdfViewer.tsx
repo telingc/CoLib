@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Download, ZoomIn, ZoomOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { PdfSheet } from "@/components/PdfSheet";
+import { PdfSheet, type SheetSource } from "@/components/PdfSheet";
 import { useReadingGestures } from "@/components/useReadingGestures";
 import { markPage } from "@/lib/bookmark";
 import { pdfFlow } from "@/lib/pdfFlow";
@@ -20,21 +20,41 @@ interface PdfViewerProps {
 
 export function PdfViewer(props: PdfViewerProps) {
   const { book_slug, updated, page } = props.payload;
-  return <BookReader key={JSON.stringify([book_slug, updated, page, props.viewerId])} {...props} />;
+  const key = JSON.stringify([book_slug, updated, page, props.viewerId]);
+  const { fetchPage, ...other } = props;
+  const slices = useMemo(
+    () => createPdfSlices((n) => fetchPage(book_slug, n)),
+    [key, fetchPage, book_slug],
+  );
+  return <BookReader key={key} {...other} slices={slices} />;
 }
 
-function BookReader({
+interface ReaderProps {
+  payload: Pick<
+    PdfViewPayload,
+    "book_slug" | "title" | "page" | "updated" | "total_pages" | "chapters"
+  >;
+  viewerId?: string;
+  slices: SheetSource;
+  canGoBack?: boolean;
+  onBack?: () => void;
+  onDownloadBook?: (bookSlug: string) => void;
+  jump?: { index: number };
+}
+
+export function BookReader({
   payload,
   viewerId,
-  fetchPage,
+  slices,
   canGoBack,
   onBack,
   onDownloadBook,
-}: PdfViewerProps) {
+  jump,
+}: ReaderProps) {
   const { book_slug: slug, title, updated, chapters } = payload;
   const total = Math.max(1, payload.total_pages || 1);
   const initial = Math.max(1, Math.min(total, payload.page || 1));
-  const slices = useMemo(() => createPdfSlices((n) => fetchPage(slug, n)), [slug, fetchPage]);
+  const local = "getPage" in slices;
   const viewport = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -44,8 +64,10 @@ function BookReader({
       setRatios((old) => (old.get(n) === ratio ? old : new Map(old).set(n, ratio)));
   }, []);
   const onRead = useCallback(
-    (n: number) => markPage(viewerId, slug, total, n, updated),
-    [viewerId, slug, total, updated],
+    (n: number) => {
+      if (!local) markPage(viewerId, slug, total, n, updated);
+    },
+    [local, viewerId, slug, total, updated],
   );
   const flow = useMemo(() => pdfFlow(total, size, zoom, ratios), [total, size, zoom, ratios]);
   const [range, setRange] = useState({ current: initial, start: initial, end: initial });
@@ -77,7 +99,7 @@ function BookReader({
 
   useLayoutEffect(() => {
     const el = viewport.current!;
-    if (document.activeElement === document.body) el.focus({ preventScroll: true });
+    if (!local && document.activeElement === document.body) el.focus({ preventScroll: true });
     function resize() {
       const width = el.clientWidth,
         height = el.clientHeight;
@@ -88,7 +110,7 @@ function BookReader({
     const observer = new ResizeObserver(resize);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [local]);
 
   useLayoutEffect(() => {
     const el = viewport.current;
@@ -107,6 +129,14 @@ function BookReader({
     sync(el);
     setDraft(null);
   }
+  // Repeated proof marks may point to the same page. Honor each explicit
+  // request once, keeping zoom and scroll untouched during normal editing.
+  const jumped = useRef<typeof jump>(undefined);
+  useLayoutEffect(() => {
+    if (!jump || jump === jumped.current || !size.width) return;
+    jumped.current = jump;
+    if (jump.index >= 0 && jump.index < total) goPage(jump.index + 1);
+  });
   useReadingGestures(viewport, (direction) => {
     const next = page + direction;
     if (next >= 1 && next <= total) goPage(next);
@@ -121,35 +151,40 @@ function BookReader({
 
   return (
     <div className="pdf-reader mx-auto w-full min-w-0 max-w-4xl space-y-3">
-      <div className="flex min-w-0 items-center">
-        {canGoBack && (
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            className="-ml-1.5 mr-1 text-muted-foreground"
-            aria-label="返回"
-            title="返回"
-            onClick={onBack}
+      {!local && (
+        <div className="flex min-w-0 items-center">
+          {canGoBack && (
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              className="-ml-1.5 mr-1 text-muted-foreground"
+              aria-label="返回"
+              title="返回"
+              onClick={onBack}
+            >
+              <ArrowLeft />
+            </Button>
+          )}
+          <h1
+            className="min-w-0 flex-1 truncate text-lg font-semibold tracking-tight"
+            title={title}
           >
-            <ArrowLeft />
-          </Button>
-        )}
-        <h1 className="min-w-0 flex-1 truncate text-lg font-semibold tracking-tight" title={title}>
-          {title}
-        </h1>
-        {onDownloadBook && (
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            className="ml-1 text-muted-foreground"
-            aria-label="下载整本"
-            title="下载整本"
-            onClick={() => onDownloadBook(slug)}
-          >
-            <Download />
-          </Button>
-        )}
-      </div>
+            {title}
+          </h1>
+          {onDownloadBook && (
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              className="ml-1 text-muted-foreground"
+              aria-label="下载整本"
+              title="下载整本"
+              onClick={() => onDownloadBook(slug)}
+            >
+              <Download />
+            </Button>
+          )}
+        </div>
+      )}
       <div className="panel-surface overflow-hidden rounded-xl border">
         <div className="pdf-toolbar flex flex-wrap items-center justify-between gap-1 border-b px-2 py-1.5 text-muted-foreground">
           <div className="inline-flex items-center">

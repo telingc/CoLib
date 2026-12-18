@@ -41,6 +41,17 @@ before(async () => {
     );
     await original.screenshot({ path });
   }
+  await original.setContent(
+    [1, 2, 3]
+      .map(
+        (p) =>
+          '<section style="page-break-after:always;padding:60px;font:28px Georgia"><h2>' +
+          "Field · " +
+          p +
+          "</h2><p>V = − ∫ E · dl</p><p>E = − ∇V</p></section>",
+      )
+      .join(""),
+  );
   await original.pdf({ path: file("演算.pdf") });
   await original.close();
   writeFileSync(draft, input);
@@ -143,9 +154,138 @@ test("Standalone page works on narrow dark screens, handles mixed files and reta
     .setInputFiles({ name: "bad.html", mimeType: "text/html", buffer: Buffer.from("unsafe") });
   await page.getByText(/请选择一份 Markdown/).waitFor();
   await page.getByLabel("原件文件").setInputFiles(file("演算.pdf"));
-  await page.locator("object[type='application/pdf']").waitFor({ state: "attached" });
+  await page.getByRole("img", { name: "演算.pdf · 第 1 页" }).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.equal(await editor.inputValue(), "自己的修改 ⟦待核：未闭合");
 });
+test("PDFs stay local and proof marks move the visible canvas without resetting zoom", async (t) => {
+  const pdf = file("演算.pdf");
+  const originalBytes = readFileSync(pdf);
+  const selected = JSON.parse(script("--source", pdf));
+  const embedded = JSON.parse(script("--source", pdf, "--embed-pdf"));
+  assert.equal(selected.includes_pdf, false);
+  assert.equal(embedded.includes_pdf, true);
+  assert.equal(embedded.uploaded, false);
+  assert.notEqual(selected.review, embedded.review);
+  const contents = readFileSync(embedded.review, "utf8");
+  const match = /name="colib-review"\s+content="([^"]+)"/.exec(contents);
+  const seed = JSON.parse(Buffer.from(match[1], "base64").toString("utf8"));
+  assert.deepEqual(seed.sources, []);
+  assert.equal(seed.pdf.name, "演算.pdf");
+  assert.deepEqual(Buffer.from(seed.pdf.data, "base64"), originalBytes);
+  for (const { review, includes_pdf } of [selected, embedded]) {
+    const page = await open(t, pathToFileURL(review));
+    if (!includes_pdf) {
+      await page.getByRole("button", { name: "选择本机 PDF" }).waitFor();
+      assert.equal(await page.locator("canvas").count(), 0);
+      await page.getByLabel("原件文件").setInputFiles(pdf);
+    }
+    const current = (number) =>
+      page.locator('[data-pdf-page="' + number + '"][aria-current="page"] canvas').waitFor();
+    await current(1);
+    const editor = page.getByLabel("编辑转写稿");
+    const select = page.getByRole("button", { name: /待核 1 处/ });
+    await select.click();
+    await current(2);
+    assert.equal(
+      await editor.evaluate((e) => e.value.slice(e.selectionStart, e.selectionEnd)),
+      mark,
+    );
+    assert.equal(await page.getByLabel("页码", { exact: true }).inputValue(), "2");
+    await capture(page, includes_pdf ? "review-embedded" : "review-manual");
+    await page.getByRole("button", { name: "放大", exact: true }).click();
+    const width = () => page.locator('[data-pdf-page="2"]').evaluate((e) => e.clientWidth);
+    const zoomed = await width();
+    await page.getByRole("button", { name: "下一页", exact: true }).click();
+    await current(3);
+    await select.click();
+    await current(2);
+    assert.equal(await width(), zoomed);
+    await editor.fill("⟦待核：第 9 页，符号⟧");
+    await select.click();
+    await page.getByRole("alert").filter({ hasText: "原件共 3 页" }).waitFor();
+    assert.equal(await page.evaluate(() => localStorage.length), 0);
+    assert.equal(await page.locator("iframe,object,embed").count(), 0);
+  }
+  assert.deepEqual(readFileSync(pdf), originalBytes);
+});
+
+test("Large scans read only requested local file ranges and release them on replacement", async (t) => {
+  // A real cross-reference table lets the reader skip an unrelated binary
+  // stream. Whitespace padding gets tokenized and cannot prove lazy access.
+  const pad = Buffer.alloc(8 << 20, 48);
+  const large = file("整本笔记.pdf");
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R] >>",
+    ...Array(3).fill("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 570] /Contents 6 0 R >>"),
+    "<< /Length 16 >>\nstream\n10 10 40 40 re f\nendstream",
+    Buffer.concat([
+      Buffer.from("<< /Type /EmbeddedFile /Length " + pad.length + " >>\nstream\n"),
+      pad,
+      Buffer.from("\nendstream"),
+    ]),
+  ];
+  const chunks = [Buffer.from("%PDF-1.7\n")];
+  const entries = ["0000000000 65535 f \n"];
+  let offset = chunks[0].length;
+  for (const [i, content] of objects.entries()) {
+    entries.push(String(offset).padStart(10, "0") + " 00000 n \n");
+    const next = Buffer.concat([
+      Buffer.from(i + 1 + " 0 obj\n"),
+      Buffer.from(content),
+      Buffer.from("\nendobj\n"),
+    ]);
+    chunks.push(next);
+    offset += next.length;
+  }
+  chunks.push(
+    Buffer.from(
+      "xref\n0 8\n" +
+        entries.join("") +
+        "trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n" +
+        offset +
+        "\n%%EOF\n",
+    ),
+  );
+  writeFileSync(large, Buffer.concat(chunks));
+  const page = await open(t, clean);
+  await page.evaluate(() => {
+    window.readSizes = [];
+    const read = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = function () {
+      window.readSizes.push(this.size);
+      return read.call(this);
+    };
+  });
+  await page.getByLabel("原件文件").setInputFiles(large);
+  await page.getByRole("img", { name: "整本笔记.pdf · 第 1 页" }).waitFor();
+  await page.getByLabel("页码", { exact: true }).fill("3");
+  await page.getByLabel("页码", { exact: true }).press("Enter");
+  await page.locator('[data-pdf-page="3"][aria-current="page"] canvas').waitFor();
+  const sizes = await page.evaluate(() => window.readSizes);
+  assert.ok(sizes.length >= 2 && sizes.reduce((a, b) => a + b, 0) < pad.length / 2, sizes.join());
+  await page.getByLabel("原件文件").setInputFiles(pageOne);
+  await page.getByRole("img", { name: "第 1 页 #.png" }).waitFor();
+  assert.equal(await page.locator("canvas").count(), 0);
+});
+test("Bad PDF input leaves the draft untouched and local copies require explicit selection", async (t) => {
+  const bad = file("broken.pdf");
+  writeFileSync(bad, "not a PDF");
+  const page = await open(t, clean);
+  const editor = page.getByLabel("编辑转写稿");
+  await editor.fill("保留这段手写内容。");
+  await page.getByLabel("原件文件").setInputFiles(bad);
+  await page.getByRole("alert").filter({ hasText: "无法读取这份 PDF" }).waitFor();
+  assert.equal(await editor.inputValue(), "保留这段手写内容。");
+  assert.throws(() => script("--source", bad, "--embed-pdf"));
+  assert.throws(() => script("--source", pageOne, "--embed-pdf"));
+  const huge = file("large.pdf");
+  writeFileSync(huge, Buffer.concat([Buffer.from("%PDF-"), Buffer.alloc(16 << 20)]));
+  assert.throws(() => script("--source", huge, "--embed-pdf"));
+  assert.equal(JSON.parse(script("--source", huge)).includes_pdf, false);
+});
+
 test("Invalid seeds, remote image paths, and unintended input types cannot be used", async (t) => {
   for (const location of [
     "https://blocked.example/n.png",

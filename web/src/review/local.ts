@@ -1,9 +1,16 @@
-export type Source = { name: string; uri: string };
+export type Source = { name: string; uri: string; pdf?: Blob };
 export type Review = { draft: string; name: string; sources: Source[] };
 export const sourcePattern = /\.(png|jpe?g|webp|pdf)$/i;
 export const maxDraftBytes = 2 << 20;
 export const draftPattern = /\.(md|markdown|txt)$/i;
 const empty: Review = { draft: "", name: "手写笔记.md", sources: [] };
+
+function decode(text: string) {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < bytes.length; ++i) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
 
 // A seeded page is produced by the local review.py helper, never by the service.
 // Reject foreign and network-share URLs even in a manually edited seed.
@@ -13,7 +20,7 @@ export function initialReview(): Review & { error?: string } {
   meta?.remove();
   if (!value || value.startsWith("_")) return empty;
   try {
-    const bytes = Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
+    const bytes = decode(value);
     const seed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     if (
       typeof seed.draft !== "string" ||
@@ -21,7 +28,7 @@ export function initialReview(): Review & { error?: string } {
       !Array.isArray(seed.sources)
     )
       throw Error();
-    const sources = seed.sources.map((uri: unknown) => {
+    const sources: Source[] = seed.sources.map((uri: unknown) => {
       if (typeof uri !== "string" || !/^file:\/\/\/[^/\\]/i.test(uri)) throw Error();
       const url = new URL(uri);
       const path = decodeURIComponent(url.pathname);
@@ -36,6 +43,19 @@ export function initialReview(): Review & { error?: string } {
         throw Error();
       return { uri: url.href, name: path.slice(path.lastIndexOf("/") + 1) };
     });
+    if (seed.pdf !== undefined) {
+      if (
+        typeof seed.pdf?.data !== "string" ||
+        seed.pdf.data.length > 23_000_000 ||
+        typeof seed.pdf.name !== "string" ||
+        !/^[^\\/\0]+\.pdf$/i.test(seed.pdf.name) ||
+        sources.length
+      )
+        throw Error();
+      const pdf = new Blob([decode(seed.pdf.data)], { type: "application/pdf" });
+      if (pdf.size > (16 << 20)) throw Error();
+      sources.push({ name: seed.pdf.name, uri: "embedded", pdf });
+    }
     return { draft: seed.draft, name: seed.name, sources };
   } catch {
     return { ...empty, error: "无法读取本地核对页。请重新选择原件和转写稿。" };

@@ -6,6 +6,7 @@
   "scripts": {
     "demo:bounties": "node scripts/demo-bounties.mjs",
     "demo:board": "node scripts/demo-bounties.mjs --board",
+    "demo:review": "node scripts/demo-review.mjs",
     "test:ui": "node --test tests/panel.test.mjs",
     "test:review": "node --test tests/review.test.mjs",
     "test:world": "node --test tests/world.test.mjs",

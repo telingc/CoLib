@@ -8,8 +8,10 @@ import { inset } from "@/lib/pdfFlow";
 // The single-file MCP App has no network or Worker URL under its CSP.
 (globalThis as { pdfjsWorker?: unknown }).pdfjsWorker = pdfjsWorker;
 
+export type SheetSource = PdfSlices | pdfjs.PDFDocumentProxy;
+
 interface SheetProps {
-  slices: PdfSlices;
+  slices: SheetSource;
   title: string;
   page: number;
   current: boolean;
@@ -46,12 +48,18 @@ export const PdfSheet = memo(function PdfSheet({
     let task: ReturnType<typeof pdfjs.getDocument> | undefined;
     async function load() {
       try {
-        const data = await slices.request(page, signal, priority.current);
-        if (signal.aborted) return;
-        task = pdfjs.getDocument({ data: data.slice(), useSystemFonts: true });
-        const doc = await task.promise;
-        if (signal.aborted) return;
-        const sheet = await doc.getPage(1);
+        let sheet: pdfjs.PDFPageProxy;
+        if ("getPage" in slices) {
+          // The private proofreader holds one local document, never MCP slices.
+          sheet = await slices.getPage(page);
+        } else {
+          const data = await slices.request(page, signal, priority.current);
+          if (signal.aborted) return;
+          task = pdfjs.getDocument({ data: data.slice(), useSystemFonts: true });
+          const doc = await task.promise;
+          if (signal.aborted) return;
+          sheet = await doc.getPage(1);
+        }
         if (signal.aborted) return;
         const box = sheet.getViewport({ scale: 1 });
         onMeasure(page, box.height / box.width);
@@ -69,6 +77,13 @@ export const PdfSheet = memo(function PdfSheet({
       void task?.destroy().catch(() => {});
     };
   }, [slices, page, onMeasure, retry]);
+
+  useEffect(() => {
+    if (pdf && "getPage" in slices)
+      return () => {
+        pdf.cleanup();
+      };
+  }, [pdf, slices]);
 
   useEffect(() => {
     const holder = image.current;
@@ -132,7 +147,7 @@ export const PdfSheet = memo(function PdfSheet({
             size="xs"
             variant="secondary"
             onClick={() => {
-              slices.forget(page);
+              if ("forget" in slices) slices.forget(page);
               setPdf(undefined);
               setError("");
               setRetry((n) => n + 1);

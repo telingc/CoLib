@@ -24,7 +24,8 @@ function ReviewApp() {
   const [draft, setDraft] = useState(initial.draft);
   const [name, setName] = useState(initial.name);
   const [sources, setSources] = useState(initial.sources);
-  const [current, setCurrent] = useState(0);
+  const [jump, setJump] = useState({ index: 0 });
+  const setCurrent = (index: number) => setJump({ index });
   const [error, setError] = useState(initial.error || "");
   const [message, setMessage] = useState("");
   const [checked, setChecked] = useState(false);
@@ -88,7 +89,13 @@ function ReviewApp() {
       }
       if (pages.length) {
         pages.sort((a, b) => a.name.localeCompare(b.name, "zh-CN", { numeric: true }));
-        setSources(pages.map((page) => ({ name: page.name, uri: URL.createObjectURL(page) })));
+        setSources(
+          pages.map((page) => ({
+            name: page.name,
+            uri: URL.createObjectURL(page),
+            pdf: /\.pdf$/i.test(page.name) ? page : undefined,
+          })),
+        );
         setCurrent(0);
       }
       clearStatus();
@@ -102,7 +109,7 @@ function ReviewApp() {
     const pos = editor.current?.selectionEnd || 0;
     const match = pending.find((d) => d.start >= pos) ?? pending[0];
     if (!match) return;
-    if (match.page != null && sources[match.page]) setCurrent(match.page);
+    if (match.page != null && (sources[match.page] || sources[0]?.pdf)) setCurrent(match.page);
     setPreview(false);
     requestAnimationFrame(() => {
       const control = editor.current;
@@ -172,7 +179,7 @@ function ReviewApp() {
       <div className="review-columns">
         <Original
           sources={sources}
-          current={current}
+          jump={jump}
           select={setCurrent}
           pick={() => originalInput.current?.click()}
         />

@@ -85,4 +85,5 @@ cargo build --release --locked
 
 - 在仓库根目录运行 `cargo build --locked`，再用 `python tests/bootstrap.py -v` 在临时目录验证首次自建、初始提交失败重试、管理员接入和通用包安装。无需真实账号。Windows 还可双击 [Xavier 演练](scripts/Xavier-Lab.cmd) 试用独立看板、浏览器配对和升级。
 - `npm --prefix web run test:ui` 用 Chrome 验证交互。`npm --prefix web run test:review` 用合成样稿验证核对页面与文件导出。`cargo build --locked` 后运行 `npm --prefix web run test:transport` 可在回环地址测试安装包下载、邀请重试、上传、刷新和归档。
-- 前端构建后运行 `npm --prefix web run demo:board` 和 `npm --prefix web run demo:bounties`，在 `out/` 生成两份离线演示。前者可模拟同伴改稿、提交通知与断线恢复，后者演示接榜、提交、采纳和首次打开通知的礼花。演示使用合成数据。测试、配置和素材来源见 [DESIGN.md](DESIGN.md)。
+- 前端构建后运行 `npm --prefix web run demo:board` 和 `npm --prefix web run demo:bounties`，在 `out/` 生成看板和悬赏离线演示。前者可模拟同伴改稿、提交通知与断线恢复，后者演示接榜、提交、采纳和首次打开通知的礼花。
+- 有 Chrome 和 Python 3 时，运行 `npm --prefix web run demo:review`。打开 `out/guides/CoLib-handwriting-example.html`，点击「待核」，逐页核对模拟电势推导中的负号和幂次。演示全部使用合成数据。测试、配置和素材来源见 [DESIGN.md](DESIGN.md)。

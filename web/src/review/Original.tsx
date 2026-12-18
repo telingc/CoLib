@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Source } from "./local";
+import { LocalPdf } from "./LocalPdf";
 
 function Tool({
   label,
@@ -139,15 +140,16 @@ function Photo({ source, pick }: { source: Source; pick: () => void }) {
 
 export function Original({
   sources,
-  current,
+  jump,
   select,
   pick,
 }: {
   sources: Source[];
-  current: number;
+  jump: { index: number };
   select: (index: number) => void;
   pick: () => void;
 }) {
+  const current = sources.length === 1 ? 0 : jump.index;
   const item = sources[current];
   return (
     <section aria-label="原件" className="review-sheet">
@@ -191,15 +193,7 @@ export function Original({
           </div>
         </div>
       ) : /\.pdf$/i.test(item.name) ? (
-        <object
-          key={item.uri}
-          type="application/pdf"
-          data={item.uri}
-          aria-label="手写 PDF"
-          className="min-h-0 w-full flex-1"
-        >
-          <p className="p-4 text-sm">此浏览器无法预览，请用本机阅读器打开原件对照。</p>
-        </object>
+        <LocalPdf key={item.uri} source={item} jump={jump} pick={pick} />
       ) : (
         <Photo key={item.uri} source={item} pick={pick} />
       )}
