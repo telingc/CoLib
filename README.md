@@ -37,7 +37,11 @@ Apple Silicon Mac（macOS 13 及以上）双击 `CoLib-Setup.pkg`，安装后从
 
 ## 自建服务
 
-准备 Rust stable、Git、Node.js 24 和 npm。在仓库根目录执行以下命令。Windows 编译请使用 MSVC x64 开发者终端。面板、Pages、下载页和本机手写核对页均以单文件 HTML 嵌入二进制，修改前端后先构建它们。
+一个小组只需一份服务和一个数据目录。可以先在一台电脑试用，再把同一套数据迁到 Linux 服务器。单机运行不要求 GitHub、Pages、模型接口或发布签名。成员在自己的 Codex 或 Antigravity 中完成推理，模型和客户端的数据处理约定由成员自行选择。
+
+### 1. 构建或取用二进制
+
+有 Linux x86-64 构建产物的团队可以取对应标签下的 `colib-linux-x86_64`，解压后给 `colib` 执行权限，运行机器需要 Git。从源码构建需 Rust stable、Git、Node.js 24 和 npm，Windows 使用 MSVC x64 开发者终端。在代码仓库根目录运行下列命令。面板、Pages、下载页和手写核对页都编入二进制，改前端后先重新打包。
 
 ```sh
 npm --prefix web ci
@@ -47,20 +51,38 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-在首次启动的服务器上执行以下命令，替换示例管理员 ID。保存只显示一次的个人凭据，不要提交到仓库。使用 `.env` 或运行环境为公网服务设置 `COLIB_PUBLIC_URL`，填反向代理的 HTTPS 地址。默认地址 `http://127.0.0.1:3456` 仅供本机使用。
+### 2. 在空目录启动
+
+以下命令假设在仓库根目录启动首次试用，使用默认的 `./data`。如果已经有正式库，请先阅读 [生产部署与备份](deploy/SELF-HOST.md)，不要对已有资料重复执行首次配置。使用下载的二进制时把命令路径改为 `./colib`。
 
 ```sh
-./target/release/colib init-vault
 ./target/release/colib member add owner --admin
+./target/release/colib init-vault
 ./target/release/colib serve
 ```
 
-管理员首次可从 `/install/CoLib.zip` 获取通用包，在安装器的隐藏输入框使用自己的凭据。看板右下角「成员管理」可邀请、重新邀请、取消、停用或恢复普通成员。新成员用 `colib member invite <id>`，已有成员用 `colib member reinvite <id>`，已停用成员需追加 `--restore`。私人邀请 24 小时内可激活一次。重新邀请直到激活才切换凭据，停用和命令行 `rotate` 会立即撤销旧凭据。
+第一条命令只显示一次管理员凭据。在私人终端执行并立即妥善保存。第二条命令创建独立的 Markdown 与 Git 资料库。第三条命令开始监听，保持这个终端运行。
 
-Windows 和 Mac 安装器都验证站点签名的组件包。未配置签名包的站点直接使用 ZIP。详见 [发布与回滚](deploy/RELEASE.md)。在本机构建调试版后，可双击 [Xavier 演练](scripts/Xavier-Lab.cmd) 测试独立的管理员看板、浏览器配对和升级。演练使用临时账号和目录，完成后点「结束并清理」。
+- 打开 [本机健康检查](http://127.0.0.1:3456/health) 查看 `status`、服务版本 `version` 和本机组件目标版本 `client_version`。这不能证明 Git 推送成功，首次投稿后还需核对回执。
+- 管理员从 [本机通用 ZIP](http://127.0.0.1:3456/install/CoLib.zip) 下载安装包。解压后在 Windows 打开 `Install-CoLib.cmd`，macOS 或 Linux 用 Python 3.9+ 运行 `sh install.sh`。在隐藏输入框填自己的凭据，勿粘贴到聊天或命令行。重启客户端，在新对话说「在标签页打开 CoLib 看板」。
+- 本机地址只有这台电脑能访问。给同伴分发前先完成 [HTTPS 部署](deploy/SELF-HOST.md)，并从正式站点重新配置管理员连接。下载页和安装器使用服务配置的 `COLIB_PUBLIC_URL`。
 
-- `COLIB_DATA_DIR` 默认是 `./data`。请备份 SQLite、资料仓库和 PDF 原件，妥善保管密钥与备份。
-- 配置 `COLIB_GIT_REMOTE` 后默认向资料仓库的 `main` 分支同步，可用 `COLIB_GIT_BRANCH` 更改。`COLIB_GIT_AUTO_PUSH=false` 关闭自动推送。
-- [systemd 示例](deploy/colib.service) 和 [Caddy 示例](deploy/Caddyfile) 用于部署。`/health` 返回服务版本。`/mcp` 需要成员凭据。
+### 3. 邀请成员
+
+管理员在看板右下角的「成员管理」操作，也可以在服务所在目录用下列命令。把生成的链接私下交给本人，每条链接 24 小时内可激活一次。
+
+| 目标 | 操作 | 对旧设备的影响 |
+| --- | --- | --- |
+| 首次邀请普通成员 | `colib member invite xavier` | 创建待激活邀请 |
+| 本人添加另一台电脑 | 新机选「已有账号」，旧机点「我的设备 → 添加设备」 | 保持登录 |
+| 所有旧电脑都不可用 | `colib member reinvite xavier` | 新链接激活后旧设备才失效 |
+| 停用成员 | `colib member revoke xavier` | 立即停用全部设备 |
+| 恢复已停用成员 | `colib member reinvite xavier --restore` | 需重新激活 |
+
+未配置站点签名包时，下载页提供通用 ZIP。按 [发布与回滚](deploy/RELEASE.md) 配置签名包后，Windows 和 Apple Silicon Mac 可安装图形程序并选择自动检查本机组件。安装器本体升级见 [客户端说明](src/client/START-HERE.md)。
+
+### 4. 验证与演练
+
+- 在仓库根目录运行 `cargo build --locked`，再用 `python tests/bootstrap.py -v` 在临时目录验证首次自建、初始提交失败重试、管理员接入和通用包安装。无需真实账号。Windows 还可双击 [Xavier 演练](scripts/Xavier-Lab.cmd) 试用独立看板、浏览器配对和升级。
 - `npm --prefix web run test:ui` 用 Chrome 验证交互。`npm --prefix web run test:review` 用合成样稿验证核对页面与文件导出。`cargo build --locked` 后运行 `npm --prefix web run test:transport` 可在回环地址测试安装包下载、邀请重试、上传、刷新和归档。
 - 前端构建后运行 `npm --prefix web run demo:board` 和 `npm --prefix web run demo:bounties`，在 `out/` 生成两份离线演示。前者可模拟同伴改稿、提交通知与断线恢复，后者演示接榜、提交、采纳和首次打开通知的礼花。演示使用合成数据。测试、配置和素材来源见 [DESIGN.md](DESIGN.md)。

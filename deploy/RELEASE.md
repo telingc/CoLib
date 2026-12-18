@@ -14,9 +14,11 @@ npm --prefix web run typecheck
 npm --prefix web run test:world
 npm --prefix web run build
 npm --prefix web run test:ui
+npm --prefix web run test:review
 cargo build --locked
 cargo test --locked
 npm --prefix web run test:transport
+python tests/bootstrap.py -v
 python tests/invitations.py -v
 python tests/client_setup.py -v
 npm --prefix web run test:windows
@@ -51,9 +53,9 @@ Mac 安装器和 Windows 使用同一份已签名的 `client.zip` 和 `release.j
 
 1. 推送通过测试的代码和版本标签。下载 GitHub Actions 对应提交的 `colib-linux-x86_64`，核对工作流、提交及归档摘要。正式签名私钥只留在发布电脑。
 2. 在独立目录准备新二进制、Windows 三件套和可选的 Mac 两件套。先用临时数据目录和回环端口试运行，关闭 Git 自动推送。确认 `/health`、`/join` 和公开下载。
-3. 保留上一版二进制和安装包。暂停服务，通过 SQLite 备份接口保存数据库。将三件套放进 `$COLIB_DATA_DIR/client-release/`，两件套放进 `$COLIB_DATA_DIR/mac-release/`。切换二进制后重启。缺包或校验不匹配时相应平台回退到通用 ZIP。
+3. 保留上一版二进制和安装包。暂停服务，按 [数据备份与恢复](SELF-HOST.md) 同步保存 SQLite、Git 资料库、PDF 原件与配置。将三件套放进 `$COLIB_DATA_DIR/client-release/`，两件套放进 `$COLIB_DATA_DIR/mac-release/`。切换二进制后重启。缺包或校验不匹配时相应平台回退到通用 ZIP。
 4. 核对公开 HTTPS 站点的 `/health`、`/join`、`/install/CoLib.zip`、`/install/CoLib-Setup.exe`、`/install/CoLib-Setup.pkg`、`/install/release.json` 与 `/install/client.zip`。确认摘要一致、未认证 MCP 被拒绝，保留既有用户和邀请。写入测试只在隔离环境运行。
-5. 如有问题先停止写入，还原二进制和上一组签名文件。v0.6.9 在首次启动时将原账号凭据登记为独立设备，v0.6.8 仅识别原凭据，无法识别后来新增的设备。已被移除的原凭据不能复用。保留当前数据库和新增设备记录，优先发布版本号更高的修正版。不要用旧备份覆盖已有新写入的数据库。
+5. 如有问题先停止写入，还原二进制和上一组签名文件。v0.6.9 在首次启动时将原账号凭据登记为独立设备，v0.6.8 仅识别原凭据，无法识别后来新增的设备。已被移除的原凭据不能复用。保留当前数据库和新增设备记录，优先发布版本号更高的修正版。不要用旧备份覆盖已有新写入的数据库。v0.7.0 的多轮提交和原稿版本需要对应版本的服务端读取，回退旧程序前要先核对新增的悬赏讨论与修订记录。
 
 Windows 通过当前用户启动目录的 `CoLib Update` 快捷方式运行 `~/.colib/updater/CoLib-Setup.exe --auto`。当天已成功检查时跳过。v0.6.8 起，已启用的账号也用当前用户的交互令牌注册 `CoLib Update <SID>`，首次在启用后 4 小时触发，此后每 4 小时运行一次 `--periodic`。该检查不受登录检查的每日去重限制，共用安装锁。无常驻进程，不需要管理员或用户口令。参见 [Windows 重复触发器](https://learn.microsoft.com/en-us/windows/win32/taskschd/repetitionpattern)。
 

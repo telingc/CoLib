@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use colib::adapters::client_pack::{export_client_pack_with_options, LocalStdioSpec};
 use colib::adapters::http::build_router;
@@ -174,7 +174,8 @@ async fn main() -> Result<()> {
             git::ensure_repo(&target, &config.git_branch, config.git_remote.as_deref())?;
             let db = Db::open(&config.db_path)?;
             rebuild_derived_files(&target, &db)?;
-            let _ = git::commit_all(&target, "chore: initialize colib-vault");
+            git::commit_all(&target, "chore: initialize colib-vault")
+                .context("资料目录已创建，但 Git 初始提交没有完成。修复 Git 后可重新运行 init-vault，无需重新创建成员")?;
             println!("Initialized CoLib vault at {}", target.display());
         }
         Commands::MigrateFlatWiki => {
@@ -226,7 +227,9 @@ async fn main() -> Result<()> {
                     let display = name.unwrap_or_else(|| id.clone());
                     let (rec, token) = create_member(&db, &id, &display, admin, color.as_deref())?;
                     if config.vault_dir.exists() {
-                        let _ = rebuild_derived_files(&config.vault_dir, &db);
+                        if let Err(error) = rebuild_derived_files(&config.vault_dir, &db) {
+                            tracing::warn!(%error, "成员变更已保存，看板索引重建失败。修复后运行 colib reindex");
+                        }
                     }
                     println!("Member saved:");
                     println!("  id           : {}", rec.id);
@@ -254,7 +257,9 @@ async fn main() -> Result<()> {
                 MemberAction::Revoke { id } => {
                     if db.revoke_member(&id)? {
                         if config.vault_dir.exists() {
-                            let _ = rebuild_derived_files(&config.vault_dir, &db);
+                            if let Err(error) = rebuild_derived_files(&config.vault_dir, &db) {
+                                tracing::warn!(%error, "成员变更已保存，看板索引重建失败。修复后运行 colib reindex");
+                            }
                         }
                         println!("Revoked invitation or token for '{id}'.");
                     } else {
