@@ -5,6 +5,8 @@ src/prompts/**/*.md text eol=lf
 src/client/** text eol=lf
 web/src/colib.svg text eol=lf
 web/src/colib-dark.svg text eol=lf
+# Vite inlines these entry points. CRLF here can cause duplicate CRs in dist.
+web/*.html text eol=lf
 web/dist/*.html text eol=lf
 scripts/*.cmd text eol=crlf
 scripts/*.sh text eol=lf

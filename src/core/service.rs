@@ -1,3 +1,4 @@
+mod notebook;
 use crate::core::auth::authenticate_bearer;
 pub use crate::core::bounty::CommitBountyInput;
 use crate::core::bounty::{find_bounty, BountyChange};
@@ -21,6 +22,7 @@ use crate::core::vault::{
 use crate::prompts::PromptStore;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
+pub(super) use notebook::migrate_notebook;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
@@ -38,6 +40,8 @@ pub struct LocateWikiResult {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ReadSourceRef {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withdrawn: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<RawRevision>,
     pub path: String,
@@ -132,6 +136,8 @@ pub struct CommitKnowledgeResult {
     pub raw_revision: Option<RawRevision>,
     #[serde(default)]
     pub raw_reused: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync_pending: bool,
     pub commit_hash: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_path: Option<String>,
@@ -491,6 +497,7 @@ impl CoreService {
                 if with_sources {
                     if let Ok(note) = self.read_raw_note_on_demand(src_rel) {
                         sources.push(ReadSourceRef {
+                            withdrawn: false,
                             revision: note.revision,
                             path: note.path,
                             member_id: note.member_id,
@@ -507,12 +514,18 @@ impl CoreService {
                     self.config.git_remote.as_deref(),
                     &self.config.git_branch,
                 );
+                let withdrawn = meta.updated.is_empty() && self.db.is_withdrawn(src_rel)?;
                 sources.push(ReadSourceRef {
+                    withdrawn,
                     revision: meta.revision,
                     path: meta.path,
                     member_id: meta.member_id,
-                    title: meta.title,
-                    url: meta.url,
+                    title: if withdrawn {
+                        "原稿已撤回".into()
+                    } else {
+                        meta.title
+                    },
+                    url: if withdrawn { None } else { meta.url },
                     markdown: None,
                 });
             }
@@ -611,28 +624,41 @@ impl CoreService {
         }
         let actor = member.clone();
         self.write_task(move |service| {
-            let fingerprint = if let Some(key) = &request_id {
-                let hash = content_sha256(&serde_json::to_string(&req)?);
-                if let Some(saved) = service.db.receipt(&actor.id, key, Some(&hash))? {
-                    return Ok(serde_json::from_str(&saved)?);
-                }
-                Some(hash)
-            } else {
-                None
-            };
-            let result = service.commit_locked(&actor, req)?;
-            if let (Some(key), Some(fingerprint)) = (request_id, fingerprint) {
-                service.db.save_receipt(
-                    &actor.id,
-                    &key,
-                    &fingerprint,
-                    &serde_json::to_string(&result)?,
-                    result.commit_hash.as_deref(),
-                )?;
+            if let Some(key) = request_id.as_deref() {
+                service.ensure_unreserved(&actor.id, key)?;
             }
-            Ok(result)
+            service.commit_once_locked(&actor, req, request_id, false)
         })
         .await
+    }
+
+    fn commit_once_locked(
+        &self,
+        actor: &MemberRecord,
+        req: CommitKnowledgeRequest,
+        request_id: Option<String>,
+        reviewed: bool,
+    ) -> Result<CommitKnowledgeResult> {
+        let fingerprint = if let Some(key) = &request_id {
+            let hash = content_sha256(&serde_json::to_string(&req)?);
+            if let Some(saved) = self.db.receipt(&actor.id, key, Some(&hash))? {
+                return Ok(serde_json::from_str(&saved)?);
+            }
+            Some(hash)
+        } else {
+            None
+        };
+        let result = self.commit_locked(actor, req, reviewed)?;
+        if let (Some(key), Some(fingerprint)) = (request_id, fingerprint) {
+            self.db.save_receipt(
+                &actor.id,
+                &key,
+                &fingerprint,
+                &serde_json::to_string(&result)?,
+                result.commit_hash.as_deref(),
+            )?;
+        }
+        Ok(result)
     }
 
     /// Kept separate from the model-facing commit path, including combined writes.
@@ -655,7 +681,7 @@ impl CoreService {
             bounty: Some(input),
             log_summary: None,
         };
-        self.write_task(move |service| service.commit_locked(&actor, req))
+        self.write_task(move |service| service.commit_locked(&actor, req, false))
             .await
     }
 
@@ -688,6 +714,7 @@ impl CoreService {
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let cache = service.snapshots.clone();
+            service.recover_notebook()?;
             let result = task(service);
             cache.clear();
             result
@@ -695,51 +722,17 @@ impl CoreService {
         .await?
     }
 
-    fn commit_locked(
+    /// One validation path for the private preview and the final shared write.
+    fn validate_wiki_writes(
         &self,
         member: &MemberRecord,
-        req: CommitKnowledgeRequest,
-    ) -> Result<CommitKnowledgeResult> {
-        let start = std::time::Instant::now();
-        let now = Utc::now();
-        let today = now.format("%Y-%m-%d").to_string();
-        // Only an exact request-id replay bypasses the submission quota.
-        self.reserve_submission(&member.id)?;
-        let prepared_raw: Option<RawArchive> = req
-            .raw
-            .as_ref()
-            .map(|raw| self.plan_raw(&member.id, raw, now.date_naive()))
-            .transpose()?;
-        let staged_raw_rel = prepared_raw.as_ref().map(|raw| raw.path.clone());
-        let note_date = prepared_raw.as_ref().map(|raw| raw.day.clone());
-        // A historical import dates the knowledge, not the actual write.
-        // Ordinary edits (including Wiki-only edits) still count as today.
-        let revision = prepared_raw.as_ref().and_then(|r| r.revision.as_ref());
-        let wiki_day = revision
-            .map(|v| v.revised_on.as_str())
-            .or_else(|| req.raw.as_ref().and_then(|raw| raw.note_date.as_deref()))
-            .unwrap_or(&today);
-        let raw_reused = prepared_raw.as_ref().is_some_and(|raw| raw.reused);
-        if req.wiki_updates.is_empty() && req.bounty.is_none() {
-            if let Some(raw) = prepared_raw.as_ref().filter(|raw| raw.reused) {
-                return Ok(CommitKnowledgeResult {
-                    raw_revision: revision.cloned(),
-                    raw_reused: true,
-                    commit_hash: raw.previous.clone(),
-                    raw_path: staged_raw_rel,
-                    note_date,
-                    raw_url: resolve_github_blob_url(
-                        self.config.git_remote.as_deref(),
-                        &self.config.git_branch,
-                        &raw.path,
-                    ),
-                    wiki_pages: vec![],
-                    bounty_id: None,
-                    changed_bounty: None,
-                    member_id: member.id.clone(),
-                });
-            }
-        }
+        req: &CommitKnowledgeRequest,
+        prepared_raw: Option<&RawArchive>,
+        wiki_day: &str,
+        today: &str,
+    ) -> Result<Vec<PreparedWikiWrite>> {
+        let staged_raw_rel = prepared_raw.map(|raw| raw.path.clone());
+        let revision = prepared_raw.and_then(|raw| raw.revision.as_ref());
         // 2. Pre-validate ALL wiki updates BEFORE touching disk (optimistic lock + schema + shrink guardrail)
         let mut target_slugs = BTreeSet::new();
         let mut prepared_wikis: Vec<PreparedWikiWrite> = Vec::with_capacity(req.wiki_updates.len());
@@ -806,14 +799,11 @@ impl CoreService {
                 }
 
                 let (old_fm, old_body) = parse_frontmatter(&existing_raw);
-                if revision.is_some() {
-                    prior_sources = old_fm.sources;
-                }
+                prior_sources = old_fm.sources;
                 // Backfilling an earlier derivation must not send a newer
                 // concept (or any gap linked by it) backwards on the map.
                 let previous = old_fm.updated.trim();
-                if previous > wiki_day && previous <= today.as_str() && is_valid_iso_date(previous)
-                {
+                if previous > wiki_day && previous <= today && is_valid_iso_date(previous) {
                     updated = previous.to_owned();
                 }
                 let old_chars = old_body.trim().chars().count();
@@ -907,7 +897,9 @@ impl CoreService {
                 }
                 if staged_raw_rel.as_deref() != Some(src.as_str()) {
                     let src_full = safe_vault_path(&self.config.vault_dir, src)?;
-                    if !src_full.is_file() {
+                    if !src_full.is_file()
+                        && !(prior_sources.contains(src) && self.db.is_withdrawn(src)?)
+                    {
                         bail!(super::reject("invalid_source",format!("wiki_updates['{slug}'].sources entry '{src}' does not exist in vault")));
                     }
                 }
@@ -945,6 +937,59 @@ impl CoreService {
             });
         }
 
+        Ok(prepared_wikis)
+    }
+
+    fn commit_locked(
+        &self,
+        member: &MemberRecord,
+        req: CommitKnowledgeRequest,
+        reviewed: bool,
+    ) -> Result<CommitKnowledgeResult> {
+        let start = std::time::Instant::now();
+        let now = Utc::now();
+        let today = now.format("%Y-%m-%d").to_string();
+        // Only an exact request-id replay bypasses the submission quota.
+        self.reserve_submission(&member.id)?;
+        let prepared_raw: Option<RawArchive> = req
+            .raw
+            .as_ref()
+            .map(|raw| self.plan_raw(&member.id, raw, now.date_naive()))
+            .transpose()?;
+        let staged_raw_rel = prepared_raw.as_ref().map(|raw| raw.path.clone());
+        let note_date = prepared_raw.as_ref().map(|raw| raw.day.clone());
+        // A historical import dates the knowledge, not the actual write.
+        // Ordinary edits (including Wiki-only edits) still count as today.
+        let revision = prepared_raw.as_ref().and_then(|r| r.revision.as_ref());
+        let wiki_day = revision
+            .map(|v| v.revised_on.as_str())
+            .or_else(|| req.raw.as_ref().and_then(|raw| raw.note_date.as_deref()))
+            .unwrap_or(&today);
+        let raw_reused = prepared_raw.as_ref().is_some_and(|raw| raw.reused);
+        if req.wiki_updates.is_empty() && req.bounty.is_none() {
+            if let Some(raw) = prepared_raw.as_ref().filter(|raw| raw.reused) {
+                return Ok(CommitKnowledgeResult {
+                    raw_revision: revision.cloned(),
+                    raw_reused: true,
+                    sync_pending: false,
+                    commit_hash: raw.previous.clone(),
+                    raw_path: staged_raw_rel,
+                    note_date,
+                    raw_url: resolve_github_blob_url(
+                        self.config.git_remote.as_deref(),
+                        &self.config.git_branch,
+                        &raw.path,
+                    ),
+                    wiki_pages: vec![],
+                    bounty_id: None,
+                    changed_bounty: None,
+                    member_id: member.id.clone(),
+                });
+            }
+        }
+        let prepared_wikis =
+            self.validate_wiki_writes(member, &req, prepared_raw.as_ref(), wiki_day, &today)?;
+
         // 3. Check the actor and optional Wiki link inside the same write lock.
         let bounty = req
             .bounty
@@ -953,6 +998,14 @@ impl CoreService {
             .transpose()?;
 
         // 4. Write the validated files before rebuilding the index and committing.
+        if reviewed {
+            let cfg = &self.config;
+            git::ensure_repo(&cfg.vault_dir, &cfg.git_branch, cfg.git_remote.as_deref())?;
+            anyhow::ensure!(
+                !cfg.vault_dir.join(".git/index.lock").try_exists()?,
+                super::reject("git_busy", "Git 正在处理其他操作。草稿仍在，请稍后重试。")
+            );
+        }
         let checked = std::time::Instant::now();
         if let Some(raw) = prepared_raw.as_ref().filter(|raw| !raw.reused) {
             let raw_full = &raw.full;
@@ -1051,13 +1104,19 @@ impl CoreService {
         }
 
         let indexed = std::time::Instant::now();
-        let commit_hash = git::commit_and_push(
+        let (commit_hash, delivery) = git::commit_with_delivery(
             &self.config.vault_dir,
             &self.config.git_branch,
             self.config.git_remote.as_deref(),
             self.config.git_auto_push,
             &format!("colib(@{}): {summary}", member.id),
         )?;
+        let sync_pending = reviewed && commit_hash.is_some() && delivery.is_err();
+        if sync_pending {
+            tracing::warn!("approved note saved locally, pending Git sync");
+        } else {
+            delivery?;
+        }
         let committed = std::time::Instant::now();
 
         self.db.record_commit_receipt(
@@ -1158,6 +1217,7 @@ impl CoreService {
         Ok(CommitKnowledgeResult {
             raw_revision: revision.cloned(),
             raw_reused,
+            sync_pending,
             commit_hash,
             raw_path: staged_raw_rel,
             note_date,
@@ -1698,7 +1758,7 @@ impl CoreService {
             for src in &n.sources {
                 let exists = (src.starts_with("raw/") || src.starts_with("library/"))
                     && safe_vault_path(vault_dir, src).is_ok_and(|p| p.is_file());
-                if !exists {
+                if !exists && !self.db.is_withdrawn(src)? {
                     broken_sources.push(format!("- `{}` 中的来源 `{src}` 无效", n.path));
                 }
             }

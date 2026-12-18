@@ -182,28 +182,63 @@ pub fn commit_and_push(
     should_push: bool,
     message: &str,
 ) -> Result<Option<String>> {
+    let (hash, delivery) =
+        commit_with_delivery(repo_dir, branch, remote_url, should_push, message)?;
+    delivery?;
+    Ok(hash)
+}
+
+/// Distinguish a failed local commit from a saved revision awaiting remote sync.
+/// A failed delivery must never turn an approved notebook draft into a new write.
+pub(super) fn commit_with_delivery(
+    repo_dir: &Path,
+    branch: &str,
+    remote_url: Option<&str>,
+    should_push: bool,
+    message: &str,
+) -> Result<(Option<String>, Result<()>)> {
     let _guard = lock_git();
     ensure_repo_unlocked(repo_dir, branch, remote_url)?;
-    let committed = commit_all_unlocked(repo_dir, message)?;
+    let mut committed = commit_all_unlocked(repo_dir, message)?;
     if !should_push || remote_url.is_none() {
-        return Ok(committed);
+        return Ok((committed, Ok(())));
     }
-    let pushed = git_output(repo_dir, &["push", "--porcelain", "origin", branch])?;
-    if !pushed.status.success()
-        && String::from_utf8_lossy(&pushed.stdout).lines().any(|line| {
-            line.starts_with("!\t")
-                && line.contains("[rejected]")
-                && (line.contains("(fetch first)") || line.contains("(non-fast-forward)"))
-        })
-    {
-        rebase_from_origin(repo_dir, branch)?;
-        push_unlocked(repo_dir, branch, true)?;
-        return committed
-            .map(|_| run_git(repo_dir, &["rev-parse", "--short", "HEAD"]))
-            .transpose();
-    }
-    checked_stdout("push", pushed)?;
-    Ok(committed)
+    let delivery = (|| {
+        let pushed = git_output(repo_dir, &["push", "--porcelain", "origin", branch])?;
+        if !pushed.status.success()
+            && String::from_utf8_lossy(&pushed.stdout).lines().any(|line| {
+                line.starts_with("!\t")
+                    && line.contains("[rejected]")
+                    && (line.contains("(fetch first)") || line.contains("(non-fast-forward)"))
+            })
+        {
+            rebase_from_origin(repo_dir, branch)?;
+            if committed.is_some() {
+                committed = Some(run_git(repo_dir, &["rev-parse", "--short", "HEAD"])?);
+            }
+            return push_unlocked(repo_dir, branch, true);
+        }
+        checked_stdout("push", pushed)?;
+        Ok(())
+    })();
+    Ok((committed, delivery))
+}
+
+/// Unknown authors, missing history and uncommitted edits must never be
+/// treated as proof that deleting a shared page is safe.
+pub(super) fn only_member_edited(repo: &Path, path: &str, member: &str) -> bool {
+    let _guard = lock_git();
+    let prefix = format!("colib(@{member}): ");
+    let clean = git_output(repo, &["diff", "--quiet", "HEAD", "--", path])
+        .is_ok_and(|o| o.status.success());
+    clean
+        && run_git(repo, &["log", "--follow", "--format=%s", "--", path])
+            .is_ok_and(|log| !log.is_empty() && log.lines().all(|s| s.starts_with(&prefix)))
+}
+
+pub(super) fn head_subject(repo: &Path) -> Result<String> {
+    let _guard = lock_git();
+    run_git(repo, &["log", "-1", "--format=%s"])
 }
 
 pub fn revert_commit(repo_dir: &Path, commit_hash: &str) -> Result<String> {
@@ -211,6 +246,10 @@ pub fn revert_commit(repo_dir: &Path, commit_hash: &str) -> Result<String> {
     if !(7..=64).contains(&commit_hash.len()) || !commit_hash.bytes().all(|b| b.is_ascii_hexdigit())
     {
         bail!("expected a Git commit hash");
+    }
+    let subject = run_git(repo_dir, &["log", "-1", "--format=%s", commit_hash])?;
+    if subject.contains("[colib-notebook ") {
+        bail!("原稿的撤回和恢复由作者在「我的笔记」中管理");
     }
     let ok = run_git(repo_dir, &["revert", "--no-commit", commit_hash]).is_ok();
     if !ok {

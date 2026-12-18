@@ -20,7 +20,7 @@ const LEGACY_PANEL_URI: &str = "ui://colib/panel.html";
 // Discovery always advertises PANEL_URI, never these compatibility aliases.
 const PANEL_RELEASES: &[&str] = &[
     "0.5.0", "0.5.1", "0.6.0", "0.6.1", "0.6.2", "0.6.3", "0.6.4", "0.6.5", "0.6.6", "0.6.7",
-    "0.6.8", "0.6.9", "0.7.0",
+    "0.6.8", "0.6.9", "0.7.0", "0.7.1",
 ];
 
 // Source the app entry points and server identity from the same offline
@@ -244,7 +244,7 @@ async fn dispatch_method(
             }))
         }
         "notifications/initialized" | "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": list_tools(member.role == "admin") })),
+        "tools/list" => Ok(json!({ "tools": list_tools(member) })),
         "tools/call" => {
             let mut p = params.ok_or((-32602, "missing params".to_string()))?;
             let args = p
@@ -348,7 +348,21 @@ pub(super) fn panel_reply_parts(body: &Value, base: &str) -> Option<(String, &'s
     Some((prefix, suffix.strip_prefix(b"{")?))
 }
 
-fn list_tools(is_admin: bool) -> Vec<Value> {
+// Older clients and non-interactive integrations retain the original commit
+// contract. Updated Codex/Antigravity clients propose and review in the app.
+fn notebook_client(member: &MemberRecord) -> bool {
+    member.client_version.as_deref().is_some_and(|v| {
+        let mut parts = v.split('.').map(|p| p.parse::<u32>().unwrap_or_default());
+        [
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+        ] >= [0, 7, 1]
+    })
+}
+
+fn list_tools(member: &MemberRecord) -> Vec<Value> {
+    let is_admin = member.role == "admin";
     let mut tools = vec![
         json!({
             "name": "locate",
@@ -396,7 +410,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
         json!({
             "name": "commit",
-            "description": "Archive a raw/<member>/ note and/or update/create flat 5-field YAML wiki/<slug>.md pages (with optimistic base_sha lock, H1/tags/sources validation, shrink guardrail, SQLite graph reindex, and git push). Confirm target plan with the user first.",
+            "description": "Archive a raw/<member>/ note and/or update/create flat 5-field YAML wiki/<slug>.md pages (with optimistic base_sha lock, H1/tags/sources validation, shrink guardrail, SQLite graph reindex, and git push). Use notes(action='prepare') for interactive notebook writes. Direct commit is for bounties and previously authorized legacy integrations or explicit batch imports.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -458,12 +472,13 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         json!({
             "name":"dashboard","title":"CoLib",
             "icons": panel_icons(),
-            "description": "Open CoLib as a content tab only on a display request. Use show_colib in an existing tab when available. Background searches use locate/read. Views: view='overview' (searchable Wiki graph, activity heatmap, bounties, bookshelf), view='library' (all books, optional query), view='bounties' (optional query or exact bounty_id, only opens details), view='note' (Wiki and on-demand original notes with section navigation and wide-screen comparison), or view='pdf' (PDF library reader).",
+            "description": "Open CoLib as a content tab only on a display request. Use show_colib in an existing tab when available. Background searches use locate/read. Views: view='notebook' (personal review, optional draft_id or own raw target), view='overview' (searchable Wiki graph, activity heatmap, bounties, bookshelf), view='library' (all books, optional query), view='bounties' (optional query or exact bounty_id, only opens details), view='note' (Wiki and on-demand original notes with section navigation and wide-screen comparison), or view='pdf' (PDF library reader).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "view": { "type": "string", "enum": ["overview", "note", "pdf", "library","bounties"], "default": "overview" },
-                    "target": { "type": "string", "description": "Slug or path for view='note'" },
+                    "view": { "type": "string", "enum": ["overview", "note", "pdf", "library","bounties","notebook"], "default": "overview" },
+                    "target": { "type": "string", "description": "Slug or path for view='note', or own raw path for notebook" },
+                    "draft_id":{"type":"string","description":"Open this private review with view=notebook."},
                     "path": { "type": "string", "description": "Vault path for view='note'" },
                     "bounty_id":{"type":"string","description":"Optional exact question ID for view='bounties', e.g. Q-012. Never claims it."},
                     "query": { "type": "string", "description": "Initial search for library / bounties. Search keyword for view='note' or book match for view='pdf'" },
@@ -490,7 +505,8 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "view": { "type": "string", "enum": ["global", "pixel"], "default": "global" },
+                    "view": { "type": "string", "enum": ["global", "pixel", "notebook"], "default": "global" },
+                    "draft_id":{"type":"string"},"target":{"type":"string"},
                     "focus_slug": { "type": "string", "description": "Optional canonical slug from locate hits or gaps, for example electric-potential. Omit to open the overview." }
                 }
             },
@@ -631,6 +647,46 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
     ];
 
+    // Keep proposal input exactly aligned with the existing Markdown contract.
+    let schema = &tools
+        .iter()
+        .find(|t| t["name"] == "commit")
+        .expect("commit schema")["inputSchema"]["properties"];
+    let input = json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
+        "action":{"type":"string","enum":["list","get","prepare","status"]},
+        "target":{"type":"string","description":"An exact raw path owned by this member, including any revision."},
+        "draft_id":{"type":"string","description":"Private pending item returned by prepare. Never confirm it for the user."},
+        "operation":{"type":"string","enum":["publish","withdraw","restore"],"default":"publish"},
+        "reason":{"type":"string","maxLength":400,"description":"Private rationale for the user, e.g. the original derivation or uncertainty worth sharing."},
+        "request_id":{"type":"string","maxLength":128,"description":"Stable identifier from the local import plan. Supply only to prepare a publication. Reuse for a retry."},
+        "request_ids":{"type":"array","items":{"type":"string"},"maxItems":100,"description":"Use with status to reconcile local import receipts without fetching note text."},
+        "request":{"type":"object","additionalProperties":false,"description":"A publication proposal, never a bounty. Only after permission to sync this note to the private review area.",
+            "properties":{"raw":schema["raw"],"wiki_updates":schema["wiki_updates"]}}
+    }});
+    let mut app_input = input.clone();
+    app_input["properties"]["action"]["enum"] =
+        json!(["list", "get", "prepare", "status", "confirm", "discard"]);
+    app_input["properties"]["viewer_id"] = json!({"type":"string"});
+    app_input["properties"]["guard"] = json!({"type":"string"});
+    tools.push(json!({"name":"notes",
+        "description":"Manage only your own notebook. list returns metadata. get reads one target or draft_id. prepare saves a PRIVATE pending review (publish with request, withdraw/restore a complete family with target), never publishes. Ask before syncing private content. Display with show_colib(view='notebook',draft_id=...) or dashboard(view='notebook',draft_id=...). The member confirms in the app. Use status with draft_id to check the result, or request_ids for old receipts.",
+        "inputSchema":input}));
+    tools.push(json!({"name":"app_notes","description":"Member notebook and explicit user decisions in the private review panel.",
+        "inputSchema":app_input,"_meta":{"ui":{"visibility":["app"]}}}));
+
+    if notebook_client(member) {
+        let commit = tools
+            .iter_mut()
+            .find(|t| t["name"] == "commit")
+            .expect("commit schema");
+        commit["description"]=json!("Bounty actions only. For notes and Wiki use notes(action='prepare'), then display the pending review in the notebook.");
+        let schema = &mut commit["inputSchema"];
+        schema["properties"]
+            .as_object_mut()
+            .expect("properties")
+            .retain(|key, _| matches!(key.as_str(), "bounty" | "request_id" | "log_summary"));
+        schema["required"] = json!(["bounty"]);
+    }
     if is_admin {
         tools.push(json!({
             "name":"app_invite",
@@ -674,6 +730,17 @@ fn dashboard_payload(dash: &DashboardData, member: &MemberRecord, mode: &str) ->
     Ok(value)
 }
 
+fn notebook_link(view: &mut Value, args: &Value) {
+    if let Some(id) = args["draft_id"].as_str().filter(|v| v.len() <= 64) {
+        view["draft_id"] = json!(id);
+    } else if let Some(path) = args["target"]
+        .as_str()
+        .filter(|v| v.starts_with("raw/") && v.len() <= 1024)
+    {
+        view["notebook_target"] = json!(path);
+    }
+}
+
 fn list_result<T: Serialize>(field: &str, mut summary: String, page: ListPage<T>) -> Value {
     if page.items.is_empty() {
         summary.push_str("当前查询范围没有结果。");
@@ -694,6 +761,23 @@ async fn call_tool(
     args: Value,
 ) -> Result<Value> {
     match name {
+        "app_notes" => {
+            if args["viewer_id"].as_str().is_some_and(|id| id != member.id) {
+                anyhow::bail!("账号已变化，请重新打开看板。");
+            }
+            let mut data = service.notebook(member, args, true).await?;
+            data["viewer_id"] = json!(member.id);
+            Ok(json!({"content":[],"_meta":data}))
+        }
+        "notes" => {
+            let data = service.notebook(member, args, false).await?;
+            let text = if data["status"] == "pending" {
+                "已保存为本人待确认草稿，尚未发布。"
+            } else {
+                "我的笔记 · 仅当前成员可见"
+            };
+            Ok(json!({"content":[{"type":"text","text":text}],"structuredContent":data}))
+        }
         "locate" => {
             let view = args["view"].as_str().unwrap_or("wiki");
             match view {
@@ -1151,6 +1235,10 @@ async fn call_tool(
                 .transpose()?;
             let req: CommitKnowledgeRequest = serde_json::from_value(args)
                 .map_err(|e| anyhow!("invalid commit arguments: {e}"))?;
+            if notebook_client(member) && (req.raw.is_some() || !req.wiki_updates.is_empty()) {
+                return Err(crate::core::reject("manual_confirmation_required",
+                    "笔记和 Wiki 请先用 notes(action=prepare) 建立待确认项，在「我的笔记」中由本人核对发布。"));
+            }
             let res = service.commit_identified(member, req, key).await?;
 
             let mut out = format!(
@@ -1234,6 +1322,14 @@ async fn call_tool(
             };
 
             match effective_view {
+                "notebook" => {
+                    let mut view =
+                        dashboard_payload(&service.dashboard_overview()?, member, "notebook")?;
+                    notebook_link(&mut view, &args);
+                    Ok(
+                        json!({"content":[{"type":"text","text":"我的笔记 · 仅本人可见"}],"structuredContent":view}),
+                    )
+                }
                 "library" | "bounties" => {
                     let dash = service.dashboard_overview()?;
                     let mut view = dashboard_payload(&dash, member, effective_view)?;
@@ -1393,7 +1489,9 @@ async fn call_tool(
                 .count();
             let gap_count = dash.graph.nodes.iter().filter(|n| n.kind == "gap").count();
             let requested_view = args["view"].as_str().map(str::trim).unwrap_or("global");
-            let mode = if requested_view == "pixel" {
+            let mode = if requested_view == "notebook" {
+                "notebook"
+            } else if requested_view == "pixel" {
                 "explore"
             } else {
                 "global"
@@ -1423,6 +1521,9 @@ async fn call_tool(
                     .count()
             );
             let mut sc = dashboard_payload(&dash, member, mode)?;
+            if mode == "notebook" {
+                notebook_link(&mut sc, &args);
+            }
             if let Some(slug) = focus_slug {
                 sc["focus_slug"] = json!(slug);
             }
@@ -1675,6 +1776,7 @@ async fn call_tool(
                 json!({"revision":rev,"inbox":inbox,"focus":focus,"viewer_id":member.id});
             let (release, tracking) = service.db.panel_status(member)?;
             data["release"] = release;
+            data["notebook"] = service.db.notebook_clock(&member.id)?;
             if tracking {
                 data["time_enabled"] = json!(true);
                 // An optional counter should never interrupt dashboard refresh.

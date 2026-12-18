@@ -22,7 +22,7 @@ pub struct RawRevision {
     pub revised_on: String,
 }
 
-fn numbered(root: &str, number: u32) -> String {
+pub(super) fn numbered(root: &str, number: u32) -> String {
     if number == 1 {
         root.to_owned()
     } else {
@@ -30,7 +30,7 @@ fn numbered(root: &str, number: u32) -> String {
     }
 }
 
-fn study_day<'a>(path: &'a str, member: &str) -> Result<&'a str> {
+pub(super) fn study_day<'a>(path: &'a str, member: &str) -> Result<&'a str> {
     let invalid = || {
         reject(
             "invalid_revision",
@@ -62,7 +62,7 @@ fn study_day<'a>(path: &'a str, member: &str) -> Result<&'a str> {
 }
 
 impl RawRevision {
-    fn check(&self, path: &str, member: &str, day: &str) -> Result<()> {
+    pub(super) fn check(&self, path: &str, member: &str, day: &str) -> Result<()> {
         ensure!(
             self.number >= 2
                 && study_day(&self.root, member)? == day

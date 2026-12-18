@@ -191,6 +191,8 @@ pub struct DashboardData {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolishedNoteView {
+    #[serde(default)]
+    pub base_sha: String,
     pub slug: String,
     pub path: String,
     pub title: String,
@@ -207,6 +209,8 @@ pub struct PolishedNoteView {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawSourceMeta {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withdrawn: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<RawRevision>,
     pub path: String,
@@ -1992,7 +1996,7 @@ pub fn member_from_raw_path(rel_path: &str, fallback_contributors: &[String]) ->
 // Most archives begin with a short frontmatter block and an H1. Read
 // complete UTF-8 lines through that heading, not the entire derivation.
 // Legacy files without a heading still use the normal title fallback.
-fn source_header(full: &Path) -> std::io::Result<String> {
+pub(super) fn source_header(full: &Path) -> std::io::Result<String> {
     let mut reader = BufReader::new(fs::File::open(full)?);
     let mut header = String::new();
     let mut in_yaml = false;
@@ -2029,6 +2033,7 @@ pub fn read_raw_source_meta(
         .unwrap_or_default();
     let (fm, body) = parse_frontmatter(&header);
     RawSourceMeta {
+        withdrawn: false,
         url: resolve_github_blob_url(git_remote, git_branch, &norm),
         title: extract_title(&fm, body, &norm),
         revision: fm.colib_revision,
@@ -2150,6 +2155,7 @@ pub(super) fn inspect_note_on_demand(
         let contributors = derive_contributors(&sources, &fm.contributors);
         wiki_rel_for_graph = Some(wrel.clone());
         polished = Some(PolishedNoteView {
+            base_sha: content_sha256(&raw_txt),
             slug,
             url: resolve_github_blob_url(git_remote, git_branch, &wrel),
             path: wrel,
@@ -2169,6 +2175,13 @@ pub(super) fn inspect_note_on_demand(
         .map(|s| read_raw_source_meta(vault_dir, s, git_remote, git_branch))
         .collect();
 
+    for source in &mut raw_sources {
+        if source.updated.is_empty() && db.is_withdrawn(&source.path)? {
+            source.withdrawn = true;
+            source.url = None;
+            source.title = "原稿已撤回".to_owned();
+        }
+    }
     // Keep uncited versions out of the Wiki's citation list and export.
     let mut raw_history =
         super::revisions::related_editions(vault_dir, &raw_sources, git_remote, git_branch);

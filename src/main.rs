@@ -286,6 +286,7 @@ async fn main() -> Result<()> {
             let config = Arc::new(config);
             let service = CoreService::new(config.clone(), db, prompts);
 
+            service.recover_notebook()?;
             let app = build_router(service.clone());
 
             let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
@@ -337,7 +338,7 @@ async fn main() -> Result<()> {
 
             let config = Arc::new(config);
             let service = CoreService::new(config, db, prompts);
-
+            service.recover_notebook()?;
             service.spawn_background_sync();
 
             if let Some(port) = http_port {
@@ -460,5 +461,18 @@ async fn main() -> Result<()> {
 }
 
 async fn shutdown_signal() {
+    // systemd normally sends SIGTERM. Let axum drain active confirmations
+    // and uploads before the service exits, just as for a local Ctrl+C.
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => (),
+                _ = terminate.recv() => (),
+            }
+            return;
+        }
+    }
     let _ = tokio::signal::ctrl_c().await;
 }

@@ -11,13 +11,25 @@
 
 - 批量前在本机检查相对图片、`![[嵌入]]`、`file://`、绝对路径、缺失附件与依赖程序生成的内容。逐份记录可分享、需补附件或暂缓，给出计数与原因。不要跳过缺页后声称全部成功。保留原文中的教材线索，默认不打开 PDF、不查书架、不做 OCR。只有用户明确要求核对教材原文时才对指定范围补证。
 
+## 从本地候选到本人确认
+
+1. 先在本机核对内容。默认优先选成员自己的解释、完整演算、错误分析、不同解法、未解决的问题或有理由的猜想。排除速记小卡片、孤立公式、背诵问答、纯摘抄、目录索引和程序输出。短而重要的一个反例值得保留，篇幅不能代替判断。只要求检查或润色时停在本地。
+2. 报告可分享的篇名和简短理由，注明准备同步到服务器的个人待确认区。已明确指定稿件和同步范围可继续。尚未获准时不要上传完整目录、潜在候选或原文。草稿只在本人设备间可见，服务端不做 AI 筛选。
+3. 先 `notes(action="list")` 和 `read(...,pin_to_panel=false)` 去重。用 `notes(action="prepare",operation="publish",request={raw,wiki_updates},reason="说明保留这篇的理由",request_id="稳定请求号")`。只做原稿、只合并 Wiki 时省略另一项。一次一篇，不夹带悬赏。每个账号最多保留 50 项待确认内容，分小批准备，重叠页面应等前一项确认后再读再合并。
+4. `status="pending"` 仅表示待确认。多份互不冲突的普通新稿，可提示成员在「待确认 → 批量核对」逐一勾选。修订、合并、手写稿和撤回分别核对。用当前标签页 `show_colib(view="notebook",draft_id=...)` 展示，宿主未提供时用 `dashboard(view="notebook",draft_id=...)`。成员暂停跟随或正在编辑时保持原页。没有界面的宿主提示从看板右上角「我的笔记 → 待确认」查看。不要使用浏览器或 `app_*` 代为确认。
+5. 本人确认后用 `notes(action="status",draft_id=...)` 或请求号查实际回执。只报告已经确认的结果。如果本人改过草稿，以新版回执为准。冲突时先读最新原文与差异，重新准备。不要改用老接口绕过确认。
+
+### 撤回、恢复和协作
+
+用 `notes(action="list")` 只列本人的笔记，`notes(action="get",target="本人完整 raw 路径")` 查版本和引用。存在同名笔记时请本人选定。撤回用 `notes(action="prepare",operation="withdraw",target=...)`，恢复用 `operation="restore"`。交给上面同一确认界面，不调用管理员回滚。逐项解释 `impact.pages` 的下架、保留和恢复情况。撤回会涉及全部版本，不移除 Git 历史、备份和同伴已引用的段落。共编页可以单独提出修改建议，不得把其他成员的版本或署名改成自己的。
+
 ## 按日期全量上传
 
-「全量上传」默认导入当前笔记库中经核实可共享的历史原稿。先完成缺少的本机初始化，调用已安装 Skill 的 `scripts/inspect-notes.py <根目录> --plan`。若有 `next_offset`，用 `--offset <next_offset>` 取完所有页。若 `limited=true`，分目录补查并全局排序。旧助手不支持时按相同规则在本机生成清单。先核对当前 `commit` 工具声明有 `raw.note_date`，缺失时请成员重新连接 CoLib 并在新对话继续，禁止把整批旧稿默认为今天。
+「全量上传」默认导入当前笔记库中经核实可共享的历史原稿。先完成缺少的本机初始化，调用已安装 Skill 的 `scripts/inspect-notes.py <根目录> --plan`。若有 `next_offset`，用 `--offset <next_offset>` 取完所有页。若 `limited=true`，分目录补查并全局排序。旧助手不支持时按相同规则在本机生成清单。先核对 `notes` 工具 `request.raw` 支持 `note_date`，缺失时请成员重新连接 CoLib 并在新对话继续，禁止把整批旧稿默认为今天。
 
 1. 以作者明确的写作或上课日为准。先用经核实的项目规则，其次检查 YAML 的 `note_date`、`date`、`created`、文件名与目录、正文开头明确标注的日期。带时区的时间保留作者写下的日历日。只认完整年月日，禁止猜测月份、用修改时间、复制时间或上传日补缺。缺失、冲突、无效、晚于 UTC 今天的暂缓。把能依据项目约定解决的歧义自行核实。
-2. 在本机按日期升序、同日按课程顺序或相对路径排序。对照原文哈希、已有回执和库内来源，去重并跳过已成功的原稿。汇总一次日期范围、每月数量、首尾样例、拟新建与合并范围、排除及暂缓原因。用户确认整批后无需逐篇询问。只有新增范围、稿件发生变化或实质分歧才单独暂缓。
-3. 每次一份原稿，使用 `raw.note_date` 传 `YYYY-MM-DD`，与相关 Wiki 一起串行提交。同一概念合并前重读。保留原文及已有引文，使用 `{{colib:raw-citation}}`，不手填归档路径、引证日期或 Wiki 的 `updated`。正文没引用教材就留空，不读 PDF。
+2. 在本机按日期升序、同日按课程顺序或相对路径排序。对照原文哈希、已有回执和库内来源，去重并跳过已成功的原稿。汇总一次日期范围、每月数量、首尾样例、拟新建与合并范围、排除及暂缓原因。用户选定同步范围后无需在对话反复追问，发布在看板由本人确认。只有新增范围、稿件发生变化或实质分歧才单独暂缓。
+3. 每次一份原稿，使用 `raw.note_date` 传 `YYYY-MM-DD`，与相关 Wiki 一起串行准备待确认项。同一概念合并前重读。保留原文及已有引文，使用 `{{colib:raw-citation}}`，不手填归档路径、引证日期或 Wiki 的 `updated`。正文没引用教材就留空，不读 PDF。
 4. 在本机 `~/.colib/imports/<profile_key>/` 按成员和站点分开保存最小进度。提交前记相对路径、内容哈希、原日期及稳定 `request_id`，成功后补 `raw_path`、Wiki 路径和提交号。不存正文、凭据或本机绝对路径。恢复时先查未决回执。原文、日期或目标变化先核实，禁止用新编号盲重传。
 5. 核对回执 `note_date`、归档路径中的年份与日期。遇 `note_date_conflict` 表示相同原稿已经在另一日归档，原件保持不变，列出待核对。`invalid_note_date` 先核实来源。遇 `rate_limited` 保存进度，按 `retry_after_seconds` 等待后从未完成项继续，不轮询刷写。若宿主中断可说「继续上次的 CoLib 全量上传」。最后区分已写入、已跳过、待核对和失败的篇数。
 
@@ -25,10 +37,12 @@
 
 取本次 `locate(view="guide",section="upload")` 返回的 `structuredContent.import_scope`。它标识当前站点和成员，不能代替授权，不需要打开凭据文件。新版助手把进度单独存在 `~/.colib/imports/<profile_key>/`。以下命令由 Agent 执行，无需成员手填。旧版工具缺少参数或没有范围标识时，沿用上文的最小手工记录，不能把一个站点的进度挪给另一个。
 
-1. 在 `scripts/inspect-notes.py <根目录> --plan` 后加 `--scope <import_scope>`。先看全部 `flags` 和 `limited`。`import.state` 中 `saved` 可跳过，`pending` 先查回执，`changed` 比较上版，`possible_copy` 核对是否移动或重名，`check_date` 核实日期变化。`new` 只代表本机没记录，新电脑和历史投稿需结合共享库来源判断。
-2. 整批预览确认后，每篇提交前用 `scripts/inspect-notes.py <根目录> --scope <范围> --begin <计划里的相对路径> --sha256 <计划中的哈希>`。只有 `prepared` 表示可首次发送，使用返回的 `request_id`。修订另加 `--revision-of <本人最新版>`。同一路径确已换成另一篇时才用 `--as-new`。预览过的文件发生变化须先列明差异。
-3. 仅当 `commit` 成功或取回真实回执后，用同一脚本和根目录、范围加 `--finish <请求编号> --raw-path <回执中的原稿路径>`。如有提交号附 `--commit-hash <提交号>`，每个概念页附 `--wiki-path <路径>`。数据来自回执，不猜路径。原件中途又改过时下次计划仍会提示变化。
-4. 超时或未查到回执时保留 `pending`，不要换号。先核实远端回执和实际写入。只有确认已拒绝且未写入时用 `--failed <请求编号>` 结束这次准备，再修正内容。记录丢失或损坏时先核对远端，不删除记录、不盲目重传。
+1. `selection.suggestion` 为 `consider` 时优先阅读本机原文，`review` 需辨认内容，`hold` 默认跳过。信号只用于初筛，严禁自动发布。只有作者点名选择某一张卡片时才对该篇使用 `--include-card`。
+2. 在 `scripts/inspect-notes.py <根目录> --plan` 后加 `--scope <import_scope>`。先看全部 `flags` 和 `limited`。`import.state` 中 `saved` 可跳过，`pending` 先查回执，`changed` 比较上版，`possible_copy` 核对是否移动或重名，`check_date` 核实日期变化。`new` 只代表本机没记录，新电脑和历史投稿需结合共享库来源判断。
+3. 当本机有旧回执时，用 `notes(action="status",request_ids=[...])` 每批核对最多 100 个。结果 `withdrawn` 才用下述脚本、同一根目录和范围加 `--withdrawn <请求编号>`，跳过该稿。恢复后结果 `saved` 且已核对原回执时才用 `--restored <请求编号>`。服务器返回 `pending` 时用 `drafts` 的编号打开已有预览，`discarded` 表示已丢弃，`unknown` 先查原稿与账号。禁止静默重发撤回稿。
+4. 选定同步范围后，每篇提交前用 `scripts/inspect-notes.py <根目录> --scope <范围> --begin <计划里的相对路径> --sha256 <计划中的哈希>`。只有 `prepared` 表示可首次发送，使用返回的 `request_id`。修订另加 `--revision-of <本人最新版>`。同一路径确已换成另一篇时才用 `--as-new`。预览过的文件发生变化须先列明差异。
+5. 仅当看板确认成功且取回真实回执后，用同一脚本和根目录、范围加 `--finish <请求编号> --raw-path <回执中的原稿路径>`。如有提交号附 `--commit-hash <提交号>`，每个概念页附 `--wiki-path <路径>`。数据来自回执，不猜路径。原件中途又改过时下次计划仍会提示变化。
+6. 超时或未查到回执时保留 `pending`，不要换号。先核实远端回执和实际写入。只有确认已拒绝且未写入时用 `--failed <请求编号>` 结束这次准备，再修正内容。记录丢失或损坏时先核对远端，不删除记录、不盲目重传。
 
 ## 修订已发布的原稿
 
@@ -60,28 +74,31 @@
 
 ```json
 {
+  "action": "prepare",
   "request_id": "potential-reference-example-001",
-  "raw": {
-    "title": "电势零点",
-    "kind": "note",
-    "content": "Adding a constant to the potential leaves its gradient unchanged."
+  "request": {
+    "raw": {
+      "title": "电势零点",
+      "kind": "note",
+      "content": "Adding a constant to the potential leaves its gradient unchanged."
+    },
+    "wiki_updates": [{
+      "slug": "potential-reference",
+      "tags": ["电势零点", "参考电势", "potential reference", "electric potential"],
+      "links": ["electric-potential"],
+      "sources": [],
+      "citations": [],
+      "markdown_body": "# 电势零点\n\n静电场中，改变零点会给整个区域的[[electric-potential|电势]]加上同一常数，不改变电场。{{colib:raw-citation}}\n\n## 验证\n\n令 $V'=V+C$，其中 $C$ 与位置无关，则 $-\\nabla V'=-\\nabla V$。两点电势之差也保持不变。"
+    }]
   },
-  "wiki_updates": [{
-    "slug": "potential-reference",
-    "tags": ["电势零点", "参考电势", "potential reference", "electric potential"],
-    "links": ["electric-potential"],
-    "sources": [],
-    "citations": [],
-    "markdown_body": "# 电势零点\n\n静电场中，改变零点会给整个区域的[[electric-potential|电势]]加上同一常数，不改变电场。{{colib:raw-citation}}\n\n## 验证\n\n令 $V'=V+C$，其中 $C$ 与位置无关，则 $-\\nabla V'=-\\nabla V$。两点电势之差也保持不变。"
-  }],
-  "log_summary": "补充电势零点的选取与梯度验证"
+  "reason": "作者说明了电势零点的选取，并给出梯度验证。"
 }
 ```
 
 ## 4. 确认、提交与异常恢复
 
 1. 按 [宪章 §5](./constitution.md) 汇总本次范围。涉及悬赏时遵循 [悬赏协作](./bounty-review.md)。上传解答页后如获授权，重读最新题面与已保存的解答，再单独提交方案。发榜人在详情中亲自采纳和归档。
-2. 为每笔已确认的逻辑写入生成独立 `request_id`（建议 UUID，1–128 位 ASCII 字母数字或 `._-:`）。一次批量授权内逐笔调用 `commit`，同一请求超时保留原编号和原参数。正文或目标改变必须用新编号。检查 `isError`、`member_id`、`raw_path`、`wiki_pages[].path`、`bounty_id` 与 `commit_hash`。按实际回执给链接和未完成项。仅有本地回执时，不宣称远端已更新。
+2. 为每笔已确认的逻辑写入生成独立 `request_id`（建议 UUID，1–128 位 ASCII 字母数字或 `._-:`）。准备原稿或 Wiki 时把编号放在 `notes` 顶层，`raw` 和 `wiki_updates` 放进 `request`。同一请求超时保留原编号和原参数。正文或目标改变必须用新编号。检查 `isError`、`member_id`、`raw_path`、`wiki_pages[].path`、`bounty_id` 与 `commit_hash`。按实际回执给链接和未完成项。当回执中有 `sync_pending=true`，说明已保存在服务器但 Git 远端待同步。告知本人并暂停后续批量操作，不重复提交。
 3. `conflict` 时重读最新整页，对照旧稿与拟稿逐节合并，用新 `base_sha`。禁止只换哈希强行覆盖。出现新分歧或实质变更，重新展示差异。缺来源先核对路径，不能删掉有效溯源来绕过校验。
 4. 断线、超时或 Git 同步报错时，先查 `locate(view="receipt", request_id="原编号")`。查到本人回执就复用。未找到时再核对目标页、原稿链接和悬赏。相同成员、标题、类型、正文出现 `raw_reused=true` 时沿用旧路径，不当作新增。同名异稿先核实是否是同一篇的修订。若无法确认是否已落盘，明确报告状态未知，禁止盲目重试产生重复投稿。
 

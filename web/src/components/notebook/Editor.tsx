@@ -1,0 +1,267 @@
+import { useRef, useState } from "react";
+import { ArrowRight, Eye, FileUp, LockKeyhole, PencilLine } from "lucide-react";
+import { Button } from "../ui/button";
+import { Ink } from "./Content";
+import { errorText, type Proposal, type RawInput } from "./types";
+
+interface Props {
+  initial: Proposal;
+  maxBytes: number;
+  today: string;
+  busy: boolean;
+  save: (req: Proposal) => void;
+  cancel: () => void;
+}
+
+function heading(text: string) {
+  return text.match(/^# +([^\r\n]+)/m)?.[1].trim();
+}
+
+export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) {
+  const [raw, setRaw] = useState(initial.raw);
+  const [wikis, setWikis] = useState(initial.wiki_updates ?? []);
+  const [preview, setPreview] = useState(false);
+  const [reading, setReading] = useState(false);
+  const [error, setError] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const revision = !!raw?.revision_of;
+  const handwritten = raw?.kind === "handwritten";
+  const h1 = raw && heading(raw.content);
+  const disabled = busy || reading;
+  const update = (change: Partial<RawInput>) => {
+    setRaw((old) => old && { ...old, ...change });
+    setConfirmed(false);
+    setError("");
+  };
+  async function load(files: FileList | null) {
+    if (disabled || !files?.length) return;
+    setReading(true);
+    try {
+      if (files.length !== 1) throw Error("一次请选择一份原稿。");
+      const file = files[0];
+      if (!/\.(md|markdown|txt)$/i.test(file.name)) throw Error("请选择 Markdown 或纯文本文件。");
+      if (file.size > maxBytes) throw Error("文件超过本次上传大小限制。");
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+      if (!text.trim() || text.includes("\0")) throw Error("文件为空或不是可读的 UTF-8 文本。");
+      const day = file.name.match(/^(\d{4}-\d{2}-\d{2})[-_ ]/)?.[1];
+      update({
+        title: heading(text) || file.name.replace(/\.[^.]+$/, ""),
+        content: text,
+        ...(!revision && day && day <= today ? { note_date: day } : {}),
+      });
+    } catch (e) {
+      setError(e instanceof TypeError ? "无法读取该文件，请使用 UTF-8 编码。" : errorText(e));
+    } finally {
+      setReading(false);
+    }
+  }
+  function submit() {
+    if (raw) {
+      if (!raw.content.trim() || !(h1 || raw.title.trim())) return setError("请填写标题和正文。");
+      if (new TextEncoder().encode(raw.content).length > maxBytes)
+        return setError("原稿超过大小限制，请拆分后上传。");
+      if (raw.note_date && raw.note_date > today) return setError("学习日期不能晚于今天。");
+      if (handwritten && !confirmed) return setError("请先核对手写转写内容。");
+    }
+    setError("");
+    save({
+      raw: raw
+        ? {
+            ...raw,
+            title: h1 || raw.title.trim(),
+            note_date: raw.note_date || undefined,
+            ...(handwritten ? { transcription_confirmed: true } : {}),
+          }
+        : undefined,
+      wiki_updates: wikis,
+    });
+  }
+  return (
+    <>
+      <div className="nb-heading">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2>
+            {revision
+              ? "上传新版"
+              : wikis.length && !raw
+                ? "补充 Wiki"
+                : wikis.length
+                  ? "编辑建议"
+                  : "上传笔记"}
+          </h2>
+          <Button
+            size="xs"
+            variant="ghost"
+            aria-pressed={preview}
+            onClick={() => setPreview((v) => !v)}
+          >
+            {preview ? (
+              <>
+                <PencilLine />
+                继续编辑
+              </>
+            ) : (
+              <>
+                <Eye />
+                本地预览
+              </>
+            )}
+          </Button>
+        </div>
+      </div>
+      <div className="nb-body nb-form" key={String(preview)}>
+        {raw &&
+          (preview ? (
+            <Ink text={raw.content} />
+          ) : (
+            <>
+              <button
+                className="nb-drop"
+                type="button"
+                disabled={disabled}
+                onClick={() => input.current?.click()}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  void load(e.dataTransfer.files);
+                }}
+              >
+                <FileUp size={17} />
+                {reading
+                  ? "正在读取…"
+                  : raw.content
+                    ? "选择文件替换编辑区内容"
+                    : "选择或拖入 Markdown 文件"}
+              </button>
+              <input
+                type="file"
+                accept=".md,.markdown,.txt"
+                ref={input}
+                className="hidden"
+                aria-label="选择原稿文件"
+                onChange={(e) => {
+                  void load(e.currentTarget.files);
+                  e.currentTarget.value = "";
+                }}
+              />
+              <div className="nb-fields">
+                <label>
+                  笔记标题
+                  <input
+                    value={h1 || raw.title}
+                    readOnly={!!h1}
+                    disabled={disabled}
+                    placeholder="可直接使用正文的一级标题"
+                    onChange={(e) => update({ title: e.target.value })}
+                  />
+                </label>
+                <label>
+                  学习日期
+                  <input
+                    type="date"
+                    value={raw.note_date ?? ""}
+                    max={today}
+                    disabled={disabled || revision}
+                    onChange={(e) => update({ note_date: e.target.value })}
+                  />
+                </label>
+              </div>
+              <label>
+                原稿正文
+                <textarea
+                  className="nb-textarea"
+                  spellCheck={false}
+                  disabled={disabled}
+                  placeholder={"也可以直接粘贴 Markdown，保留你的推导、疑问和想法。"}
+                  value={raw.content}
+                  onChange={(e) => update({ content: e.target.value })}
+                />
+              </label>
+              {h1 && <p className="nb-muted">标题取自正文的第一行一级标题，可在正文中修改。</p>}
+              {revision && <p className="nb-muted">沿用首稿的学习日期。确认后会新增一个版本。</p>}
+            </>
+          ))}
+        {!raw && wikis.length > 0 && (
+          <p className="nb-hint">
+            你在编辑共享
+            Wiki，所有成员的原稿都会保留。请保留有效推导和引文，新观点可另起一节。下一步可对照原文。
+          </p>
+        )}
+        {wikis.map((w, i) => (
+          <section key={w.slug}>
+            <h3>Wiki · {w.slug}</h3>
+            {preview ? (
+              <Ink text={w.markdown_body} />
+            ) : (
+              <label>
+                完整正文
+                <textarea
+                  className="nb-textarea"
+                  value={w.markdown_body}
+                  disabled={disabled}
+                  spellCheck={false}
+                  onChange={(e) =>
+                    setWikis((list) =>
+                      list.map((v, j) => (i === j ? { ...v, markdown_body: e.target.value } : v)),
+                    )
+                  }
+                />
+              </label>
+            )}
+          </section>
+        ))}
+        {handwritten && (
+          <label className="nb-check">
+            <input
+              type="checkbox"
+              checked={confirmed}
+              onChange={(e) => setConfirmed(e.target.checked)}
+            />
+            我已核对手写转写内容
+          </label>
+        )}
+        <p className="nb-hint">
+          <LockKeyhole />
+          保存后，草稿将同步到服务端的个人待确认区。小组成员暂时看不到它。
+        </p>
+      </div>
+      {error && (
+        <p role="alert" className="nb-error">
+          {error}
+        </p>
+      )}
+      <div className="nb-actions">
+        {leaving ? (
+          <>
+            <span className="text-xs">放弃本次编辑？</span>
+            <div className="flex-1" />
+            <Button variant="ghost" size="sm" onClick={() => setLeaving(false)}>
+              继续编辑
+            </Button>
+            <Button variant="outline" size="sm" onClick={cancel}>
+              放弃编辑
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              onClick={() => (raw?.content || wikis.length ? setLeaving(true) : cancel())}
+            >
+              取消
+            </Button>
+            <div className="flex-1" />
+            <Button size="sm" disabled={disabled} onClick={submit}>
+              {busy ? "保存中…" : "保存并预览"}
+              <ArrowRight />
+            </Button>
+          </>
+        )}
+      </div>
+    </>
+  );
+}

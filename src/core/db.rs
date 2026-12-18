@@ -259,6 +259,7 @@ impl Db {
         )?;
 
         super::live::migrate(&conn)?;
+        super::service::migrate_notebook(&conn)?;
         super::members::migrate(&conn)?;
         super::devices::migrate(&conn)?;
         super::online::migrate(&conn)?;

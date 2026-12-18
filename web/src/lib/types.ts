@@ -161,6 +161,8 @@ export interface DashboardData {
   focus_slug?: string;
   search_query?: string;
   focus_bounty_id?: string;
+  draft_id?: string;
+  notebook_target?: string;
   today: string;
   members: DashboardMember[];
   heatmap: HeatmapDay[];
@@ -190,6 +192,7 @@ export const EMPTY_DASHBOARD: DashboardData = {
 };
 
 export interface PolishedNoteView {
+  base_sha?: string;
   slug?: string;
   path: string;
   title: string;
@@ -211,6 +214,7 @@ export interface RawRevision {
 }
 
 export interface RawSourceMeta {
+  withdrawn?: boolean;
   revision?: RawRevision;
   path: string;
   member_id: string;

@@ -1,6 +1,6 @@
-"""Run a real v0.6.9 → v0.7.0 upgrade twice against synthetic local data.
+"""Run a real v0.7.0 → v0.7.1 upgrade, rollback and re-upgrade against synthetic local data.
 
-    python tests/upgrade.py --previous path/to/0.6.9/colib --current target/release/colib
+    python tests/upgrade.py --previous path/to/0.7.0/colib --current target/release/colib
 
 The previous program only sees a disposable directory. The server is bound to
 loopback, auto-push is off and neither client installers nor GitHub are used.
@@ -43,7 +43,99 @@ class Upgrade(ServerCase):
     def version(self):
         return json.loads(self.call("/health")[0])["version"]
 
+    def current_app(self, token, action, **args):
+        data, _ = self.call("/mcp", {
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name":"app_notes", "arguments": {"action":action, **args}},
+        }, Authorization="Bearer " + token, **{"X-CoLib-Version":"0.7.1","X-CoLib-Client":"Codex"})
+        result = json.loads(data)["result"]
+        self.assertFalse(result.get("isError"), result.get("content"))
+        self.assertFalse(result.get("structuredContent"))
+        return result["_meta"]
+
+    def approve(self, token, draft):
+        view = self.current_app(token, "get", draft_id=draft["id"])
+        self.assertFalse(view["stale"], view)
+        return self.current_app(token, "confirm", draft_id=draft["id"], guard=view["guard"])
+
+    def notebook_upgrade(self):
+        old = self.binary
+        owner = self.add("owner", "--admin")
+        win = self.add("writer")
+        self.authorized(win, **{"X-CoLib-Platform":"Windows", "X-CoLib-Client":"Codex", "X-CoLib-Version":"0.7.0"})
+        ticket, _ = self.request_device(win, "writer")
+        mac = "clb_writer_" + secrets.token_hex(20)
+        self.call("/api/join", {"invite": ticket, "token_hash": digest(mac)})
+        self.devices(win, "rename", id=self.devices(mac)["devices"][0]["id"], name="MacBook")
+        private_invite = self.invite("another")
+        req = {"request_id":"prior-original",
+               "raw":{"title":"Orbit", "content":"# 原稿\r\n\r\n旧版第一稿  \r\n", "note_date":"2020-02-29"},
+               "wiki_updates":[{"slug":"orbit", "tags":["轨道","orbit","力场","周期"],
+                                "markdown_body":"# 轨道\n\n初始页面 {{colib:raw-citation}}"}]}
+        first = self.mcp(win, "commit", **req)
+        new = self.mcp(mac, "commit", request_id="prior-edit", raw={
+            "title":"Orbit", "content":"# 原稿\n\n修订过的第二稿", "revision_of":first["raw_path"]})
+        bid = self.mcp(owner, "commit", bounty={"action":"open","title":"初值是否唯一？"})["bounty_id"]
+        self.bounty(win, bid, "claim")
+        answered = self.bounty(win, bid, "submit", message="需要补充边界条件。")["bounty"]
+        sid = answered["answers"]["threads"][0]["submission_id"]
+        accepted = self.bounty(owner, bid, "accept", submission_id=sid)["bounty"]
+        initial, initial_head = self.inventory(), self.head()
+        self.start_server(self.current)
+        self.assertEqual(self.version(),"0.7.1")
+        self.assertEqual(self.inventory(),initial)
+        self.assertEqual(self.head(),initial_head)
+        self.assertEqual(len(self.devices(win)["devices"]),2)
+        self.assertEqual(self.bounty(mac,bid)["bounty"]["answers"],accepted["answers"])
+        self.assertEqual(self.mcp(mac,"commit",**req),first)
+        self.assertEqual(self.current_app(mac,"list")["published"][0]["version"],2)
+        self.assertEqual(self.current_app(owner,"list")["published"],[])
+        self.call("/api/join", {"invite":private_invite})
+
+        proposal = self.mcp(win,"notes",action="prepare", operation="withdraw",target=new["raw_path"])
+        self.assertEqual(proposal["impact"]["pages"][0]["policy"],"hide")
+        private = self.mcp(win,"notes",action="prepare",request={"raw":{
+            "title":"尚未共享","content":"PRIVATE_MARKER_DO_NOT_PUBLISH"}})
+        self.assertEqual(self.head(),initial_head)
+        self.assertEqual(self.inventory(),initial)
+        self.start_server(self.current)
+        self.assertEqual(self.approve(mac,proposal)["operation"],"withdraw")
+        self.assertEqual(len(self.current_app(win,"list")["withdrawn"]),1)
+        self.assertEqual(self.mcp(win,"notes",action="status",request_ids=["prior-edit"])["statuses"]["prior-edit"],"withdrawn")
+        after, after_head = self.inventory(), self.head()
+        # Binary-only rollback must keep the live database, drafts, current
+        # head, active devices and personal archives intact.
+        self.start_server(old)
+        self.assertEqual(self.version(),"0.7.0")
+        self.assertEqual(self.inventory(),after)
+        self.assertEqual(self.head(),after_head)
+        self.assertEqual(self.mcp(win,"locate")["entries"],[])
+        self.assertEqual(len(self.devices(mac)["devices"]),2)
+        self.assertEqual(self.bounty(mac,bid)["bounty"]["answers"],accepted["answers"])
+        self.mcp(win,"read",targets=[first["raw_path"]],reject=True)
+        # A brand-new, independent note written during a rollback must survive.
+        other = self.mcp(owner,"commit",raw={"title":"Late","content":"# 迟到的新稿\n\n由另一位作者发布。"})
+        self.start_server(self.current)
+        self.assertEqual(self.current_app(mac,"list")["pending"][0]["id"],private["id"])
+        restored=self.mcp(mac,"notes",action="prepare",operation="restore",target=first["raw_path"])
+        self.assertEqual(self.approve(win,restored)["operation"],"restore")
+        now=self.inventory()
+        for path, text in initial.items():
+            self.assertEqual(now[path],text)
+        self.assertIn(Path(other["raw_path"]),now)
+        self.assertEqual(self.mcp(win,"locate",view="receipt",request_id="prior-edit")["receipt"],new)
+        self.assertFalse(any(b"PRIVATE_MARKER_DO_NOT_PUBLISH" in text for text in now.values()))
+        self.assertEqual(self.mcp(mac,"read",targets=[first["raw_path"]])["items"][0]["latest_raw"],new["raw_path"])
+        self.stop_server()
+        with sqlite3.connect(self.store/"state.db") as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(),("ok",))
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(),[])
+            self.assertEqual(db.execute("select count(*) from note_journal").fetchone(),(0,))
+        db.close()
+
     def test_devices_originals_receipts_and_bounty_decisions_survive_upgrade(self):
+        if self.version()=="0.7.0":
+            return self.notebook_upgrade()
         self.assertEqual(self.version(), "0.6.9")
         owner = self.add("owner", "--admin")
         win = self.add("writer")
@@ -86,7 +178,7 @@ class Upgrade(ServerCase):
         pending, old_review, body = reviewed("只完成了评阅的问题")
         before, initial_head = self.inventory(), self.head()
         self.start_server(self.current)
-        self.assertEqual(self.version(), "0.7.0")
+        self.assertIn(self.version(), ("0.7.0","0.7.1"))
         for device in [win, mac]:
             self.authorized(device)
             devices = self.devices(device)

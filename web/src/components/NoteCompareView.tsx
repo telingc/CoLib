@@ -50,6 +50,8 @@ interface NoteCompareViewProps {
   rawNotes: Map<string, RawResult>;
   requestRaw: (path: string) => void;
   onOpenExternal: (url: string) => void;
+  viewerId?: string;
+  onNotebook?: (entry: import("./notebook/types").NotebookEntry) => void;
   onAttachContext?: (label: string, text: string) => void;
 }
 
@@ -246,6 +248,8 @@ export function NoteCompareView({
   requestRaw,
   onOpenExternal,
   onAttachContext,
+  viewerId,
+  onNotebook,
 }: NoteCompareViewProps) {
   const { polished } = payload;
   const cited = payload.raw_sources?.length ? payload.raw_sources : (payload.raw_notes ?? []);
@@ -270,10 +274,12 @@ export function NoteCompareView({
   const showRaw = compare || tab === "raw";
   const showWiki = compare || tab === "polished";
   const raw = rawNotes.get(path);
-  const loadedRaw = payload.raw_notes?.find((note) => note.path === path) ?? raw?.note;
+  const loadedRaw = activeSource?.withdrawn
+    ? undefined
+    : (payload.raw_notes?.find((note) => note.path === path) ?? raw?.note);
   useEffect(() => {
-    if (showRaw && path && !loadedRaw && !raw) requestRaw(path);
-  }, [showRaw, path, loadedRaw, raw, requestRaw]);
+    if (showRaw && path && !activeSource?.withdrawn && !loadedRaw && !raw) requestRaw(path);
+  }, [showRaw, path, activeSource?.withdrawn, loadedRaw, raw, requestRaw]);
 
   const members = useMemo(() => new Map(payload.members?.map((m) => [m.id, m])), [payload.members]);
   const citations = useMemo(() => {
@@ -450,6 +456,37 @@ export function NoteCompareView({
           openBook={onOpenPdf}
           onOpenExternal={onOpenExternal}
           onAttachContext={onAttachContext}
+          manageRaw={
+            onNotebook &&
+            activeSource?.member_id === viewerId &&
+            activeSource?.path.startsWith("raw/")
+              ? () => onNotebook({ target: activeSource.path })
+              : undefined
+          }
+          editWiki={
+            onNotebook &&
+            polished?.base_sha &&
+            polished.slug &&
+            polished.path.startsWith("wiki/") &&
+            cited.length
+              ? () =>
+                  onNotebook({
+                    edit: {
+                      wiki_updates: [
+                        {
+                          slug: polished.slug!,
+                          tags: polished.tags,
+                          links: polished.links ?? [],
+                          sources: cited.map((s) => s.path),
+                          citations: polished.citations ?? [],
+                          base_sha: polished.base_sha,
+                          markdown_body: polished.markdown,
+                        },
+                      ],
+                    },
+                  })
+              : undefined
+          }
           downloadWiki={compare ? downloadWiki : undefined}
           downloadRaw={compare ? downloadRaw : undefined}
         />
@@ -535,7 +572,11 @@ export function NoteCompareView({
                 onOpenExternal={onOpenExternal}
                 toolbar={sourceChoice}
                 placeholder={
-                  raw?.error ? (
+                  activeSource.withdrawn ? (
+                    <p className="p-6 text-center text-sm leading-6 text-muted-foreground">
+                      作者已撤回这份原稿。共编页面和原有引用仍保留。
+                    </p>
+                  ) : raw?.error ? (
                     <div
                       role="alert"
                       className="flex h-full flex-col items-center justify-center gap-3 text-center text-sm text-destructive"

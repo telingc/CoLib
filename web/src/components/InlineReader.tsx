@@ -21,6 +21,7 @@ interface InlineReaderProps {
   revision?: Revisions;
   layout?: GraphLayout;
   books: BookSummary[];
+  onNotebook?: (entry: import("./notebook/types").NotebookEntry) => void;
   onAttachContext?: (label: string, text: string) => void;
   allowGaps?: boolean;
   preloaded?: InspectPayload | PdfViewPayload;
@@ -96,6 +97,7 @@ export function InlineReader({
   layout,
   books,
   onAttachContext,
+  onNotebook,
   allowGaps = true,
   preloaded,
   escapeToBack,
@@ -297,6 +299,8 @@ export function InlineReader({
         layout={layout}
         books={books}
         onAttachContext={onAttachContext}
+        viewerId={viewerId}
+        onNotebook={onNotebook}
         allowGaps={allowGaps}
         onSelectRelated={openRelated}
         place={place}

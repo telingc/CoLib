@@ -16,6 +16,9 @@ npm --prefix web run build
 npm --prefix web run test:ui
 npm --prefix web run test:review
 cargo build --locked
+npm --prefix web run test:notebook
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 npm --prefix web run test:transport
 python tests/bootstrap.py -v
@@ -25,10 +28,10 @@ npm --prefix web run test:windows
 cargo build --release --locked
 ```
 
-升级到 v0.7.0 前，另存一份已验证的 v0.6.9 可执行文件。运行以下命令会在临时目录用旧程序创建测试账号、两台设备、邀请、原稿和两条悬赏，再用新程序启动两次，核对历史内容、登录、旧回执以及采纳通知。全部数据由脚本生成，无需复制线上文件。
+升级到 v0.7.1 前，另存一份已验证的 v0.7.0 可执行文件。运行以下命令会在临时目录用旧程序创建测试账号、设备、邀请、笔记和修订。新程序检查旧回执和私有预览，测试撤回，再回退到旧程序新增一份投稿。最后切回新程序，检查草稿保留、恢复原稿、引用和新投稿。全部使用合成数据，无需复制线上文件。
 
 ```powershell
-python -B tests/upgrade.py --previous C:\staging\colib-0.6.9.exe --current target\release\colib.exe
+python -B tests/upgrade.py --previous C:\staging\colib-0.7.0.exe --current target\release\colib.exe
 ```
 
 Windows 演练和 CI 仅使用临时签名密钥。手动演练可双击 `scripts/Xavier-Lab.cmd`，它使用本地调试程序和系统 .NET Framework 编译器，启动回环服务、临时管理员看板和空白用户目录。演练版内置模拟旧版 v0.5.99，使用独立服务的签名包做真实升级。点「模拟下次登录」调用更新器。关闭安装器后点「结束并清理」，也可以在终端按 Ctrl+C。浏览器下载目录里的演练版 EXE 没有账号信息，结束后可删除。
@@ -66,6 +69,16 @@ Mac 安装器和 Windows 使用同一份已签名的 `client.zip` 和 `release.j
 3. 保留上一版二进制和安装包。暂停服务，按 [数据备份与恢复](SELF-HOST.md) 同步保存 SQLite、Git 资料库、PDF 原件与配置。将三件套放进 `$COLIB_DATA_DIR/client-release/`，两件套放进 `$COLIB_DATA_DIR/mac-release/`。切换二进制后重启。缺包或校验不匹配时相应平台回退到通用 ZIP。
 4. 核对公开 HTTPS 站点的 `/health`、`/join`、`/install/CoLib.zip`、`/install/CoLib-Setup.exe`、`/install/CoLib-Setup.pkg`、`/install/release.json` 与 `/install/client.zip`。确认摘要一致、未认证 MCP 被拒绝，保留既有用户和邀请。写入测试只在隔离环境运行。
 5. 如有问题先停止写入，还原二进制和上一组签名文件。v0.6.9 在首次启动时将原账号凭据登记为独立设备，v0.6.8 仅识别原凭据，无法识别后来新增的设备。已被移除的原凭据不能复用。保留当前数据库和新增设备记录，优先发布版本号更高的修正版。不要用旧备份覆盖已有新写入的数据库。v0.7.0 的多轮提交和原稿版本需要对应版本的服务端读取，回退旧程序前要先核对新增的悬赏讨论与修订记录。
+
+### 从 v0.7.1 回退到 v0.7.0
+
+- 切换前记录服务、Git HEAD、资料库工作区、活跃账号与设备、安装包和二进制摘要。保留上一版服务、同版三个 Windows 文件及两个 Mac 文件，数据库备份必须涵盖私有草稿、撤回副本、请求编号和回执。限制备份仅管理员可读。
+- 暂停服务后先核对 `SELECT count(*) FROM note_journal` 返回 0。若仍有记录，使用 v0.7.1 完成恢复并核对 Git，再回退。预览中的草稿不会阻止回退。
+- 回退时仅切回 v0.7.0 的二进制和整组安装包。沿用当前 `state.db`、资料库和 PDF，勿覆盖新写入。启动后检查健康接口、安装包摘要、Git 状态和既有设备登录。不要重置资料库或清理新增的表。
+- 回退期间 v0.7.0 不提供「我的笔记」，已有撤回内容仍从当前资料库移除。旧服务无法为已撤回的同名路径保留位置，期间避免重传相关笔记，恢复前核对同名冲突。自动更新器拒绝降级，已升级的成员临时使用旧服务的只读入口或旧版功能。恢复 v0.7.1 后重新打开看板，核对个人待确认项和已撤回清单。
+- `sync_pending` 表示服务器本地已有 Git 提交，远端尚未同步。先核对当前分支、工作区及远端状态，恢复网络或凭据后用正常的 Git 推送同步。避免重复提交或强推。
+
+### 成员自动更新
 
 Windows 通过当前用户启动目录的 `CoLib Update` 快捷方式运行 `~/.colib/updater/CoLib-Setup.exe --auto`。当天已成功检查时跳过。v0.6.8 起，已启用的账号也用当前用户的交互令牌注册 `CoLib Update <SID>`，首次在启用后 4 小时触发，此后每 4 小时运行一次 `--periodic`。该检查不受登录检查的每日去重限制，共用安装锁。无常驻进程，不需要管理员或用户口令。参见 [Windows 重复触发器](https://learn.microsoft.com/en-us/windows/win32/taskschd/repetitionpattern)。
 

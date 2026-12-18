@@ -4,6 +4,8 @@ import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextp
 import { ArrowUpCircle, Moon, RotateCcw, Sun, X } from "lucide-react";
 import { Popover } from "radix-ui";
 import { BoardActions } from "@/components/BoardActions";
+import { NotebookView } from "@/components/notebook/NotebookView";
+import type { NotebookEntry } from "@/components/notebook/types";
 import type { Notice } from "@/components/useBoardSync";
 import { useBoardSync } from "@/components/useBoardSync";
 import { AccountPanel } from "@/components/AccountPanel";
@@ -47,7 +49,7 @@ import {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type PanelMode = "overview" | "global" | "explore" | "reader" | "bounties" | "library";
+type PanelMode = "notebook" | "overview" | "global" | "explore" | "reader" | "bounties" | "library";
 interface BoardReader {
   target: ReaderTarget;
   preloaded?: InspectPayload | PdfViewPayload;
@@ -202,6 +204,8 @@ function ReceiptBar({
 export function PanelApp() {
   const [viewSession, setViewSession] = useState(0);
   const [initialQuery, setInitialQuery] = useState<string>();
+  const [notebookEntry, setNotebookEntry] = useState<NotebookEntry>();
+  const [followAgent, setFollowAgent] = useState(true);
   const [activeMode, setActiveMode] = useState<PanelMode>("overview");
   const [dashData, setDashData] = useState<DashboardData | null>(null);
   const [reader, setReader] = useState<BoardReader | null>(null);
@@ -334,7 +338,12 @@ export function PanelApp() {
             node.slug === dd.focus_slug || node.id === dd.focus_slug || node.path === dd.focus_slug,
         );
       setSelectedNodeId(focus ? focus.id : null);
-      if (dd.mode === "library" || dd.mode === "bounties") {
+      if (dd.mode === "notebook") {
+        setActiveBountyId(null);
+        setNotebookEntry({ draft_id: dd.draft_id, target: dd.notebook_target });
+        setViewSession((session) => session + 1);
+        setActiveMode("notebook");
+      } else if (dd.mode === "library" || dd.mode === "bounties") {
         setViewSession((session) => session + 1);
         setActiveMode(dd.mode);
       } else if (dd.mode === "explore") {
@@ -374,7 +383,8 @@ export function PanelApp() {
 
     app.ontoolresult = (result) => {
       if (disposed) return;
-      if (document.querySelector("[data-upload-window]")) return;
+      if (document.querySelector("[data-upload-window], [data-notebook-busy], [data-agent-paused]"))
+        return;
       if (result.structuredContent) {
         applyStructuredContent(result.structuredContent);
       }
@@ -565,6 +575,7 @@ export function PanelApp() {
 
   useEffect(() => {
     const labels = {
+      notebook: "我的笔记",
       global: "看板",
       overview: "看板",
       explore: "探索",
@@ -582,18 +593,28 @@ export function PanelApp() {
   // instead of forwarding arbitrary model input as a tool invocation.
   useAgentNavigation(!standalone && !!(dashData || reader), async (dest: Destination) => {
     const app = appRef.current;
-    if (!app || opening || posting.current || gapModalSlug) return false;
+    if (
+      !app ||
+      opening ||
+      posting.current ||
+      gapModalSlug ||
+      (activeMode === "notebook" && !followAgent)
+    )
+      return false;
     const { view, target, query, book_slug, page, bounty_id, focus_slug } = dest;
     const map = view === "global" || view === "pixel";
     const note = view === "note" || view === "raw";
     if ((note && !target) || (view === "pdf" && !book_slug && !query)) return false;
-    const args = map
-      ? { view, focus_slug }
-      : note
-        ? { view: "note", target, update_focus: false }
-        : view === "pdf"
-          ? { view, book_slug, query, page }
-          : { view, query, bounty_id };
+    const args =
+      view === "notebook"
+        ? { view, target, draft_id: dest.draft_id }
+        : map
+          ? { view, focus_slug }
+          : note
+            ? { view: "note", target, update_focus: false }
+            : view === "pdf"
+              ? { view, book_slug, query, page }
+              : { view, query, bounty_id };
     const attempt = ++navigation.current;
     setOpening(true);
     try {
@@ -607,6 +628,7 @@ export function PanelApp() {
         attempt !== navigation.current ||
         res.isError ||
         !data ||
+        document.querySelector("[data-agent-paused]") ||
         hasOpenEditor()
       )
         return false;
@@ -995,6 +1017,17 @@ export function PanelApp() {
   const downloadBook = (id: string) =>
     void sendUserAction(`请用 CoLib 下载脚本把书籍 \`${id}\` 下载到我本地。`);
 
+  const openNotebook = (entry?: NotebookEntry) => {
+    navigation.current++;
+    setOpening(false);
+    if (!reader) leaveBoard('[aria-label="我的笔记"]');
+    setNotebookEntry(entry);
+    setReader(null);
+    setActiveBountyId(null);
+    setViewSession((value) => value + 1);
+    setActiveMode("notebook");
+  };
+
   const renderReader = (
     initial: ReaderTarget,
     {
@@ -1015,6 +1048,7 @@ export function PanelApp() {
       layout={dashData ? layout : undefined}
       books={dashData?.books ?? []}
       onAttachContext={hostCaps.canUpdateModelContext ? attachModelContext : undefined}
+      onNotebook={live && activeData.viewer_id && !activeBountyId ? openNotebook : undefined}
       allowGaps={allowGaps && !!dashData}
       viewerId={activeData.viewer_id}
       key={board?.visit ?? JSON.stringify(initial)}
@@ -1154,6 +1188,27 @@ export function PanelApp() {
     live && appRef.current && activeData.viewer_id ? (
       <PdfUpload show={() => setUploadFor(activeData.viewer_id!)} />
     ) : undefined;
+  if (activeMode === "notebook" && appRef.current && activeData.viewer_id && !standalone) {
+    return (
+      <>
+        {feedback}
+        <NotebookView
+          key={activeData.viewer_id + "-" + viewSession}
+          viewer={activeData.viewer_id}
+          app={appRef.current}
+          initial={notebookEntry}
+          privateRev={sync.notebook?.rev}
+          sharedRev={activeData.revision?.board}
+          followAgent={followAgent}
+          toggleFollow={() => setFollowAgent((v) => !v)}
+          goHome={handleBackToHome}
+          refresh={sync.refresh}
+          ask={sendUserAction}
+          onPage={(slug) => void callDashboard({ view: "note", target: slug, update_focus: false })}
+        />
+      </>
+    );
+  }
   if (activeMode === "library") {
     return (
       <>
@@ -1323,6 +1378,7 @@ export function PanelApp() {
             {live && (
               <BoardActions
                 sync={sync}
+                notebook={() => openNotebook()}
                 open={(notice) => {
                   setOpenedNotice(notice.kind === "wiki" ? undefined : notice);
                   if (notice.kind === "wiki") {

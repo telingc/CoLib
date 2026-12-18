@@ -22,6 +22,7 @@ export interface Notice {
 }
 type Inbox = { cursor: string; unread: number; items: Notice[]; next?: string };
 interface Changes {
+  notebook?: { rev: number; pending: number };
   time_enabled?: boolean;
   time_paused?: boolean;
   release?: { version: string; unseen: boolean; client?: string; updated: boolean };
@@ -45,6 +46,7 @@ export function useBoardSync(
 ) {
   const current = useRef(board);
   const navigate = useRef(onFocus);
+  const [notebook, setNotebook] = useState<Changes["notebook"]>();
   const [inbox, setInbox] = useState(empty);
   const [offline, setOffline] = useState(false);
   const [counterPaused, setCounterPaused] = useState(false);
@@ -67,6 +69,7 @@ export function useBoardSync(
   const seenRequest = useRef(0);
   useLayoutEffect(() => {
     seenRequest.current++;
+    setNotebook(undefined);
     setUpdate(undefined);
     setRelease(undefined);
     setDismissed("");
@@ -145,6 +148,12 @@ export function useBoardSync(
           throw new Error("无法确认同步状态");
         }
         failures = 0;
+        if (delta.notebook)
+          setNotebook((old) =>
+            old?.rev === delta.notebook?.rev && old?.pending === delta.notebook?.pending
+              ? old
+              : delta.notebook,
+          );
         tracking = Boolean(delta.time_enabled);
         if (!tracking) tab = undefined;
         if (visibleTab || !tracking) setCounterPaused(Boolean(delta.time_paused));
@@ -284,6 +293,7 @@ export function useBoardSync(
   };
   return {
     inbox,
+    notebook,
     release: releaseInfo,
     counterPaused,
     trackTime: (value: boolean) => setTracking.current(value),

@@ -1,0 +1,299 @@
+// npm run test:notebook after the web build and cargo build. Real stdio
+// MCP, disposable SQLite/Git storage, no production credentials or network.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, mkdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { createInterface } from "node:readline";
+import { once } from "node:events";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { workspace } from "./panel-host.mjs";
+
+const binary = resolve(
+  process.env.COLIB_TEST_BINARY ||
+    fileURLToPath(
+      new URL(
+        "../../target/debug/colib" + (process.platform === "win32" ? ".exe" : ""),
+        import.meta.url,
+      ),
+    ),
+);
+
+function localService(t) {
+  const cwd = mkdtempSync(join(tmpdir(), "colib-notes-"));
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith("COLIB_")),
+  );
+  Object.assign(env, { COLIB_DATA_DIR: join(cwd, "data"), COLIB_GIT_AUTO_PUSH: "false" });
+  const options = { env, cwd, windowsHide: true };
+  execFileSync(binary, ["member", "add", "conway", "--admin"], options);
+  const child = spawn(binary, ["mcp-stdio", "--member", "conway"], options);
+  const pending = new Map();
+  let id = 0;
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const response = JSON.parse(line);
+    pending.get(response.id)?.(response.result);
+    pending.delete(response.id);
+  });
+  child.stderr.resume();
+  t.after(async () => {
+    if (child.exitCode === null) {
+      const stopped = once(child, "exit");
+      child.stdin.end();
+      await stopped;
+    }
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 4 });
+  });
+  return async (name, args = {}) => {
+    const key = ++id;
+    const result = new Promise((resolve) => pending.set(key, resolve));
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: key,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }) + "\n",
+    );
+    const reply = await result;
+    if (!reply || reply.isError || reply._meta) return reply;
+    return reply.structuredContent;
+  };
+}
+
+async function shot(page, label) {
+  const dir = process.env.COLIB_SCREEN_DIR;
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true });
+  await page.screenshot({ path: join(dir, label + ".png") });
+}
+
+async function start(t, width = 1280, mode = "global", theme = "light") {
+  const call = localService(t);
+  const result = await call("explore");
+  assert.equal(result.viewer_id, "conway", JSON.stringify(result?.content));
+  await call("app_devices", {
+    action: "seen",
+    version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url))).version,
+  });
+  const host = await workspace(t, { ...result, mode }, call, {
+    host: { webmcp: true, context: { theme }, scriptOnly: true },
+    viewport: { width, height: width < 500 ? 710 : 825 },
+    colorScheme: theme,
+  });
+  host.page.setDefaultTimeout(8000);
+  await host.button("我的笔记").waitFor();
+  return { ...host, call };
+}
+
+const raw = {
+  title: "镜像法",
+  content:
+    "# 镜像法\n\n## 为什么可以用镜像电荷？\n\n我原来以为，镜像电荷只是为了算得方便。重新看了一遍推导后，发现关键在于边界条件与唯一性。\n\n在接地平面的上半空间，电势为\n\n$$\\varphi=\\frac{q}{4\\pi\\varepsilon_0}\\left(\\frac{1}{r_+}-\\frac{1}{r_-}\\right).$$\n\n### 一个没有想透的问题\n\n圆反演能不能帮我理解球形导体的情形？",
+  note_date: "2025-10-21",
+};
+const wiki = {
+  slug: "mirror",
+  tags: ["镜像法", "电磁学", "唯一性定理", "边值问题"],
+  markdown_body:
+    "# 镜像法\n\n用区域外的虚拟电荷满足边界条件，借助唯一性定理确定区域内的解。\n\n{{colib:raw-citation}}",
+};
+
+test(
+  "Notebook · Agent opens a review, app edits, approves once, withdraws and restores the family",
+  { timeout: 60000 },
+  async (t) => {
+    const { call, frame, button, show, page, calls, notify, wake } = await start(t);
+    const draft = await call("notes", {
+      action: "prepare",
+      operation: "publish",
+      reason: "这篇有独立推导，还留下了一个关于圆反演的开放问题。",
+      request: { raw, wiki_updates: [wiki] },
+    });
+    assert.equal(draft.status, "pending", JSON.stringify(draft));
+    await wake();
+    await frame.getByTitle("我的笔记 · 有待确认内容").waitFor();
+    assert.equal((await show({ view: "notebook", draft_id: draft.id })).isError, false);
+    await button("确认发布").waitFor();
+    await frame.getByText("新建 Wiki", { exact: false }).first().waitFor();
+    await shot(page, "01-agent-review");
+    await button("编辑").click();
+    const input = frame.getByLabel("原稿正文");
+    await input.fill(raw.content + "\n\n我想补一个例子。");
+    assert.equal((await show({ view: "library" })).isError, true);
+    await notify(await call("explore"));
+    assert.ok((await input.inputValue()).includes("补一个例子"));
+    await button("保存并预览").click();
+    await button("确认发布").click();
+    await button("上传新版").waitFor();
+    const published = await call("notes", { action: "list" });
+    assert.equal(published.published.length, 1);
+    assert.equal(published.pending.length, 0);
+    const target = published.published[0].path;
+    assert.equal(calls.filter((c) => c.arguments.action === "confirm").length, 1);
+    await frame.getByText("我想补一个例子。", { exact: true }).waitFor();
+    await frame.locator('.nb-row[aria-current="true"]').first().waitFor();
+    await frame.locator(".nb-ink").first().waitFor();
+    await shot(page, "02-published");
+    await button("上传新版").click();
+    await input.fill(raw.content + "\n\n第二版补充了对球面边界的分析。");
+    await button("保存并预览").click();
+    await button("对照修改").click();
+    await frame.getByText("当前内容", { exact: true }).waitFor();
+    await button("确认发布新版").click();
+    await button("版本").click();
+    await button("以第 1 版新建修订").waitFor();
+    await shot(page, "03-history");
+    await button("以第 1 版新建修订").click();
+    assert.ok((await input.inputValue()).includes("补一个例子"));
+    await button("取消").click();
+    await button("放弃编辑").click();
+    await button("撤回").click();
+    await button("确认撤回").waitFor();
+    await frame.getByText("随原稿下架").waitFor();
+    assert.equal((await call("notes", { action: "list" })).published.length, 1);
+    await shot(page, "04-withdraw");
+    await button("取消撤回").click();
+    await button("撤回").waitFor();
+    assert.equal((await call("notes", { action: "list" })).pending.length, 0);
+    await button("撤回").click();
+    await button("确认撤回").click();
+    await button("恢复发布").waitFor();
+    assert.equal((await call("notes", { action: "list" })).withdrawn.length, 1);
+    await button("恢复发布").click();
+    await button("确认恢复发布").click();
+    await button("上传新版").waitFor();
+    assert.equal((await call("notes", { action: "get", target })).editions.length, 2);
+    await button("跟随 Agent").click();
+    assert.equal((await show({ view: "library" })).isError, true);
+    await button("跟随 Agent").click();
+    assert.equal((await show({ view: "notebook", target })).isError, false);
+    await button("版本").click();
+    await button("以第 1 版新建修订").waitFor();
+  },
+);
+
+test(
+  "Notebook · dark sidebar keeps local files offline until Save, handles discard and no overflow",
+  { timeout: 45000 },
+  async (t) => {
+    const { call, page, button, frame, show, calls, embedded } = await start(
+      t,
+      364,
+      "overview",
+      "dark",
+    );
+    await button("我的笔记").click();
+    await button("上传笔记").click();
+    await frame.getByLabel("选择原稿文件").setInputFiles({
+      name: "2025-10-21-mirror.md",
+      mimeType: "text/markdown",
+      buffer: Buffer.from(raw.content),
+    });
+    await frame.locator('input[type="date"][value="2025-10-21"]').waitFor();
+    await button("本地预览").click();
+    await frame.locator(".nb-ink math").first().waitFor();
+    assert.equal(calls.filter((c) => c.arguments.action === "prepare").length, 0);
+    assert.equal((await show({ view: "library" })).isError, true);
+    await button("继续编辑").click();
+    await shot(page, "05-dark-edit");
+    await button("保存并预览").click();
+    await button("确认发布").waitFor();
+    await shot(page, "06-dark-review");
+    assert.equal((await call("notes", { action: "list" })).published.length, 0);
+    assert.equal((await call("notes", { action: "list" })).pending.length, 1);
+    for (const width of [320, 350, 380, 500, 751, 768, 1024, 1480]) {
+      await page.setViewportSize({ width, height: 685 });
+      assert.ok(
+        await embedded.evaluate(() => {
+          const b = document.querySelector(".nb-actions").getBoundingClientRect();
+          return (
+            document.body.scrollWidth <= innerWidth &&
+            b.bottom <= innerHeight &&
+            b.right <= innerWidth
+          );
+        }),
+        "Overflow at " + width,
+      );
+    }
+    await page.setViewportSize({ width: 364, height: 710 });
+    await button("丢弃").click();
+    await button("确认丢弃").click();
+    await frame.getByText("没有需要确认的草稿", { exact: true }).first().waitFor();
+    const empty = await call("notes", { action: "list" });
+    assert.equal(empty.pending.length + empty.published.length + empty.withdrawn.length, 0);
+  },
+);
+
+test(
+  "Notebook · Edit a shared Wiki from the reader, then manage the exact original",
+  { timeout: 45000 },
+  async (t) => {
+    const { call, button, show, frame, page } = await start(t);
+    const published = await call("commit", { raw, wiki_updates: [wiki] });
+    assert.equal((await show({ view: "note", target: "mirror" })).isError, false);
+    await button("笔记详情与操作").click();
+    await button("补充 Wiki").click();
+    const body = frame.getByLabel("完整正文");
+    const add = "另一种理解来自球面边界上的对称性。";
+    await body.fill((await body.inputValue()) + "\n\n" + add);
+    await button("保存并预览").click();
+    await button("对照修改").click();
+    await frame.getByText(add, { exact: true }).waitFor();
+    await shot(page, "07-merge");
+    await button("确认发布").click();
+    await frame.getByText("已发布到共学库", { exact: true }).waitFor();
+    const shared = (await call("read", { targets: ["mirror"], with_sources: true })).items[0];
+    assert.ok(shared.markdown.includes(add));
+    assert.equal(shared.sources[0].markdown, raw.content);
+    assert.equal((await show({ view: "raw", target: published.raw_path })).isError, false);
+    await button("笔记详情与操作").click();
+    await button("管理我的原稿").click();
+    await button("上传新版").waitFor();
+    await button("引用").click();
+    await button("请 Agent 整理 Wiki").waitFor();
+  },
+);
+
+test(
+  "Notebook · an explicit shortlist publishes in study order and leaves all other items pending",
+  { timeout: 50000 },
+  async (t) => {
+    const { call, button, frame, calls, page } = await start(t, 960);
+    const ids = [];
+    for (const [title, n] of [
+      ["边界", 2],
+      ["电流", 1],
+      ["磁通", 3],
+    ]) {
+      const d = await call("notes", {
+        action: "prepare",
+        request: {
+          raw: { title, content: "关于" + title + "的独立思考", note_date: "2025-10-0" + n },
+        },
+      });
+      ids.push(d.id);
+    }
+    await button("我的笔记").click();
+    await button("待确认").click();
+    await button("批量核对").click();
+    assert.equal(await button("确认发布 0 篇").isDisabled(), true);
+    await frame.getByLabel("选择「边界」").check();
+    await frame.getByLabel("选择「电流」").check();
+    await button("确认发布 2 篇").waitFor();
+    await shot(page, "08-shortlist");
+    await button("确认发布 2 篇").click();
+    await frame.getByText("已发布 2 篇笔记", { exact: true }).waitFor();
+    const current = await call("notes", { action: "list" });
+    assert.deepEqual(
+      current.pending.map((d) => d.id),
+      [ids[2]],
+    );
+    assert.deepEqual(
+      calls.filter((c) => c.arguments.action === "confirm").map((c) => c.arguments.draft_id),
+      [ids[1], ids[0]],
+    );
+  },
+);

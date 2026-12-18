@@ -1,7 +1,7 @@
 ---
 name: colib-librarian
 description: >-
-  初始化 CoLib、全量上传历史笔记、按原始日期导入、修订原稿、核对手写转写稿、查库和看板。Use for CoLib shared study tasks, including onboarding, local workspace init, Markdown archiving,
+  初始化 CoLib、全量上传历史笔记、按原始日期导入、修订原稿、撤回和恢复发布、核对手写转写稿、查库和看板。Use for CoLib shared study tasks, including onboarding, local workspace init, Markdown archiving,
   Chinese Wiki merges, cited study questions, library PDFs, shared bounty reviews, program-managed note trees, dashboard navigation and pixel exploration.
 ---
 
@@ -15,7 +15,8 @@ description: >-
 | --- | --- |
 | 介绍 CoLib、首次接入、隐私、使用帮助 | 按 [成员使用手册](./references/agent-guide.md) 先说清用户关心的一件事，再给一个可尝试的例子。在线版本用 `locate(view="guide")`。不自动扫描或写库。 |
 | 初始化 CoLib | 当前笔记目录直接按 [本地测绘](./references/init-workflow.md) 建立或复用本机映射。简报篇数、日期范围和暂缓项，不投稿。 |
-| 按日期全量上传 | 自动完成缺少的本机映射。按 [投稿流程](./references/upload-transform.md) 汇总预览一次，确认后逐份提交 `raw.note_date`，从最早到最新，凭回执续传。 |
+| 按日期全量上传 | 自动完成缺少的本机映射。按 [投稿流程](./references/upload-transform.md) 在本机按内容筛选并说明理由，默认略过速记卡片。选中的稿件带 `raw.note_date`，按原日期依次准备私有待确认项，凭回执续传。 |
+| 管理、撤回或恢复 | `notes(action="list")` 查看本人范围。按[投稿流程](./references/upload-transform.md)准备撤回或恢复预览，展示给本人确认。无需管理员回滚。 |
 | 更新以前的笔记 | [修订原稿](./references/upload-transform.md) 先读最新版，展示差异。确认后带 `raw.revision_of` 另存一版，首稿与原日期保留。 |
 | 手写笔记转写与核对 | 按 [手写核对](./references/handwriting.md) 仅处理指定原件，标出疑点。用 `scripts/review.py` 准备本地对照页，或在对话逐页核对。核对和同意投稿分别确认。 |
 | 整理、投稿、合并、解题入库 | 按 [投稿流程](./references/upload-transform.md) 做隐私检查、定位、预览、确认、提交和回执核对。只要求整理时提供草稿即可。 |
@@ -26,10 +27,11 @@ description: >-
 
 ## 视图与权限
 
-仅当成员要看界面时导航。Codex 先查当前标签页是否提供 `show_colib`。可用时只调一次，例如 `show_colib(view="raw",target="已核对的 raw 路径")`、`show_colib(view="library",query="讲义")`、`show_colib(view="bounties",bounty_id="Q-012")`、`show_colib(view="pixel",focus_slug="electric-potential")`。若页面正在编辑或确认，保留原状。没有标签页或工具时按下表打开。查库、合并、验收、报告回执默认不打开任何界面。
+仅当成员要看界面时导航。Codex 先查当前标签页是否提供 `show_colib`。可用时只调一次，例如 `show_colib(view="raw",target="已核对的 raw 路径")`、`show_colib(view="library",query="讲义")`、`show_colib(view="bounties",bounty_id="Q-012")`、`show_colib(view="pixel",focus_slug="electric-potential")`。若页面正在编辑或确认，保留原状。没有标签页或工具时按下表打开。查库、分类和报告回执默认保持当前视图。准备了待确认稿时展示同一份预览，不在聊天里重复粘贴长文。
 
 | 需要看到的内容 | 调用示例 |
 | --- | --- |
+| 我的笔记、本人待确认稿 | `dashboard(view="notebook")`，已有标签页优先 `show_colib(view="notebook",draft_id="实际编号")` |
 | 伴随侧栏、动态和悬赏 | `dashboard(view="overview")` |
 | 指定 Wiki 与原稿 | `dashboard(view="note", target="electric-potential")` |
 | 图书馆或搜索讲义 | `dashboard(view="library", query="电磁学 讲义")`，浏览全部时省略 `query` |
@@ -49,5 +51,5 @@ Codex 优先使用 CoLib 的对话标签页与全局入口。Antigravity 可继�
 ## 每次操作的边界
 
 - 原始 Markdown 和 PDF 只读。先检查 `exclude_globs` 与 `transform.strip_tags`。命中隐私标记时停止该文件的处理，不把私密段落、绝对路径、Token 或凭据发给工具。
-- 明确要求初始化即授权新建当前根的本机映射。修改已有个人规则、共享库 `commit`、上传 PDF 分别确认范围。已确认的同一方案只执行一次。不得把一次授权延伸到其他文件。
+- 笔记或 Wiki 用 `notes(action="prepare")`，私有同步需要明确范围。本人在看板核对后才共享，不调用 `app_*` 或 `commit` 绕过确认。`commit` 留给悬赏。明确要求初始化即授权新建当前根的本机映射。修改已有个人规则、上传 PDF 分别确认范围。已确认的同一方案只执行一次。不得把一次授权延伸到其他文件。
 - 只根据工具回执说明结果。服务离线可产出本地草稿，明确标注待核对或未提交。工具超时先核对实际状态。

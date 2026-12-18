@@ -1,12 +1,8 @@
 // Run npm run build and npm run test:ui. Set CHROME_PATH to use another Chromium binary.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { before, after, test } from "node:test";
-import { chromium } from "playwright-core";
-
-const panel = readFileSync(new URL("../dist/panel.html", import.meta.url), "utf8");
-const pages = readFileSync(new URL("../dist/pages.html", import.meta.url), "utf8");
-const origin = "http://colib.test/";
+import { test } from "node:test";
+import { browser, origin, pages, panel, workspace } from "./panel-host.mjs";
 const members = ["xavier", "conway"].map((id) => ({
   id,
   display_name: id,
@@ -81,114 +77,6 @@ const note = (n) => ({
   },
 });
 const error = (text) => ({ isError: true, content: [{ type: "text", text }] });
-let browser;
-before(async () => {
-  browser = await chromium.launch(
-    process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" },
-  );
-});
-after(async () => browser?.close());
-
-async function workspace(t, initial, tool, options = {}) {
-  const { host = {}, ...browserOptions } = options;
-  const page = await browser.newPage({
-    viewport: { width: 1280, height: 850 },
-    reducedMotion: "reduce",
-    ...browserOptions,
-  });
-  page.setDefaultTimeout(5000);
-  const errors = [];
-  page.on("pageerror", (e) => errors.push(e.message));
-  t.after(async () => {
-    await page.close();
-    assert.deepEqual(errors, []);
-  });
-  const calls = [];
-  const ui = [];
-  const send = (message) =>
-    page.evaluate(
-      (msg) =>
-        document.querySelector("iframe").contentWindow.postMessage({ jsonrpc: "2.0", ...msg }, "*"),
-      message,
-    );
-  const notify = (structuredContent) =>
-    send({ method: "ui/notifications/tool-result", params: { content: [], structuredContent } });
-  if (host.webmcp) {
-    await page.addInitScript(() => {
-      Object.defineProperty(document, "modelContext", {
-        value: {
-          registerTool: (tool) => {
-            window[tool.name] = tool;
-          },
-          unregisterTool: (name) => {
-            delete window[name];
-          },
-        },
-      });
-    });
-  }
-  await page.route("**/*", (route) => {
-    const url = route.request().url();
-    if (url === origin)
-      return route.fulfill({
-        contentType: "text/html",
-        body: `<style>body{margin:0}iframe{border:0;width:100%;height:100%}</style><script>onmessage=e=>window.host(e.data)</script><iframe ${host.scriptOnly ? 'sandbox="allow-scripts"' : ""} src="/panel"></iframe>`,
-      });
-    if (url === origin + "panel")
-      return route.fulfill({
-        contentType: "text/html",
-        body: panel,
-        headers: {
-          "Content-Security-Policy":
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" +
-            (host.upload ? "; connect-src https://files.test" : ""),
-        },
-      });
-    if (host.upload && url === "https://files.test/api/upload/pdf") return host.upload(route);
-    return route.abort();
-  });
-  await page.exposeFunction("host", async ({ id, method, params }) => {
-    if (method === "ui/initialize") {
-      ui.push({ method, params });
-      return send({
-        id,
-        result: {
-          protocolVersion: params.protocolVersion,
-          hostInfo: { name: host.name || "test", version: "1" },
-          hostCapabilities: { serverTools: {}, ...host.capabilities },
-          hostContext: { theme: "light", ...host.context },
-        },
-      });
-    }
-    if (method === "ui/notifications/initialized") return initial ? notify(initial) : undefined;
-    if (id !== undefined && method?.startsWith("ui/")) {
-      ui.push({ method, params });
-      return send({ id, result: host.respond?.(method, params) || {} });
-    }
-    if (method !== "tools/call") return;
-    const { name, arguments: args } = params;
-    if (name === "app_focus")
-      return send({ id, result: { content: [], structuredContent: { rev: 0, changed: false } } });
-    calls.push(params);
-    const payload = await tool(name, args);
-    if (!payload) errors.push("Unexpected call to " + name);
-    return send({
-      id,
-      result:
-        payload?.isError || payload?._meta ? payload : { content: [], structuredContent: payload },
-    });
-  });
-  await page.goto(origin);
-  const frame = page.frameLocator("iframe");
-  const button = (name) => frame.getByRole("button", { name, exact: true });
-  const embedded = page.frames().find((f) => f.url() === origin + "panel");
-  const show = async (args) => {
-    await embedded.waitForFunction(() => window.show_colib);
-    return embedded.evaluate((args) => window.show_colib.execute(args), args);
-  };
-  const wake = () => embedded.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  return { page, frame, button, notify, calls, ui, send, show, wake, embedded };
-}
 
 test(
   "A resumed tab retries a failed initial read on its own bridge and accepts a late host result",
@@ -4067,7 +3955,7 @@ test("Obsidian callouts, display equations, table and footnotes stay in the same
 
 test("Account devices require preview and approval, remove individually, and distinguish release history", async (t) => {
   const live = liveHost();
-  const release = { version: "0.7.0", unseen: true, client: "0.6.9", updated: false };
+  const release = { version: "0.7.1", unseen: true, client: "0.6.9", updated: false };
   const devices = [
     { id: "one", platform: "Windows", current: true, version: "0.6.9", client: "Codex" },
     { id: "two", platform: "macOS", name: "MacBook", current: false },
@@ -4096,8 +3984,8 @@ test("Account devices require preview and approval, remove individually, and dis
     },
     { viewport: { width: 352, height: 635 }, colorScheme: "dark", host: { scriptOnly: true } },
   );
-  await frame.getByText("CoLib 看板已更新至 v0.7.0").waitFor();
-  for (const label of ["一道题，多种解法", "手写稿先核对", "笔记可以反复打磨"]) {
+  await frame.getByText("CoLib 看板已更新至 v0.7.1").waitFor();
+  for (const label of ["我的笔记", "发布前一起核对", "撤回和恢复"]) {
     await frame.getByText(label, { exact: true }).waitFor();
   }
   await button("知道了").click();
@@ -4141,10 +4029,10 @@ test("Account devices require preview and approval, remove individually, and dis
   );
   await button("关闭账号窗口").click();
   assert.equal(actions.filter((a) => a.action === "seen").length, 1);
-  release.client = "0.7.0";
+  release.client = "0.7.1";
   release.updated = true;
   await wake();
-  await frame.getByText("本机插件已更新至 v0.7.0").waitFor();
+  await frame.getByText("本机插件已更新至 v0.7.1").waitFor();
   await button("知道了").click();
 });
 

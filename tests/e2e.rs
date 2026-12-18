@@ -617,19 +617,21 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(xavier_tools.len(), 16);
+    assert_eq!(xavier_tools.len(), 18);
     for name in [
         "notifications",
         "app_sync",
         "app_seen",
         "app_upload",
         "app_devices",
+        "app_notes",
     ] {
         assert!(xavier_tools.contains(&name));
     }
     assert!(xavier_tools.contains(&"locate"));
     assert!(xavier_tools.contains(&"read"));
     assert!(xavier_tools.contains(&"commit"));
+    assert!(xavier_tools.contains(&"notes"));
     assert!(xavier_tools.contains(&"dashboard"));
     assert!(xavier_tools.contains(&"explore"));
     assert!(xavier_tools.contains(&"app_raw_note"));
@@ -650,7 +652,7 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .json()
         .await
         .unwrap();
-    assert_eq!(admin_tools["result"]["tools"].as_array().unwrap().len(), 18);
+    assert_eq!(admin_tools["result"]["tools"].as_array().unwrap().len(), 20);
     assert!(!xavier_tools.contains(&"app_invite"));
 
     // 3. Commit raw + flat 5-field YAML wiki page + bounty as @xavier
@@ -1747,7 +1749,7 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
     .await
     .unwrap();
     let tools = list_reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 18);
+    assert_eq!(tools.len(), 20);
 
     let dash_reply = process_stdio_line(
         &service,
@@ -1823,8 +1825,21 @@ async fn test_skill_example_and_commit_preflight() {
         .split("```")
         .next()
         .unwrap();
-    let request: Value = serde_json::from_str(example).unwrap();
+    let proposal: Value = serde_json::from_str(example).unwrap();
+    let request = proposal["request"].clone();
     let service = CoreService::new(Arc::new(cfg), db, prompts);
+    // Exercise the exact outer example via MCP, then the shared inner contract
+    // against each validation error. A preview must not create a vault file.
+    assert_eq!(proposal["action"], "prepare");
+    let rpc = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+        "name":"notes","arguments":proposal}});
+    let preview = process_stdio_line(&service, &member, &rpc.to_string())
+        .await
+        .unwrap();
+    let pending = &preview["result"]["structuredContent"];
+    assert_eq!(pending["status"], "pending", "{pending}");
+    assert_eq!(pending["impact"]["pages"][0]["slug"], "potential-reference");
+    assert!(pending.get("guard").is_none());
     let vault = &service.config.vault_dir;
     let wiki = vault.join("wiki/potential-reference.md");
 

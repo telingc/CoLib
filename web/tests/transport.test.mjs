@@ -258,6 +258,9 @@ test("Saved Codex thread panels and fresh global tabs share the current bundle",
       "0.6.5",
       "0.6.6",
       "0.6.7",
+      "0.6.8",
+      "0.6.9",
+      "0.7.0",
     ];
     for (const uri of [
       "ui://colib/panel.html",

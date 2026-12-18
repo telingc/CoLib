@@ -49,6 +49,45 @@ class Workspace(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         return json.loads(run.stdout)
 
+    def test_local_shortlist_keeps_short_questions_and_holds_flashcards(self):
+        set_file(self.root / "速记小卡片/2020-02-29-通量.md", "# 通量\n面积分的定义")
+        set_file(self.root / "2020-02-29-公式.md", "电势::功与电荷之比")
+        set_file(self.root / "2020-02-29-猜想.md", "我想知道圆反演能否解释镜像电荷。")
+        set_file(self.root / "2020-02-29-演算.md", "假设平面接地，因此边界条件可以写成零电势。")
+        set_file(self.root / "2020-03-01-模板.md", "# 公式\n$$x=1$$")
+        self.inspect("--init")
+        report = self.journal("--plan")
+        self.assertEqual(report["selection"], {"hold": 2, "consider": 2, "review": 1})
+        self.assertNotIn("圆反演", json.dumps(report, ensure_ascii=False))
+        candidates = {row["path"]: row for row in report["plan"]}
+        idea = candidates["2020-02-29-猜想.md"]["selection"]
+        self.assertIn("brief", idea["signals"])
+        self.assertEqual(idea["suggestion"], "consider")
+        card = candidates["2020-02-29-公式.md"]
+        args = ["--begin", card["path"], "--sha256", card["sha256"]]
+        self.journal(*args, fail=True)
+        saved = self.journal(*args, "--include-card")
+        self.assertEqual(saved["state"], "prepared")
+
+    def test_withdrawal_blocks_automatic_reimport_and_scope_cannot_be_crossed(self):
+        source = self.root / "2020-02-29-轨道.md"
+        set_file(source, "我发现轨道可由这个反例说明。")
+        self.inspect("--init")
+        item = self.journal("--plan")["plan"][0]
+        begin = ["--begin", item["path"], "--sha256", item["sha256"]]
+        key = self.journal(*begin)["request_id"]
+        raw = "raw/yukawa/2020/2020-02-29-orbit.md"
+        self.journal("--finish", key, "--raw-path", raw)
+        self.journal("--withdrawn", key, scope="xavier." + "b"*24, fail=True)
+        self.journal("--withdrawn", key, "--withdrawn", "missing", fail=True)
+        self.assertEqual(self.journal("--plan")["progress"], {"saved": 1})
+        self.journal("--withdrawn", key)
+        self.assertEqual(self.journal("--plan")["progress"], {"withdrawn": 1})
+        self.assertEqual(self.journal(*begin)["state"], "withdrawn")
+        self.journal("--finish", key, "--raw-path", raw, fail=True)
+        self.journal("--restored", key)
+        self.assertEqual(self.journal("--plan")["progress"], {"saved": 1})
+
     def test_local_receipt_is_scoped_to_site_member_and_root_and_tracks_revisions(self):
         path = self.root / "课程/2020-02-29-电势.md"
         text = "# 原推导\n" + "local-only-detail"

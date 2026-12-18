@@ -111,6 +111,36 @@ PREFLIGHT = {
 }
 
 
+# Suggestions for the member's local shortlist only. Never send excerpts, infer
+# quality from length alone, or turn the shortlist into a publication preset.
+CARD_PATH = re.compile(r"(?:速记|闪卡|记忆卡|小卡片|单词卡|(?:^|[/_. -])(?:flash[-_ ]?cards?|anki|quick[-_ ]?notes?)(?:[/_. -]|$))", re.I)
+CARD_BODY = re.compile(r"(?im)^(?:deck|anki|flashcard|card_type)\s*:|(?:^|\s)#(?:flashcard|anki|速记)\b|\{\{c\d+::|(?:^|\n)[^\n]{1,90}::[^\n]{1,160}$")
+VOICE = re.compile(r"我(?:发现|认为|猜|想|觉得|原来|起初|试|还没|曾|不确定|理解|意识|的理解|的问题|的推导)|换个角度|直觉上|有没有可能|能否|为什么|是否可以|反例|猜想|I (?:think|wonder|noticed|suspect|realized|tried)\b", re.I)
+REASONING = re.compile(r"因此|所以|从而|代入|由此|假设|注意到|可得|这意味着|推导|于是|边界条件|证明|because|therefore|hence|suppose", re.I)
+
+
+def selection_hint(origin, text):
+    sample = text[:32768]
+    card = CARD_PATH.search(origin) or CARD_BODY.search(sample)
+    narration = re.sub(r"(?ms)\A---\r?\n.*?^---\s*$|^\x60{3}.*?^\x60{3}[^\n]*|\$\$.*?\$\$|^#[^\n]*", "", sample)
+    signals = []
+    if card:
+        signals.append("quick_card")
+    if VOICE.search(narration):
+        signals.append("personal_question_or_view")
+    if len(REASONING.findall(narration)) >= 2:
+        signals.append("reasoning")
+    if len(re.findall(r"[\w\u3400-\u9fff]", narration)) < 45:
+        signals.append("brief")
+    if card:
+        suggestion = "hold"
+    elif "personal_question_or_view" in signals or "reasoning" in signals:
+        suggestion = "consider"
+    else:
+        suggestion = "review"
+    return {"suggestion": suggestion, "signals": signals}
+
+
 def normalized(path):
     return os.path.normcase(str(path.resolve())).replace("\\", "/")
 
@@ -261,7 +291,8 @@ def inventory(root, profile, include_plan=False, focus=None):
             if "date_issue" in day:
                 flags.append(day["date_issue"])
             add("source_candidate", path=rel, format=suffix, syntax=hints, flags=flags, **day)
-            plan.append({"path": rel, "sha256": sha256(raw).hexdigest(), "flags": flags, **day})
+            plan.append({"path": rel, "sha256": sha256(raw).hexdigest(), "flags": flags,
+                         "selection": selection_hint(origin, text), **day})
     plan.sort(key=lambda item: (item.get("note_date", "z"), item["path"]))
     seen = {}
     for item in plan:
@@ -281,6 +312,7 @@ def inventory(root, profile, include_plan=False, focus=None):
     result = {"profile_key": profile_key(base), "existing_version": profile.get("version"),
               "limited": limited, "counts": dict(counts), "examples": dict(groups),
               "preflight": dict(preflight),
+              "selection": dict(Counter(p["selection"]["suggestion"] for p in plan if not p["flags"])),
               "dates": {"ready": len(ready), "held": len(plan) - len(ready), "issues": dict(issues),
                         "first": ready[0] if ready else None, "last": ready[-1] if ready else None,
                         "months": dict(Counter(day[:7] for day in ready))}}
@@ -370,6 +402,8 @@ def progress(item, last):
     if last is None:
         return {"state": "held" if item["flags"] else "new"}
     info = {"request_id": last["request_id"], "note_date": last["day"]}
+    if last["status"] == "withdrawn":
+        return {**info, "state": "withdrawn", "raw_path": last["raw_path"]}
     if last["status"] == "pending":
         info["state"] = "pending"
         info["source_changed"] = last["digest"] != item["sha256"]
@@ -392,14 +426,14 @@ def show_progress(path, plan, relative):
         with closing(open_history(path)) as db:
             for row in db.execute("SELECT * FROM imports WHERE status != 'failed' ORDER BY rowid"):
                 latest[row["source"]] = row
-                if row["status"] == "saved":
+                if row["status"] in {"saved", "withdrawn"}:
                     same[(row["digest"], row["day"])] = row
     for item in plan:
         source = (relative / item["path"]).as_posix()
         row = latest.get(source)
         other = same.get((item["sha256"], item.get("note_date")))
         item["import"] = progress(item, row or other)
-        if row is None and other:
+        if row is None and other and other["status"] != "withdrawn":
             item["import"]["state"] = "possible_copy"
     return dict(Counter(item["import"]["state"] for item in plan))
 
@@ -414,11 +448,15 @@ def begin_import(db, args, item, source):
     previous = db.execute("""SELECT * FROM imports WHERE source=? AND status != 'failed'
                              ORDER BY rowid DESC LIMIT 1""", (source,)).fetchone()
     if previous is None and not (args.as_new or args.revision_of):
-        other = db.execute("""SELECT * FROM imports WHERE digest=? AND day=? AND status='saved'
+        other = db.execute("""SELECT * FROM imports WHERE digest=? AND day=? AND status IN ('saved','withdrawn')
                               ORDER BY rowid DESC LIMIT 1""", (item["sha256"],item["note_date"])).fetchone()
+        if other and other["status"] == "withdrawn":
+            return progress(item, other)
         if other:
             return {**progress(item, other), "state":"possible_copy"}
     info = progress(item, previous)
+    if info["state"] == "withdrawn" and not args.as_new:
+        return info
     if info["state"] in {"saved", "pending"}:
         return info
     if info["state"] == "check_date" and not args.as_new:
@@ -448,7 +486,7 @@ def finish_import(db, args, who):
         raise ValueError("提交号格式无效。")
     if any(not re.fullmatch(r"wiki/[\w-]+\.md", name) for name in args.wiki_path):
         raise ValueError("请仅记录回执中的扁平 Wiki 路径。")
-    if row["status"] == "failed" or (row["status"] == "saved" and row["raw_path"] != args.raw_path):
+    if row["status"] in {"failed", "withdrawn"} or (row["status"] == "saved" and row["raw_path"] != args.raw_path):
         raise ValueError("与现有回执冲突，请核对请求编号。")
     if row["parent"]:
         base = row["parent"][:-3]
@@ -479,6 +517,8 @@ def update_history(args, root, profile):
             raise ValueError("未找到可投稿的源文件，请核对相对路径与排除项。")
         if plan[0]["flags"] or plan[0]["sha256"] != args.sha256:
             raise ValueError("源文件有暂缓项或已经变化，请重新预览。")
+        if plan[0]["selection"]["suggestion"] == "hold" and not args.include_card:
+            raise ValueError("疑似速记卡片，默认跳过。仅在本人点名选择这篇时使用 --include-card。")
         if args.revision_of:
             check_raw(args.revision_of, who, plan[0]["note_date"])
     elif not path.exists():
@@ -488,6 +528,17 @@ def update_history(args, root, profile):
         if args.begin:
             source = (root.relative_to(base) / focus).as_posix()
             return begin_import(db, args, plan[0], source)
+        if args.withdrawn or args.restored:
+            ids = args.withdrawn or args.restored
+            if len(ids) > 100:
+                raise ValueError("单次最多核对 100 项。")
+            state = "withdrawn" if args.withdrawn else "saved"
+            for request in ids:
+                row = db.execute("SELECT status,raw_path FROM imports WHERE request_id=?", (request,)).fetchone()
+                if row is None or row["status"] == "failed" or (args.restored and not row["raw_path"]):
+                    raise ValueError("请提供本机记录对应的确切服务端回执。")
+                db.execute("UPDATE imports SET status=? WHERE request_id=?", (state,request))
+            return {"state": state, "count": len(set(ids))}
         return finish_import(db, args, who)
 
 
@@ -504,6 +555,9 @@ def main():
     actions.add_argument("--begin", metavar="PATH", help="Prepare a single previewed file, paired with --sha256")
     actions.add_argument("--finish", metavar="REQUEST", help="Record an actual receipt, paired with --raw-path")
     actions.add_argument("--failed", metavar="REQUEST", help="Retire a definitively failed pending request")
+    actions.add_argument("--withdrawn", metavar="REQUEST", action="append", help="Mark a verified withdrawn receipt locally, repeatable")
+    actions.add_argument("--restored", metavar="REQUEST", action="append", help="Mark a restored receipt only after server verification")
+    parser.add_argument("--include-card", action="store_true", help="The author explicitly selected this particular quick card")
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--revision-of", help="Verified latest original for a revision")
     choice.add_argument("--as-new", action="store_true", help="Author confirmed this is an independent original")
@@ -518,7 +572,7 @@ def main():
         raise ValueError("请选择真实笔记根目录。")
     root = args.root.resolve()
     profile = profile_for(root, args.state_dir)
-    if args.begin or args.finish or args.failed:
+    if args.begin or args.finish or args.failed or args.withdrawn or args.restored:
         if args.init or args.plan or (args.begin and not args.sha256) or (args.finish and not args.raw_path):
             parser.error("Separate import actions from init/plan and give the matching preview or receipt")
         print(json.dumps(update_history(args, root, profile)))

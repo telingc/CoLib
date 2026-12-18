@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Bell, CheckCheck, RefreshCw, WifiOff } from "lucide-react";
+import { NotebookText, Bell, CheckCheck, RefreshCw, WifiOff } from "lucide-react";
 import { Popover } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -42,7 +42,15 @@ function EarlierNotices({ load }: { load: BoardSync["loadEarlier"] }) {
   );
 }
 
-export function BoardActions({ sync, open }: { sync: BoardSync; open: (notice: Notice) => void }) {
+export function BoardActions({
+  sync,
+  open,
+  notebook,
+}: {
+  sync: BoardSync;
+  open: (notice: Notice) => void;
+  notebook: () => void;
+}) {
   const { inbox, busy, offline, refresh, mark } = sync;
   const label = offline ? "同步中断，点击重试" : busy ? "正在刷新看板" : "刷新看板";
   const bell = inbox.unread ? "我的通知，" + inbox.unread + " 条未读" : "我的通知";
@@ -61,6 +69,22 @@ export function BoardActions({ sync, open }: { sync: BoardSync; open: (notice: N
           <WifiOff />
         ) : (
           <RefreshCw className={cn(busy && "motion-safe:animate-spin")} />
+        )}
+      </Button>
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        className="relative text-muted-foreground"
+        title={sync.notebook?.pending ? "我的笔记 · 有待确认内容" : "我的笔记"}
+        aria-label="我的笔记"
+        onClick={notebook}
+      >
+        <NotebookText />
+        {!!sync.notebook?.pending && (
+          <span
+            aria-hidden
+            className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-[var(--color-text-info,#5884cd)] ring-2 ring-background"
+          />
         )}
       </Button>
       <Popover.Root>

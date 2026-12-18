@@ -73,6 +73,13 @@ impl CoreService {
         if let Some((path, day, previous)) = self.db.raw_receipt(member, &fingerprint)? {
             let full = safe_vault_path(root, &path)?;
             let text = render(&day);
+            ensure!(
+                !self.db.is_withdrawn(&path)?,
+                super::reject(
+                    "note_withdrawn",
+                    "这份原稿已撤回。如需重新分享，请在「我的笔记」中恢复发布。"
+                )
+            );
             if path.starts_with(&format!("raw/{member}/"))
                 && fs::read_to_string(&full).is_ok_and(|s| s == text)
             {
@@ -108,7 +115,9 @@ impl CoreService {
         loop {
             let full = safe_vault_path(root, &path)?;
             let reused = full.exists();
-            if !reused || fs::read_to_string(&full)? == text {
+            if (!reused && !self.db.is_withdrawn(&path)?)
+                || (reused && fs::read_to_string(&full)? == text)
+            {
                 return Ok(RawArchive {
                     revision: None,
                     path,

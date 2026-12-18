@@ -1,9 +1,20 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 
-const views = ["overview", "global", "pixel", "library", "bounties", "note", "raw", "pdf"] as const;
+const views = [
+  "overview",
+  "global",
+  "pixel",
+  "library",
+  "bounties",
+  "note",
+  "raw",
+  "pdf",
+  "notebook",
+] as const;
 export interface Destination {
   view: (typeof views)[number];
   target?: string;
+  draft_id?: string;
   focus_slug?: string;
   book_slug?: string;
   bounty_id?: string;
@@ -12,7 +23,7 @@ export interface Destination {
 }
 const name = "show_colib";
 const description =
-  "按用户要求在当前 CoLib 标签页展示内容。可定位概念、切换地图、查看笔记或原稿、打开馆藏、指定 PDF 页或悬赏详情。只导航，不改变库或消息已读状态。";
+  "按用户要求在当前 CoLib 标签页展示内容。可定位概念、切换地图、查看笔记或原稿、定位我的笔记或待确认的 draft_id、打开馆藏、指定 PDF 页或悬赏详情。只导航，不改变库或消息已读状态。";
 const inputSchema = {
   type: "object",
   required: ["view"],
@@ -21,6 +32,7 @@ const inputSchema = {
     view: { type: "string", enum: views },
     target: { type: "string", description: "Wiki slug、Wiki 路径或 raw 原稿路径" },
     query: { type: "string", description: "馆藏或悬赏关键词" },
+    draft_id: { type: "string", description: "仅用于 notebook 的本人待确认项" },
     focus_slug: { type: "string", description: "图谱或探索地图的节点 slug" },
     bounty_id: { type: "string" },
     book_slug: { type: "string" },
@@ -65,6 +77,8 @@ export function useAgentNavigation(
         let text: string,
           ok = false;
         if (controller.signal.aborted || !views.includes(dest?.view)) text = "展示请求无效";
+        else if (document.querySelector("[data-agent-paused]"))
+          text = "成员已暂停跟随 Agent，请保留当前页面。";
         else if (hasOpenEditor()) text = "当前有编辑或确认窗口，请等成员完成操作后再展示。";
         else {
           try {

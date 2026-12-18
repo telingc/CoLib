@@ -1,5 +1,14 @@
 import { useRef, useState } from "react";
-import { ArrowUpRight, BookOpen, ChevronDown, Download, Ellipsis, Sparkles } from "lucide-react";
+import {
+  FilePenLine,
+  NotebookText,
+  ArrowUpRight,
+  BookOpen,
+  ChevronDown,
+  Download,
+  Ellipsis,
+  Sparkles,
+} from "lucide-react";
 import { Popover } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { memberInk } from "@/lib/memberColors";
@@ -136,6 +145,8 @@ interface NoteMenuProps {
   onRelated: (node: DashboardGraphNode) => void;
   onAttachContext?: (label: string, text: string) => void;
   onOpenExternal: (url: string) => void;
+  manageRaw?: () => void;
+  editWiki?: () => void;
   downloadWiki?: () => void;
   downloadRaw?: () => void;
 }
@@ -152,6 +163,8 @@ export function NoteMenu({
   onRelated,
   onAttachContext,
   onOpenExternal,
+  manageRaw,
+  editWiki,
   downloadWiki,
   downloadRaw,
 }: NoteMenuProps) {
@@ -261,8 +274,38 @@ export function NoteMenu({
                 </div>
               </div>
             )}
-            {(downloadWiki || downloadRaw || (onAttachContext && current)) && (
+            {(manageRaw ||
+              editWiki ||
+              downloadWiki ||
+              downloadRaw ||
+              (onAttachContext && current)) && (
               <div className="flex flex-col items-stretch pt-1.5">
+                {manageRaw && (
+                  <Popover.Close asChild>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="justify-start text-[13px]"
+                      onClick={manageRaw}
+                    >
+                      <NotebookText />
+                      管理我的原稿
+                    </Button>
+                  </Popover.Close>
+                )}
+                {editWiki && (
+                  <Popover.Close asChild>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="justify-start text-[13px]"
+                      onClick={editWiki}
+                    >
+                      <FilePenLine />
+                      补充 Wiki
+                    </Button>
+                  </Popover.Close>
+                )}
                 {downloadWiki && (
                   <Popover.Close asChild>
                     <Button
