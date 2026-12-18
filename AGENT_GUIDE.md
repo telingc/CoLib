@@ -22,7 +22,7 @@
 | 初始化 | 初始化 CoLib | 以当前笔记目录为根，创建或复用本机映射，汇报日期范围，不投稿 |
 | 导入旧笔记 | 按原笔记日期全量上传到 CoLib | 缺少映射时自动初始化。预览一次，确认后从早到晚逐篇提交 `raw.note_date` |
 | 看今天的进展 | 在标签页打开共学看板 | 已有标签页优先 `show_colib(view="global")`，新开用 `explore()`。紧凑视图用 `dashboard()` |
-| 只查看通知 | 我发的悬赏有结果吗 | `notifications()` 读取本人的消息，不改变未读状态。Dot 接通相同工具后也可这样问 |
+| 只查看通知 | 我发的悬赏有结果吗 | `notifications()` 读本人未读消息，`unread_only=false` 包含已读。要继续查找，将返回的 `next` 传给 `after`，保持相同筛选条件。读取不改变未读状态。Dot 接通相同工具后也可这样问 |
 | 逛地图 | 带我在地图找电势 | 先查准 slug，再 `explore(view="pixel", focus_slug="electric-potential")`。只逛地图就省略 slug |
 | 查一个概念 | 对比两种电势零点的选法，给出处 | `locate(queries=["电势零点","参考电势","potential reference"])`，再 `read(targets=["实际slug"], pin_to_panel=false)` |
 | 看书或讲义 | 找电磁学讲义，打开第 12 页 | `locate(view="books", queries=["电磁学 讲义"])` 核对书目 ID，再 `dashboard(view="pdf", book_slug="实际ID", page=12)` |

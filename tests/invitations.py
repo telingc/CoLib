@@ -101,6 +101,21 @@ class ServerCase(unittest.TestCase):
         self.assertTrue(link.startswith(self.url + "/join#clj_" + name + "_"))
         return link.split("#")[1]
 
+    def mcp(self, token, tool, *, reject=False, **args):
+        data, _ = self.call(
+            "/mcp",
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": tool, "arguments": args},
+            },
+            Authorization="Bearer " + token,
+        )
+        reply = json.loads(data)["result"]
+        self.assertEqual(bool(reply.get("isError")), reject, reply.get("content"))
+        return reply.get("structuredContent") if reject else reply["structuredContent"]
+
     def rpc(self, token, action, member=None, **extra):
         args = {"action": action, **extra}
         if member:
@@ -427,6 +442,47 @@ class Invitations(ServerCase):
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(),[])
         finally:
             db.close()
+
+    def test_earlier_notices_are_private_paged_and_read_only(self):
+        token = self.add("many_notices")
+        other = self.add("notice_other", "--admin")
+        with sqlite3.connect(self.store / "state.db") as db:
+            db.executemany(
+                "INSERT INTO inbox(member_id,actor_id,kind,target,title,created_at,seen,event) "
+                "VALUES('many_notices','peer','wiki','page',?,'2025-01-01',?,?)",
+                [(str(i), i % 2, str(i)) for i in range(85)],
+            )
+        db.close()
+        unread = self.mcp(token, "notifications")
+        self.assertEqual(unread["unread"], 43)
+        self.assertEqual(len(unread["items"]), 40)
+        tail = self.mcp(token, "notifications", after=unread["next"])
+        self.assertEqual([n["title"] for n in tail["items"]], ["4", "2", "0"])
+        self.assertNotIn("next", tail)
+        foreign = self.mcp(other, "notifications", after=unread["next"], unread_only=False)
+        self.assertEqual(foreign["items"], [])
+        for bad in ["", "-1", "2-10", "0-0", "1-abc", None, []]:
+            self.mcp(token, "notifications", after=bad, reject=True)
+
+        board = self.mcp(token, "app_sync")
+        page = board["inbox"]
+        self.assertEqual(page["cursor"], unread["cursor"])
+        messages = page["items"].copy()
+        while page.get("next"):
+            page = self.mcp(token, "notifications", after=page["next"], unread_only=False)
+            self.assertEqual(unread["cursor"], page["cursor"])
+            messages.extend(page["items"])
+            self.assertLessEqual(len(messages), 85)
+        expected = [*range(84, -1, -2), *range(83, -1, -2)]
+        self.assertEqual([int(n["title"]) for n in messages], expected)
+        unchanged = self.mcp(token, "app_sync", since=board["revision"], inbox_cursor=unread["cursor"])["inbox"]
+        self.assertNotIn("items", unchanged)
+        self.assertEqual(unchanged["unread"], 43)
+        marked = self.mcp(token, "app_seen", id=messages[0]["id"], through=True)
+        self.assertEqual(marked["unread"], 0)
+        earlier = self.mcp(token, "notifications", after=marked["next"], unread_only=False)
+        self.assertEqual(earlier["items"][0]["title"], "44")
+        self.assertEqual(self.mcp(token, "notifications")["items"], [])
 
     def test_visible_time_opt_in_is_private_and_never_updates_the_board(self):
         token = self.add("online_test")

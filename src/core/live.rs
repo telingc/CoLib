@@ -27,6 +27,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
             UNIQUE(member_id,event,kind,target)
          );
          CREATE INDEX IF NOT EXISTS inbox_member ON inbox(member_id,id DESC);
+         CREATE INDEX IF NOT EXISTS inbox_read_order ON inbox(member_id,seen,id DESC);
          CREATE TABLE IF NOT EXISTS opened_acceptances (
             notice_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE
          );
@@ -85,6 +86,8 @@ pub struct Inbox {
     pub unread: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub items: Option<Vec<Notice>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 impl Db {
@@ -233,35 +236,73 @@ impl Db {
     }
 
     pub fn inbox(&self, member: &str, since: Option<&str>, only_unread: bool) -> Result<Inbox> {
+        self.inbox_page(member, since, only_unread, None)
+    }
+
+    /// Continue in the same unread-first order used by the bell. The seek
+    /// key is not an authorization capability. Every query is member-scoped.
+    pub fn inbox_page(
+        &self,
+        member: &str,
+        since: Option<&str>,
+        only_unread: bool,
+        after: Option<&str>,
+    ) -> Result<Inbox> {
+        const SIZE: usize = 40;
+        let (seen, before) = match after {
+            None => (false, i64::MAX),
+            Some(key) => {
+                let (group, id) = key.split_once('-').unwrap_or_default();
+                let before = id.parse::<i64>().unwrap_or_default();
+                ensure!(matches!(group, "0" | "1") && before > 0, "无效的通知页码");
+                (group == "1", before)
+            }
+        };
         let conn = self.conn.lock().unwrap();
-        let (last,unread):(i64,i64)=conn.query_row(
-            "SELECT COALESCE(MAX(id),0),COUNT(*) FILTER(WHERE seen=0) FROM inbox WHERE member_id=?1",
-            [member],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        // Separate index seeks avoid counting the entire read history on every poll.
+        let (last, unread): (i64, i64) = conn.query_row(
+            "SELECT COALESCE((SELECT id FROM inbox WHERE member_id=?1 ORDER BY id DESC LIMIT 1),0),
+             (SELECT COUNT(*) FROM inbox WHERE member_id=?1 AND seen=0)",
+            [member],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         let cursor = format!("{last}-{unread}");
-        let items = if since == Some(cursor.as_str()) {
+        let mut next = None;
+        let items = if after.is_none() && since == Some(cursor.as_str()) {
             None
         } else {
             let mut stmt = conn.prepare_cached(
                 "SELECT id,actor_id,kind,target,title,created_at,seen FROM inbox
-                 WHERE member_id=?1 AND (seen=0 OR ?2=0) ORDER BY seen,id DESC LIMIT 40",
+                 WHERE member_id=?1 AND seen BETWEEN ?2 AND ?3 AND (seen>?2 OR id<?4)
+                 ORDER BY seen,id DESC LIMIT ?5",
             )?;
-            let rows = stmt.query_map(params![member, only_unread], |r| {
-                Ok(Notice {
-                    id: r.get(0)?,
-                    actor_id: r.get(1)?,
-                    kind: r.get(2)?,
-                    target: r.get(3)?,
-                    title: r.get(4)?,
-                    created_at: r.get(5)?,
-                    seen: r.get(6)?,
-                })
-            })?;
-            Some(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            let rows = stmt.query_map(
+                params![member, seen, !only_unread, before, (SIZE + 1) as i64],
+                |r| {
+                    Ok(Notice {
+                        id: r.get(0)?,
+                        actor_id: r.get(1)?,
+                        kind: r.get(2)?,
+                        target: r.get(3)?,
+                        title: r.get(4)?,
+                        created_at: r.get(5)?,
+                        seen: r.get(6)?,
+                    })
+                },
+            )?;
+            let mut page = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            if page.len() > SIZE {
+                page.truncate(SIZE);
+                let last = &page[SIZE - 1];
+                next = Some(format!("{}-{}", u8::from(last.seen), last.id));
+            }
+            Some(page)
         };
         Ok(Inbox {
             cursor,
             unread,
             items,
+            next,
         })
     }
 

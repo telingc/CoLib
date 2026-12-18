@@ -3359,6 +3359,47 @@ test("Agent reviews are advisory even when a saved solution passes, and a change
   assert.ok(calls.every((c) => c.name === "app_sync"));
 });
 
+test("More notices retries offline, preserves unread status and opens an older acceptance only on click", async (t) => {
+  const live = liveHost({ ...liveBoard, viewer_id: "xavier" });
+  const notice = {
+    id: 7,
+    actor_id: "yukawa",
+    kind: "accept",
+    title: sharedBounty.title,
+    target: sharedBounty.id,
+    seen: true,
+    created_at: archivedTicket.solved_at,
+  };
+  live.notices(Array.from({ length: 40 }, (_, i) => ({
+    ...notice, id: 47 - i, kind: "wiki", title: "新笔记 " + i,
+  })));
+  let pages = 0;
+  const { button, calls, frame } = await workspace(t, live.data, (name, args) => {
+    if (name === "notifications") {
+      pages++;
+      return pages === 1
+        ? error("offline")
+        : { cursor: "40-0", unread: 0, items: [notice] };
+    }
+    if (name === "app_bounty") return { bounty: sharedBounty, celebrate: true };
+    const reply = live.action(name, args);
+    if (reply?.inbox.items) reply.inbox.next = "1-8";
+    return reply;
+  }, { reducedMotion: "no-preference" });
+  await button("我的通知").click();
+  await button("查看更多通知").click();
+  await button("加载失败，点击重试").click();
+  await frame.getByText("新笔记 0", { exact: true }).waitFor({ state: "attached" });
+  assert.equal(await button("查看更多通知").count(), 0);
+  assert.deepEqual(calls.find((c) => c.name === "notifications").arguments,
+    { after: "1-8", unread_only: false });
+  assert.ok(!calls.some((c) => ["app_seen", "app_bounty"].includes(c.name)));
+  await frame.getByText(/采纳了你的方案/).click();
+  await frame.locator(".bounty-burst > *").first().waitFor({ state: "attached" });
+  assert.equal(calls.find((c) => c.name === "app_bounty").arguments.notice_id, 7);
+  assert.ok(!calls.some((c) => c.name === "app_seen"));
+});
+
 test("A remote archive stays quiet, marks no notices until read, and an inbox link opens the correct ticket", async (t) => {
   const live = liveHost({ ...liveBoard, viewer_id: "yukawa", bounties: [reviewedTicket] });
   const { frame, button, wake, calls } = await workspace(t, live.data, live.action, {

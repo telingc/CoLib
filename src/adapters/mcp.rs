@@ -570,8 +570,8 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
             "_meta":{"ui":{"visibility":["app"]}}
         }),
         json!({
-            "name":"notifications","description":"Read only your personal CoLib updates. Suitable for a Dot status request. Does not mark anything read or open the board.",
-            "inputSchema":{"type":"object","properties":{"unread_only":{"type":"boolean","default":true}}},
+            "name":"notifications","description":"Read your personal CoLib updates without marking them read or opening the board. For earlier results pass next as after with the same unread_only. Suitable for Dot.",
+            "inputSchema":{"type":"object","properties":{"unread_only":{"type":"boolean","default":true},"after":{"type":"string","pattern":"^[01]-[1-9][0-9]{0,18}$"}}},
             "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
         }),
         json!({
@@ -1695,10 +1695,16 @@ async fn call_tool(
                     args["through"] == true,
                 )?;
             }
-            let inbox = service.db.inbox(
+            let after = if name == "notifications" && args.get("after").is_some() {
+                Some(args["after"].as_str().context("无效的通知页码")?)
+            } else {
+                None
+            };
+            let inbox = service.db.inbox_page(
                 &member.id,
                 None,
                 name == "notifications" && args["unread_only"] != false,
+                after,
             )?;
             Ok(
                 json!({"content":[{"type":"text","text":format!("{} 条未读通知",inbox.unread)}],"structuredContent":inbox}),

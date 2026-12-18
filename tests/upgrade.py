@@ -26,21 +26,6 @@ class Upgrade(ServerCase):
             raise unittest.SkipTest("Use --previous and --current to exercise two real releases")
         super().setUpClass()
 
-    def mcp(self, token, tool, *, reject=False, **args):
-        data, _ = self.call(
-            "/mcp",
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": {"name": tool, "arguments": args},
-            },
-            Authorization="Bearer " + token,
-        )
-        reply = json.loads(data)["result"]
-        self.assertEqual(bool(reply.get("isError")), reject, reply.get("content"))
-        return reply.get("structuredContent") if reject else reply["structuredContent"]
-
     def bounty(self, token, bid, action="detail", **args):
         return self.mcp(token, "app_bounty", bounty_id=bid, action=action, **args)
 

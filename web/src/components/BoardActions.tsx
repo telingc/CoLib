@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Bell, CheckCheck, RefreshCw, WifiOff } from "lucide-react";
 import { Popover } from "radix-ui";
 import { Button } from "@/components/ui/button";
@@ -13,6 +14,33 @@ const verbs = {
   wiki: "更新了共同笔记",
   edit: "更新了你参与的题面",
 };
+
+function EarlierNotices({ load }: { load: BoardSync["loadEarlier"] }) {
+  const [state, setState] = useState<"idle" | "loading" | "error">("idle");
+  return (
+    <Button
+      size="xs"
+      variant="ghost"
+      className="mt-1 w-full text-muted-foreground"
+      disabled={state === "loading"}
+      onClick={async () => {
+        setState("loading");
+        try {
+          await load();
+          setState("idle");
+        } catch {
+          setState("error");
+        }
+      }}
+    >
+      {state === "loading"
+        ? "正在加载…"
+        : state === "error"
+          ? "加载失败，点击重试"
+          : "查看更多通知"}
+    </Button>
+  );
+}
 
 export function BoardActions({ sync, open }: { sync: BoardSync; open: (notice: Notice) => void }) {
   const { inbox, busy, offline, refresh, mark } = sync;
@@ -119,6 +147,7 @@ export function BoardActions({ sync, open }: { sync: BoardSync; open: (notice: N
                     </button>
                   </Popover.Close>
                 ))}
+                {inbox.next && <EarlierNotices key={inbox.next} load={sync.loadEarlier} />}
               </div>
             )}
           </Popover.Content>

@@ -20,7 +20,7 @@ export interface Notice {
   created_at: string;
   seen: boolean;
 }
-type Inbox = { cursor: string; unread: number; items: Notice[] };
+type Inbox = { cursor: string; unread: number; items: Notice[]; next?: string };
 interface Changes {
   time_enabled?: boolean;
   time_paused?: boolean;
@@ -239,6 +239,30 @@ export function useBoardSync(
     };
   }, [client, enabled, viewer, setBoard, saveInbox]);
 
+  const loadEarlier = async () => {
+    const app = client.current;
+    const first = inboxRef.current;
+    if (!app || !first.next) return;
+    const result = await app.callServerTool({
+      name: "notifications",
+      arguments: { unread_only: false, after: first.next },
+    });
+    // Ignore a late response after an identity change, mark-read or refresh.
+    if (
+      app !== client.current ||
+      first !== inboxRef.current ||
+      viewer !== current.current?.viewer_id
+    )
+      return;
+    const page = result.structuredContent as unknown as Inbox;
+    if (result.isError || !Array.isArray(page?.items)) throw new Error();
+    if (page.cursor !== first.cursor) {
+      check.current(true);
+      return;
+    }
+    saveInbox({ ...page, items: [...first.items, ...page.items] });
+  };
+
   const mark = async (id: number, through = false) => {
     const app = client.current;
     if (!app) return;
@@ -266,6 +290,7 @@ export function useBoardSync(
     busy,
     offline,
     refresh: () => check.current(true),
+    loadEarlier,
     mark,
     update: update && update.version !== dismissed ? update : undefined,
     dismissUpdate: () => setDismissed(update?.version ?? ""),
