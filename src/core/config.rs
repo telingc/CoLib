@@ -17,6 +17,7 @@ pub struct AppConfig {
     pub git_auto_push: bool,
     pub max_md_bytes: usize,
     pub max_pdf_bytes: usize,
+    pub pdf_cache_bytes: u64,
     pub member_hourly_limit: usize,
 }
 
@@ -77,6 +78,7 @@ impl AppConfig {
             git_auto_push,
             max_md_bytes: env_parse("COLIB_MAX_MD_BYTES", 2 * 1024 * 1024),
             max_pdf_bytes: env_parse("COLIB_MAX_PDF_BYTES", 150 * 1024 * 1024),
+            pdf_cache_bytes: env_parse("COLIB_PDF_CACHE_BYTES", 512 * 1024 * 1024),
             member_hourly_limit: env_parse("COLIB_MEMBER_HOURLY_LIMIT", 30),
         })
     }
@@ -104,6 +106,7 @@ impl AppConfig {
             git_auto_push: false,
             max_md_bytes: 2 * 1024 * 1024,
             max_pdf_bytes: 150 * 1024 * 1024,
+            pdf_cache_bytes: 512 * 1024 * 1024,
             member_hourly_limit: 100,
         }
     }

@@ -4,8 +4,9 @@ use lopdf::{Document, Object, ObjectId};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
+use std::time::SystemTime;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 /// Sequential page creation and replacement within a volume. Different books
@@ -13,38 +14,48 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 #[derive(Default)]
 pub(super) struct BookJobs(Mutex<HashMap<String, Weak<Mutex<()>>>>);
 
-// Previews are disposable. Work only in the locked volume's own directory,
-// on writes, leaving hot page reads and the original PDF untouched.
+// Bounding each book alone would allow an unbounded library. Keep a running
+// estimate for this process, scanning the rest of the library only on the
+// first write and when reaching the budget. Cache hits avoid this lock.
 const PAGE_LIMIT: usize = 32;
 const BYTE_LIMIT: u64 = 64 * 1024 * 1024;
 
-pub(super) fn cache_page(dir: &Path, page: u32, bytes: &[u8]) -> io::Result<()> {
-    if bytes.len() as u64 > BYTE_LIMIT {
-        return Ok(());
-    }
-    fs::create_dir_all(dir)?;
-    if fs::symlink_metadata(dir)?.is_symlink() {
-        return Ok(());
-    }
-    let dest = dir.join(format!("p{page}.pdf"));
-    let tmp = dir.join(format!("p{page}-{:016x}.tmp", rand::random::<u64>()));
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&tmp)?;
-    let written = file.write_all(bytes);
-    drop(file);
-    if let Err(error) = written.and_then(|_| fs::rename(&tmp, &dest)) {
-        let _ = fs::remove_file(&tmp);
-        return Err(error);
-    }
-    prune(dir, &dest, PAGE_LIMIT, BYTE_LIMIT)
+pub(super) struct PageCache {
+    root: PathBuf,
+    limit: u64,
+    used: std::sync::Mutex<Option<u64>>,
 }
 
-fn prune(dir: &Path, current: &Path, max_pages: usize, max_bytes: u64) -> io::Result<()> {
-    let mut entries = Vec::new();
-    let mut total = 0u64;
-    for entry in fs::read_dir(dir)?.flatten() {
+fn regular(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return false; // junctions and other reparse points
+        }
+    }
+    !meta.is_symlink()
+}
+
+fn folder(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|m| m.is_dir() && regular(&m))
+}
+
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
+struct Slice {
+    modified: Option<SystemTime>,
+    path: PathBuf,
+    bytes: u64,
+}
+
+fn slices(dir: &Path) -> io::Result<Vec<Slice>> {
+    let mut files = Vec::new();
+    if !folder(dir) {
+        return Ok(files);
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
         let name = entry.file_name();
         let Some(number) = name
             .to_str()
@@ -57,51 +68,274 @@ fn prune(dir: &Path, current: &Path, max_pages: usize, max_bytes: u64) -> io::Re
         if number == 0 || name.to_str() != Some(&format!("p{number}.pdf")) {
             continue;
         }
-        let Ok(meta) = entry.metadata() else { continue };
-        if !meta.is_file() {
-            continue;
-        }
-        total = total.saturating_add(meta.len());
-        entries.push((
-            entry.path() == current,
-            meta.modified().ok(),
-            entry.path(),
-            meta.len(),
-        ));
-    }
-    if entries.len() <= max_pages && total <= max_bytes {
-        return Ok(());
-    }
-    entries.sort_unstable();
-    let mut count = entries.len();
-    for (protected, _, path, len) in entries {
-        if protected || (count <= max_pages && total <= max_bytes) {
-            break;
-        }
-        if fs::remove_file(path).is_ok() {
-            count -= 1;
-            total = total.saturating_sub(len);
+        let meta = entry.metadata()?;
+        if regular(&meta) && meta.is_file() {
+            files.push(Slice {
+                modified: meta.modified().ok(),
+                path: entry.path(),
+                bytes: meta.len(),
+            });
         }
     }
-    Ok(())
+    Ok(files)
+}
+
+fn trim(mut files: Vec<Slice>, current: &Path, max_pages: usize, max_bytes: u64) -> (u64, u64) {
+    let mut count = files.len();
+    let mut total = files.iter().map(|f| f.bytes).sum::<u64>();
+    let original = total;
+    if count > max_pages || total > max_bytes {
+        files.sort_unstable();
+        for file in files {
+            if count <= max_pages && total <= max_bytes {
+                break;
+            }
+            if file.path != current && fs::remove_file(file.path).is_ok() {
+                count -= 1;
+                total -= file.bytes;
+            }
+        }
+    }
+    (total, original - total)
+}
+
+impl PageCache {
+    pub fn new(root: PathBuf, limit: u64) -> Self {
+        Self {
+            root,
+            limit,
+            used: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn safe_root(&self) -> bool {
+        self.root.parent().is_some_and(folder) && folder(&self.root)
+    }
+
+    pub fn load(&self, slug: &str, page: u32, original: Option<SystemTime>) -> Option<Vec<u8>> {
+        if self.limit == 0 || !self.safe_root() {
+            return None;
+        }
+        let dir = self.root.join(slug);
+        if !folder(&dir) {
+            return None;
+        }
+        let path = dir.join(format!("p{page}.pdf"));
+        let meta = path.symlink_metadata().ok()?;
+        if !regular(&meta)
+            || !meta.is_file()
+            || meta.len() > self.limit.min(BYTE_LIMIT)
+            || meta.modified().ok()? < original?
+        {
+            return None;
+        }
+        // Another volume may trim this page between metadata and read.
+        fs::read(path)
+            .ok()
+            .filter(|data| data.starts_with(b"%PDF-"))
+    }
+
+    pub fn invalidate(&self, slug: &str) {
+        if self.limit == 0 {
+            return;
+        }
+        let Ok(mut used) = self.used.lock() else {
+            return;
+        };
+        if !self.safe_root() {
+            return;
+        }
+        let Ok(files) = slices(&self.root.join(slug)) else {
+            *used = None;
+            return;
+        };
+        for file in files {
+            if fs::remove_file(file.path).is_ok() {
+                *used = used.map(|n| n.saturating_sub(file.bytes));
+            }
+        }
+    }
+
+    pub fn store(&self, slug: &str, page: u32, bytes: &[u8]) -> io::Result<()> {
+        let len = bytes.len() as u64;
+        if len > self.limit.min(BYTE_LIMIT) || len == 0 || page == 0 {
+            return Ok(());
+        }
+        let tmp_dir = self
+            .root
+            .parent()
+            .ok_or_else(|| io::Error::other("invalid cache path"))?;
+        fs::create_dir_all(tmp_dir)?;
+        if !folder(tmp_dir) {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.root)?;
+        if !self.safe_root() {
+            return Ok(());
+        }
+        let dir = self.root.join(slug);
+        fs::create_dir_all(&dir)?;
+        if !folder(&dir) {
+            return Ok(());
+        }
+        let dest = dir.join(format!("p{page}.pdf"));
+        let tmp = dir.join(format!("p{page}-{:016x}.tmp", rand::random::<u64>()));
+        // Rendering and writing a large page must not stall unrelated books.
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp)?;
+        let written = file.write_all(bytes);
+        drop(file);
+        let result = written.and_then(|_| {
+            let mut used = self
+                .used
+                .lock()
+                .map_err(|_| io::Error::other("cache unavailable"))?;
+            let previous = match dest.symlink_metadata() {
+                Ok(meta) if meta.is_file() && regular(&meta) => meta.len(),
+                Ok(_) => return Err(io::Error::other("unexpected page type")),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+                Err(e) => return Err(e),
+            };
+            fs::rename(&tmp, &dest)?;
+            let estimate = used.take();
+            let (_, removed) = trim(slices(&dir)?, &dest, PAGE_LIMIT, BYTE_LIMIT);
+            let total = estimate.map(|n| {
+                n.saturating_sub(previous)
+                    .saturating_add(len)
+                    .saturating_sub(removed)
+            });
+            if total.is_some_and(|n| n <= self.limit) {
+                *used = total;
+            } else {
+                let mut all = Vec::new();
+                for entry in fs::read_dir(&self.root)? {
+                    let entry = entry?;
+                    if entry.file_type()?.is_dir() {
+                        all.extend(slices(&entry.path())?);
+                    }
+                }
+                let size = all.iter().map(|f| f.bytes).sum::<u64>();
+                // Reclaim some headroom to avoid scanning the entire library
+                // repeatedly when reading several consecutive pages.
+                *used = Some(if size > self.limit {
+                    trim(
+                        all,
+                        &dest,
+                        usize::MAX,
+                        (self.limit - self.limit / 10).max(len),
+                    )
+                    .0
+                } else {
+                    size
+                });
+            }
+            Ok(())
+        });
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
+    }
 }
 
 #[cfg(test)]
 mod cache_tests {
     use super::*;
     #[test]
+    fn shares_a_budget_across_books_and_recovers_existing_usage_on_restart() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("pdf-cache");
+        let old = PageCache::new(root.clone(), 99);
+        old.store("one", 1, b"%PDF-old")?;
+        old.store("two", 2, b"%PDF-older")?;
+        let keep = root.join("one/archive.pdf");
+        fs::write(&keep, b"never delete")?;
+        let next = PageCache::new(root.clone(), 20);
+        next.store("three", 3, b"%PDF-fresh")?;
+        let usage = || {
+            ["one", "two", "three"]
+                .iter()
+                .flat_map(|s| slices(&root.join(s)).unwrap())
+                .map(|f| f.bytes)
+                .sum::<u64>()
+        };
+        assert!(usage() <= 20);
+        assert_eq!(*next.used.lock().unwrap(), Some(usage()));
+        assert_eq!(
+            next.load("three", 3, Some(SystemTime::UNIX_EPOCH)).unwrap(),
+            b"%PDF-fresh"
+        );
+        next.store("three", 3, b"%PDF-short")?;
+        assert_eq!(*next.used.lock().unwrap(), Some(usage()));
+        next.invalidate("one");
+        next.invalidate("three");
+        assert_eq!(*next.used.lock().unwrap(), Some(usage()));
+        assert_eq!(fs::read(&keep)?, b"never delete");
+        next.store("three", 4, &[0; 21])?;
+        assert!(!root.join("three/p4.pdf").exists());
+        let off = PageCache::new(root.clone(), 0);
+        off.store("disabled", 1, b"%PDF-page")?;
+        assert!(!root.join("disabled").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn parallel_volumes_keep_exact_size_and_skip_an_unrelated_directory() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("pdf-cache");
+        let cache = PageCache::new(root.clone(), 96);
+        std::thread::scope(|tasks| {
+            for book in ["a", "b", "c", "d"] {
+                let cache = &cache;
+                tasks.spawn(move || {
+                    for p in 1..10 {
+                        cache.store(book, p, b"%PDF-page").unwrap();
+                    }
+                });
+            }
+        });
+        let bytes = ["a", "b", "c", "d"]
+            .iter()
+            .flat_map(|s| slices(&root.join(s)).unwrap())
+            .map(|f| f.bytes)
+            .sum::<u64>();
+        assert!(bytes > 0 && bytes <= 96);
+        assert_eq!(*cache.used.lock().unwrap(), Some(bytes));
+        let external = temp.path().join("originals");
+        fs::create_dir(&external)?;
+        fs::write(external.join("p1.pdf"), b"%PDF-original")?;
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&external, root.join("linked"))?;
+            assert!(cache
+                .load("linked", 1, Some(SystemTime::UNIX_EPOCH))
+                .is_none());
+            cache.invalidate("linked");
+            cache.store("linked", 1, b"%PDF-other")?;
+        }
+        cache.store("a", 18, &[0; 96])?;
+        assert_eq!(fs::read(external.join("p1.pdf"))?, b"%PDF-original");
+        Ok(())
+    }
+
+    #[test]
     fn evicts_only_page_slices_and_keeps_the_just_rendered_page() {
         let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path();
+        let root = temp.path().join("pdf-cache");
+        let dir = &root.join("book");
+        fs::create_dir_all(dir).unwrap();
+        let cache = PageCache::new(root, BYTE_LIMIT * 2);
         for name in ["source.pdf", "p01.pdf", "p0.pdf", "p1.tmp", "preview.pdf"] {
             fs::write(dir.join(name), b"keep").unwrap();
         }
         for page in 1..=35 {
-            cache_page(dir, page, b"%PDF-page").unwrap();
+            cache.store("book", page, b"%PDF-page").unwrap();
         }
         assert_eq!(fs::read_dir(dir).unwrap().count(), PAGE_LIMIT + 5);
         let current = dir.join("p35.pdf");
-        prune(dir, &current, 10, 9).unwrap();
+        trim(slices(dir).unwrap(), &current, 10, 9);
         assert_eq!(fs::read(&current).unwrap(), b"%PDF-page");
         assert_eq!(fs::read_dir(dir).unwrap().count(), 6);
         assert_eq!(fs::read(dir.join("source.pdf")).unwrap(), b"keep");

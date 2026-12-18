@@ -199,6 +199,7 @@ pub struct CoreService {
     pub prompts: Arc<PromptStore>,
     write_lock: Arc<AsyncMutex<()>>,
     book_jobs: Arc<pdf::BookJobs>,
+    page_cache: Arc<pdf::PageCache>,
     snapshots: Arc<super::snapshot::Cache>,
 }
 
@@ -221,7 +222,15 @@ impl std::error::Error for SubmissionLimit {}
 
 impl CoreService {
     pub fn new(config: Arc<AppConfig>, db: Db, prompts: Arc<PromptStore>) -> Self {
+        let cache = config.data_dir.join("tmp").join("pdf-cache");
+        let overlap = config.pdf_dir.starts_with(&cache)
+            || matches!(
+                (config.pdf_dir.canonicalize(), cache.canonicalize()),
+                (Ok(pdf), Ok(root)) if pdf.starts_with(&root)
+            );
+        let budget = if overlap { 0 } else { config.pdf_cache_bytes };
         Self {
+            page_cache: Arc::new(pdf::PageCache::new(cache, budget)),
             config,
             db,
             prompts,
@@ -1324,16 +1333,8 @@ impl CoreService {
                 copied?;
             }
 
-            // Invalidate any stale per-page preview cache when replacing an uploaded PDF
-            let cache_dir = service
-                .config
-                .data_dir
-                .join("tmp")
-                .join("pdf-cache")
-                .join(&book_slug);
-            if cache_dir.exists() {
-                let _ = fs::remove_dir_all(&cache_dir);
-            }
+            // Only generated slices belong to the cache, never arbitrary files.
+            service.page_cache.invalidate(&book_slug);
 
             let display_title = if title_explicit {
                 title
@@ -1555,36 +1556,18 @@ impl CoreService {
             bail!("PDF binary not found for '{book_slug}'");
         }
 
-        let cache_dir = self
-            .config
-            .data_dir
-            .join("tmp")
-            .join("pdf-cache")
-            .join(book_slug);
-        let cache_path = cache_dir.join(format!("p{page}.pdf"));
-
+        let cache = self.page_cache.clone();
+        let slug = book_slug.to_owned();
         let volume = self.book_jobs.lock(book_slug).await;
         tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
             // Keep ownership in the worker if an MCP request is cancelled.
             let _working = volume;
             let src_mtime = fs::metadata(&pdf_path)?.modified().ok();
-            if !cache_dir.is_symlink() && !cache_path.is_symlink() && cache_path.is_file() {
-                let cache_mtime = fs::metadata(&cache_path)?.modified().ok();
-                let is_fresh = match (src_mtime, cache_mtime) {
-                    (Some(s), Some(c)) => c >= s,
-                    _ => true,
-                };
-                if is_fresh {
-                    if let Ok(cached) = fs::read(&cache_path) {
-                        if cached.starts_with(b"%PDF-") {
-                            return Ok(cached);
-                        }
-                    }
-                }
+            if let Some(cached) = cache.load(&slug, page, src_mtime) {
+                return Ok(cached);
             }
-
             let sliced = pdf::slice_pdf_pages(&pdf_path, page, page)?;
-            let _ = pdf::cache_page(&cache_dir, page, &sliced);
+            let _ = cache.store(&slug, page, &sliced);
             Ok(sliced)
         })
         .await
