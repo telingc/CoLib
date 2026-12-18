@@ -73,7 +73,7 @@ pub struct CatalogChapter {
     pub end_page: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BookSummary {
     pub id: String,
     pub title: String,
@@ -87,7 +87,7 @@ pub struct BookSummary {
     pub download_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DashboardMember {
     pub id: String,
     pub display_name: String,
@@ -96,7 +96,7 @@ pub struct DashboardMember {
     pub dark_color: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HeatmapEntry {
     pub member_id: String,
     pub summary: String,
@@ -104,13 +104,13 @@ pub struct HeatmapEntry {
     pub target_path: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HeatmapDay {
     pub date: String,
     pub entries: Vec<HeatmapEntry>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LatestReceipt {
     pub commit_hash: String,
     pub member_id: String,
@@ -118,7 +118,7 @@ pub struct LatestReceipt {
     pub reverted: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct DashboardGraphNode {
     pub id: String,
     pub kind: String,
@@ -143,14 +143,14 @@ pub struct DashboardGraphNode {
     pub active_dates: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct DashboardGraphEdge {
     pub source: String,
     pub target: String,
     pub kind: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct DashboardGraph {
     #[serde(default)]
     pub nodes: Vec<DashboardGraphNode>,
@@ -158,7 +158,7 @@ pub struct DashboardGraph {
     pub edges: Vec<DashboardGraphEdge>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActivityItem {
     pub date: String,
     pub member_id: String,
@@ -167,7 +167,7 @@ pub struct ActivityItem {
     pub target_path: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DashboardData {
     #[serde(default)]
     pub schema_version: u32,
@@ -1298,7 +1298,8 @@ pub(super) fn rebuild_scanned(
 
     // A startup reindex must leave the tracked snapshot clean. The timestamp
     // belongs to the last graph change, even when the SQLite index is new.
-    if graph.generated_at.is_empty() || graph.nodes != nodes {
+    let graph_changed = graph.generated_at.is_empty() || graph.nodes != nodes;
+    if graph_changed {
         graph.nodes = nodes;
         graph.generated_at = Utc::now().to_rfc3339();
         replace_file(
@@ -1410,7 +1411,19 @@ pub(super) fn rebuild_scanned(
         latest_receipt: None,
         graph: dash_graph,
     };
-    save_dashboard_snapshot(vault_dir, db, &mut dashboard)?;
+    // Compare both projections as a reader would see them. A new calendar
+    // day, the previous Git commit landing, or device registration alone
+    // must not dirty a clean vault on startup. Still repair stale sources.
+    refresh_dashboard_activity(&mut dashboard, db)?;
+    if !graph_changed {
+        if let Some(mut prior) = read_dashboard_snapshot(vault_dir) {
+            refresh_dashboard_activity(&mut prior, db)?;
+            if prior == dashboard {
+                return Ok((dashboard, indexed));
+            }
+        }
+    }
+    write_dashboard_snapshot(vault_dir, &dashboard)?;
     Ok((dashboard, indexed))
 }
 
@@ -1677,6 +1690,10 @@ pub(super) fn refresh_activity_snapshot(
 
 fn save_dashboard_snapshot(vault_dir: &Path, db: &Db, dash: &mut DashboardData) -> Result<()> {
     refresh_dashboard_activity(dash, db)?;
+    write_dashboard_snapshot(vault_dir, dash)
+}
+
+fn write_dashboard_snapshot(vault_dir: &Path, dash: &DashboardData) -> Result<()> {
     replace_file(
         vault_dir.join("dashboard-data.json"),
         serde_json::to_vec_pretty(dash)?,
@@ -1684,17 +1701,15 @@ fn save_dashboard_snapshot(vault_dir: &Path, db: &Db, dash: &mut DashboardData) 
     Ok(())
 }
 
+fn read_dashboard_snapshot(vault_dir: &Path) -> Option<DashboardData> {
+    let bytes = fs::read(vault_dir.join("dashboard-data.json")).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 pub fn load_or_build_dashboard(vault_dir: &Path, db: &Db) -> Result<DashboardData> {
-    let path = vault_dir.join("dashboard-data.json");
-    if path.is_file() {
-        if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(parsed) = serde_json::from_str::<DashboardData>(&raw) {
-                if parsed.schema_version >= 3
-                    && (!parsed.graph.nodes.is_empty() || !db.has_wiki_nodes()?)
-                {
-                    return Ok(parsed);
-                }
-            }
+    if let Some(parsed) = read_dashboard_snapshot(vault_dir) {
+        if parsed.schema_version >= 3 && (!parsed.graph.nodes.is_empty() || !db.has_wiki_nodes()?) {
+            return Ok(parsed);
         }
     }
     rebuild_derived_files(vault_dir, db)

@@ -290,6 +290,45 @@ fn startup_reindex_preserves_unchanged_graph_and_repairs_missing_snapshots() {
 }
 
 #[test]
+fn restart_across_midnight_refreshes_live_receipts_without_touching_git() {
+    let tmp = TempDir::new().unwrap();
+    let vault = tmp.path();
+    init_vault(vault).unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let old = rebuild_derived_files(vault, &db).unwrap();
+    let path = vault.join("dashboard-data.json");
+    let mut tracked = serde_json::to_value(&old).unwrap();
+    let day = chrono::NaiveDate::parse_from_str(&old.today, "%Y-%m-%d").unwrap();
+    tracked["today"] = json!(day.pred_opt().unwrap().to_string());
+    let window = tracked["heatmap"].as_array_mut().unwrap();
+    window.pop();
+    window.insert(
+        0,
+        json!({"date": (day - chrono::Duration::days(252)).to_string(), "entries":[]}),
+    );
+    tracked["latest_receipt"] =
+        json!({"commit_hash":"abcd123", "member_id":"conway","text":"旧回执","reverted":false});
+    let bytes = serde_json::to_vec(&tracked).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let live = rebuild_derived_files(vault, &db).unwrap();
+    assert_eq!(live, old);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    // A genuine source change still refreshes the persisted projection.
+    let raw = vault.join("raw/conway/2023/2023-01-01-study.md");
+    fs::create_dir_all(raw.parent().unwrap()).unwrap();
+    fs::write(&raw, "# Study").unwrap();
+    let fresh = rebuild_derived_files(vault, &db).unwrap();
+    assert_eq!(fresh.activities.len(), 1);
+    assert_ne!(fs::read(&path).unwrap(), bytes);
+    fs::write(&path, b"{").unwrap();
+    assert_eq!(rebuild_derived_files(vault, &db).unwrap(), fresh);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap()["today"],
+        json!(fresh.today)
+    );
+}
+
+#[test]
 fn dashboard_uses_wiki_edits_not_source_age_and_preserves_same_day_order() {
     let tmp = TempDir::new().unwrap();
     let vault = tmp.path().join("vault");
