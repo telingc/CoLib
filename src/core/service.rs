@@ -544,8 +544,18 @@ impl CoreService {
             match b.action.trim() {
                 "solve" | "archive" => bail!(super::reject(
                     "manual_archive_required",
-                    "请先提交 review 评阅，然后由成员在悬赏详情中确认归档"
+                    "请先提交方案。采纳和归档须由发榜人在悬赏详情中确认"
                 )),
+                "accept" | "request_changes" => bail!(super::reject(
+                    "manual_decision_required",
+                    "请由发榜人在悬赏详情中回复或采纳方案"
+                )),
+                "submit" if req.raw.is_some() || !req.wiki_updates.is_empty() => {
+                    bail!(super::reject(
+                        "submit_separate",
+                        "请先保存笔记，重读已保存的版本后单独提交方案"
+                    ))
+                }
                 "review" if req.raw.is_some() || !req.wiki_updates.is_empty() => {
                     bail!(super::reject(
                         "review_separate",
@@ -593,28 +603,46 @@ impl CoreService {
         .await
     }
 
-    /// Only the interactive app can request this transition. No model-facing
-    /// commit action can archive a question, even by passing hidden fields.
-    pub async fn archive_bounty(
+    /// Kept separate from the model-facing commit path, including combined writes.
+    pub(crate) async fn decide_bounty(
         &self,
         member: &MemberRecord,
-        bid: &str,
-        review_id: &str,
+        input: CommitBountyInput,
     ) -> Result<CommitKnowledgeResult> {
+        anyhow::ensure!(
+            matches!(
+                input.action.as_str(),
+                "accept" | "request_changes" | "archive"
+            ),
+            "无效的发榜人操作"
+        );
         let actor = member.clone();
         let req = CommitKnowledgeRequest {
             raw: None,
             wiki_updates: Vec::new(),
-            bounty: Some(CommitBountyInput {
-                action: "archive".into(),
-                bounty_id: Some(bid.into()),
-                review_id: Some(review_id.into()),
-                ..Default::default()
-            }),
-            log_summary: Some(format!("归档悬赏 {bid}")),
+            bounty: Some(input),
+            log_summary: None,
         };
         self.write_task(move |service| service.commit_locked(&actor, req))
             .await
+    }
+
+    pub async fn archive_bounty(
+        &self,
+        member: &MemberRecord,
+        bid: &str,
+        answers_sha: &str,
+    ) -> Result<CommitKnowledgeResult> {
+        self.decide_bounty(
+            member,
+            CommitBountyInput {
+                action: "archive".into(),
+                bounty_id: Some(bid.into()),
+                answers_sha: Some(answers_sha.into()),
+                ..Default::default()
+            },
+        )
+        .await
     }
 
     // Run filesystem / Git work on Tokio's blocking pool. The owned lock
@@ -1008,14 +1036,34 @@ impl CoreService {
         let event = commit_hash.as_deref().unwrap_or(&receipt_id);
         if let (Some(b), Some(command)) = (&changed_bounty, &req.bounty) {
             let action = command.action.trim();
-            if matches!(action, "claim" | "archive") {
-                self.db
-                    .notify(&b.author_id, &member.id, action, &b.id, &b.title, event)?;
-            } else if action == "edit" {
-                for recipient in &b.claimants {
+            match action {
+                "claim" | "submit" => {
                     self.db
-                        .notify(recipient, &member.id, "edit", &b.id, &b.title, event)?;
+                        .notify(&b.author_id, &member.id, action, &b.id, &b.title, event)?;
                 }
+                "accept" | "request_changes" => {
+                    if let Some(thread) = b.answers.as_ref().and_then(|a| {
+                        a.threads
+                            .iter()
+                            .find(|t| Some(&t.submission_id) == command.submission_id.as_ref())
+                    }) {
+                        self.db.notify(
+                            &thread.member_id,
+                            &member.id,
+                            action,
+                            &b.id,
+                            &b.title,
+                            event,
+                        )?;
+                    }
+                }
+                "edit" => {
+                    for recipient in &b.claimants {
+                        self.db
+                            .notify(recipient, &member.id, action, &b.id, &b.title, event)?;
+                    }
+                }
+                _ => {}
             }
         }
         for page in &wiki_pages {

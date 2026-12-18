@@ -1,5 +1,5 @@
 import { createContext, useContext, useState } from "react";
-import type { Reward } from "@/lib/types";
+import type { Reward, RewardScope, PublishBounty } from "@/lib/types";
 import { RewardPicker } from "@/components/BountyReward";
 import { BountyMarkdownEditor, bodyError } from "./BountyMarkdownEditor";
 import { X } from "lucide-react";
@@ -10,6 +10,7 @@ interface Draft {
   body: string;
   citation: string;
   reward?: Reward;
+  reward_scope?: RewardScope;
   pending: boolean;
   error: string;
 }
@@ -29,7 +30,7 @@ interface BountyFormProps {
   action?: React.ReactNode;
   gapSlug?: string;
   gap?: string;
-  onPublish: (title: string, citation?: string, reward?: Reward, body?: string) => Promise<void>;
+  onPublish: PublishBounty;
   onCancel?: () => void;
   autoFocus?: boolean;
 }
@@ -113,6 +114,8 @@ export function BountyForm({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <RewardPicker
           value={reward}
+          scope={draft.reward_scope ?? "accepted"}
+          onScope={(reward_scope) => update({ reward_scope })}
           disabled={pending}
           onChange={(value) => update({ reward: value })}
         />
@@ -139,12 +142,13 @@ export function BountyForm({
             onClick={async () => {
               update({ pending: true });
               try {
-                await onPublish(
-                  title.trim(),
-                  citation.trim() || undefined,
+                await onPublish({
+                  title: title.trim(),
+                  citation: citation.trim() || undefined,
                   reward,
-                  body.trim() ? body : undefined,
-                );
+                  reward_scope: reward ? (draft.reward_scope ?? "accepted") : undefined,
+                  markdown_body: body.trim() ? body : undefined,
+                });
                 update();
               } catch (reason) {
                 update({

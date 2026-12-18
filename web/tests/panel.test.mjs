@@ -346,6 +346,7 @@ test("Gap drafts survive errors and only an administrator can confirm a revert",
   const draft = frame.getByLabel("悬赏问题描述");
   await draft.fill("如何确定边界条件？");
   await button("咖啡").click();
+  await button("前两名获采纳者").click();
   await button("发布悬赏").click();
   await frame.getByText("模拟发布失败").waitFor();
   assert.equal(await draft.inputValue(), "如何确定边界条件？");
@@ -354,6 +355,7 @@ test("Gap drafts survive errors and only an administrator can confirm a revert",
   await frame.getByText("如何确定边界条件？").waitFor();
   assert.equal(calls[1].arguments.gap_slug, gap.slug);
   assert.equal(calls[1].arguments.reward, "coffee");
+  assert.equal(calls[1].arguments.reward_scope, "first_two");
   assert.equal(await button("回滚").count(), 0);
   await notify({ ...data, can_revert: true });
   await button("回滚").click();
@@ -1780,14 +1782,14 @@ test("Only the detail can claim, another member stays after release, and context
   const dialog = frame.getByRole("dialog", { name: "悬赏详情 Q-012" });
   await dialog.getByText("奶茶").waitFor();
   await dialog.getByText("1 人解答中").waitFor();
-  assert.equal(await button("请 Agent 验收").count(), 0);
+  assert.equal(await button("请 Agent 评阅").count(), 0);
   assert.ok(calls.every((c) => c.arguments.action === "status"));
   assert.equal(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
   await button("一起接榜").click();
   await dialog.getByText("2 人解答中").waitFor();
-  await button("请 Agent 验收").click();
+  await button("请 Agent 评阅").click();
   const text = await frame.getByLabel("Agent 指令").inputValue();
-  assert.match(text, /Q-012.+不查 PDF.+review.+revise.+resolution.+solution_sha.+点击归档/);
+  assert.match(text, /Q-012.+讨论.+不查 PDF.+不提交、采纳或归档/);
   assert.equal(ui.filter((c) => c.method !== "ui/initialize").length, 0);
   await button("复制指令").click();
   await page.keyboard.press("Escape");
@@ -1862,17 +1864,18 @@ test("Codex display negotiation, explicit message handoff, live review receipt a
   assert.equal(calls.filter((c) => c.arguments.action === "status").length, 1);
   assert.equal(await stamp.evaluate((el) => getComputedStyle(el).animationName), "ticket-press");
   assert.equal(await stamp.locator(".stamp-ring i").count(), 10);
-  await button("请 Agent 验收").click();
+  await button("请 Agent 评阅").click();
   await frame.getByText("已发给当前对话").waitFor();
   const messages = ui.filter((c) => c.method === "ui/message");
   assert.equal(messages.length, 1);
-  assert.match(messages[0].params.content[0].text, /Q-012.+action="review".+resolution.+点击归档/);
+  assert.match(messages[0].params.content[0].text, /Q-012.+最新一轮方案.+不提交、采纳或归档/);
   assert.ok(calls.every((c) => c.name === "app_bounty" && c.arguments.action !== "solve"));
   assert.equal(await frame.locator(".bounty-burst").count(), 0);
   sim.solve();
   const hosted = page.frames().find((f) => f.url() === origin + "panel");
   await hosted.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await frame.locator(".bounty-burst > *").first().waitFor({ state: "attached" });
+  await frame.getByText("解答 · 电势").waitFor();
+  assert.equal(await frame.locator(".bounty-burst").count(), 0);
   assert.equal(await stamp.count(), 0);
   assert.equal(await frame.locator(".bounty-stamp").innerText(), "已解决");
   await frame.getByText("解答 · 电势").waitFor();
@@ -1880,7 +1883,7 @@ test("Codex display negotiation, explicit message handoff, live review receipt a
   await tile.click();
   await frame.getByText(/已验证电势差/).waitFor();
   assert.equal(await frame.locator(".bounty-burst").count(), 0);
-  assert.equal(await button("请 Agent 验收").count(), 0);
+  assert.equal(await button("请 Agent 评阅").count(), 0);
   await button("关闭悬赏详情").click();
   await button("退出全屏").click();
   await button("全屏查看").waitFor();
@@ -2197,7 +2200,7 @@ test("A host refusing a chat handoff leaves a manual instruction, and reduced mo
   });
   await frame.locator('[data-bounty="Q-012"]').click();
   await button("一起接榜").click();
-  await button("请 Agent 验收").click();
+  await button("请 Agent 评阅").click();
   await frame.getByLabel("Agent 指令").waitFor();
   assert.equal(await frame.getByText("已发给当前对话").count(), 0);
   assert.equal(ui.filter((c) => c.method === "ui/message").length, 1);
@@ -3254,30 +3257,22 @@ const archivedTicket = {
   resolution: assessment.feedback,
   solution_slug: "potential",
 };
-test("Live review, revision invalidation, explicit archive, and one celebration for the archiving member only", async (t) => {
+test("Agent reviews are advisory even when a saved solution passes, and a changed version invalidates the review", async (t) => {
   const live = liveHost({
     ...liveBoard,
     bounties: [{ ...sharedBounty, claimants: ["conway", "xavier"] }],
   });
-  const { frame, button, calls, wake } = await workspace(
-    t,
-    live.data,
-    (name, args) => {
-      if (name === "app_bounty" && args.action === "archive" && args.review_id === "review-id-2") {
-        live.update({ bounties: [archivedTicket] });
-        return { bounty: archivedTicket };
-      }
-      return live.action(name, args);
-    },
-    { reducedMotion: "no-preference" },
-  );
-  const tile = frame.locator('[data-bounty="Q-012"]');
-  await tile.click();
-  await button("请 Agent 验收").waitFor();
-  assert.equal(await button("确认归档").count(), 0);
+  const { frame, button, calls, wake } = await workspace(t, live.data, live.action, {
+    reducedMotion: "no-preference",
+  });
+  await frame.locator('[data-bounty="Q-012"]').click();
+  await button("请 Agent 评阅").waitFor();
+  assert.equal(await button("归档悬赏").count(), 0);
   live.update({ bounties: [reviewedTicket] });
   await wake();
-  await button("确认归档").waitFor();
+  await frame.getByText("评阅通过", { exact: true }).waitFor();
+  await button("提交方案").waitFor();
+  assert.equal(await button("归档悬赏").count(), 0);
   assert.equal(await frame.locator(".bounty-burst").count(), 0);
   live.update({
     bounties: [
@@ -3287,21 +3282,7 @@ test("Live review, revision invalidation, explicit archive, and one celebration 
   await wake();
   await frame.getByText(/请重新评阅/).waitFor();
   assert.equal(await button("确认归档").count(), 0);
-  live.update({
-    bounties: [{ ...reviewedTicket, assessment: { ...assessment, id: "review-id-2" } }],
-  });
-  await wake();
-  await button("确认归档").click();
-  await frame.locator(".bounty-burst > *").first().waitFor({ state: "attached" });
-  await frame.getByText("conway 已归档").waitFor();
-  assert.deepEqual(
-    calls.filter((c) => c.name === "app_bounty").map((c) => c.arguments),
-    [{ action: "archive", bounty_id: "Q-012", review_id: "review-id-2" }],
-  );
-  await button("关闭悬赏详情").click();
-  await tile.click();
-  await frame.getByText("conway 已归档").waitFor();
-  assert.equal(await frame.locator(".bounty-burst").count(), 0);
+  assert.ok(calls.every((c) => c.name === "app_sync"));
 });
 
 test("A remote archive stays quiet, marks no notices until read, and an inbox link opens the correct ticket", async (t) => {
@@ -3310,7 +3291,8 @@ test("A remote archive stays quiet, marks no notices until read, and an inbox li
     reducedMotion: "no-preference",
   });
   await frame.locator('[data-bounty="Q-012"]').click();
-  await button("确认归档").waitFor();
+  await frame.getByText("评阅通过", { exact: true }).waitFor();
+  assert.equal(await button("归档悬赏").count(), 0);
   live.notices([
     {
       id: 3,
@@ -3920,4 +3902,137 @@ test("Account devices require preview and approval, remove individually, and dis
   await wake();
   await frame.getByText("本机插件已更新至 v0.6.9").waitFor();
   await button("知道了").click();
+});
+
+test("Reward scopes stay optional on a narrow form and custom rewards use the question body", async (t) => {
+  const live = liveHost({ ...liveBoard, mode: "bounties" });
+  const { frame, button, calls } = await workspace(
+    t,
+    live.data,
+    (name, args) => {
+      if (name === "app_open_bounty") return { bounty_id: "Q-020", dashboard: live.data };
+      return live.action(name, args);
+    },
+    { viewport: { width: 323, height: 640 } },
+  );
+  const question = frame.getByLabel("悬赏问题描述");
+  await question.fill("用不同方法证明");
+  const scope = frame.getByRole("group", { name: "奖励范围" });
+  assert.equal(await scope.count(), 0);
+  await button("作者自定").click();
+  assert.equal(await scope.locator("button").count(), 4);
+  await button("所有提交者").click();
+  assert.equal(await frame.locator("[data-composer] textarea").count(), 2);
+  assert.ok(
+    await frame.locator("[data-composer]").evaluate((el) => el.scrollWidth <= el.clientWidth),
+  );
+  await frame.getByLabel("Markdown 题面").fill("每人一张明信片。");
+  await button("发布悬赏").click();
+  await scope.waitFor({ state: "detached" });
+  const saved = calls.filter((c) => c.name === "app_open_bounty");
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].arguments.reward, "custom");
+  assert.equal(saved[0].arguments.reward_scope, "all_submitters");
+  assert.equal(saved[0].arguments.markdown_body, "每人一张明信片。");
+});
+
+test("Reply drafts survive a remote change and a stale submission never replaces a newer version", async (t) => {
+  const entry = { ...sharedBounty, claimants: ["conway"], body_sha: "v1", body_revision: 1 };
+  const live = liveHost({ ...liveBoard, bounties: [entry] });
+  const { frame, button, calls, page, wake } = await workspace(
+    t,
+    live.data,
+    (name, args) => {
+      if (name === "app_bounty" && args.action === "detail")
+        return { bounty: { ...live.data.bounties[0], markdown_body: "题面条款" } };
+      return live.action(name, args);
+    },
+    { viewport: { width: 340, height: 620 } },
+  );
+  await frame.locator('[data-bounty="Q-012"]').click();
+  await button("提交方案").click();
+  const field = frame.getByLabel("Markdown 方案");
+  await field.fill("我想用反证法");
+  await page.keyboard.press("Escape");
+  await button("继续编辑").click();
+  live.update({ bounties: [{ ...entry, body_sha: "v2", body_revision: 2 }] });
+  await wake();
+  await frame.getByText(/题面或方案已更新/).waitFor();
+  assert.equal(await field.inputValue(), "我想用反证法");
+  assert.ok(await button("确认提交").isDisabled());
+  assert.equal(calls.filter((c) => c.arguments.action === "submit").length, 0);
+  await button("取消").click();
+  await button("放弃草稿").click();
+  await button("提交方案").waitFor();
+});
+
+test("A new answer invalidates an open archive confirmation and preserves all earlier solutions", async (t) => {
+  const solved = {
+    member_id: "conway",
+    submission_id: "a",
+    round: 1,
+    status: "accepted",
+    rewarded: true,
+  };
+  const entry = {
+    ...sharedBounty,
+    claimants: ["conway", "xavier"],
+    answers: { sha: "one", threads: [solved] },
+  };
+  const live = liveHost({ ...liveBoard, viewer_id: "yukawa", bounties: [entry] });
+  let discussion = [
+    {
+      kind: "submit",
+      actor_id: "conway",
+      member_id: "conway",
+      submission_id: "a",
+      message: "第一份解答",
+    },
+  ];
+  const { frame, button, calls, wake } = await workspace(t, live.data, (name, args) => {
+    if (name === "app_bounty" && args.action === "detail")
+      return { bounty: { ...live.data.bounties[0], discussion } };
+    return live.action(name, args);
+  });
+  await frame.locator('[data-bounty="Q-012"]').click();
+  await button("归档悬赏").click();
+  await button("确认归档").waitFor();
+  discussion = [
+    ...discussion,
+    {
+      kind: "submit",
+      actor_id: "xavier",
+      member_id: "xavier",
+      submission_id: "b",
+      message: "另一份解答",
+    },
+  ];
+  live.update({
+    bounties: [
+      {
+        ...entry,
+        answers: {
+          sha: "two",
+          threads: [
+            solved,
+            {
+              member_id: "xavier",
+              submission_id: "b",
+              round: 1,
+              status: "submitted",
+              rewarded: false,
+            },
+          ],
+        },
+      },
+    ],
+  });
+  await wake();
+  await frame.getByText("另一份解答", { exact: true }).waitFor();
+  assert.ok(await button("确认归档").isDisabled());
+  await button("保持开放").click();
+  await button("采纳方案").waitFor();
+  await frame.getByText("第一份解答", { exact: true }).waitFor();
+  assert.equal(calls.filter((c) => c.arguments.action === "archive").length, 0);
+  assert.equal(calls.filter((c) => c.arguments.action === "detail").length, 2);
 });

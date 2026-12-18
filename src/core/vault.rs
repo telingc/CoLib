@@ -270,9 +270,9 @@ pub const DEFAULT_SCHEMA_MD: &str = r#"# CoLib 知识库结构规范（SCHEMA.md
 
 ## 4. 悬赏墙（OPEN_QUESTIONS.md）
 - 成员投递的问题可通过 `commit(bounty={action:"open", ...})` 编号为 `Q-NNN` 上墙。
-- 查看详情不会接榜。使用 `claim` 接榜，`release` 放弃。多人可以同时接榜，每次退出只影响自己。发榜可附咖啡、奶茶、甜点或请吃饭，奖励由成员线下约定。
-- 发榜人或接榜人的本地 Agent 核对题面与已保存的解答。获准后单独提交 `bounty={action:"review", bounty_id:"Q-NNN", verdict:"pass", resolution:"结论与依据", solution_slug:"解答页", solution_sha:"本次读取的 base_sha"}`。需补证或修正时使用 `revise`。
-- 评阅通过后，由发榜人或接榜人在详情点击「确认归档」。解答版本变化后需重新评阅。
+- 查看详情不会接榜。用 `claim` 接榜，提交前可用 `release` 退出。多人可同时作答。发榜时可选奖品与奖励范围，线下兑现。
+- 用单个题号读取题面和讨论。接榜人用 `bounty={action:"submit", bounty_id:"Q-NNN", message:"方案"}` 提交。已有题面时携带 `body_sha`，补充时携带本人的上一轮 `submission_id`。Agent 的 `review` 只提供参考。
+- 发榜人可反复请求补充或采纳多份方案。采纳后保持开放，只有发榜人可在采纳至少一份后归档。
 "#;
 
 pub fn normalize_rel_path(p: &Path) -> String {

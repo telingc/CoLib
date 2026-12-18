@@ -4,7 +4,15 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { BoardSync, Notice } from "./useBoardSync";
 
-const verbs = { claim: "接下了你的悬赏", archive: "归档了你的悬赏", wiki: "更新了共同笔记", edit: "更新了你参与的题面" };
+const verbs = {
+  submit: "提交了方案",
+  request_changes: "希望你补充方案",
+  accept: "采纳了你的方案",
+  claim: "接下了你的悬赏",
+  archive: "归档了你的悬赏",
+  wiki: "更新了共同笔记",
+  edit: "更新了你参与的题面",
+};
 
 export function BoardActions({ sync, open }: { sync: BoardSync; open: (notice: Notice) => void }) {
   const { inbox, busy, offline, refresh, mark } = sync;

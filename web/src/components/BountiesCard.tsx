@@ -25,16 +25,19 @@ export function BountyCover({
   detail = false,
   mine = false,
   stampMotion,
+  answerStatus,
 }: {
   entry: BountyEntry;
   memberMap: Members;
   isDark: boolean;
   detail?: boolean;
   mine?: boolean;
-  stampMotion?: "claimed" | "solved" | null;
+  stampMotion?: "claimed" | null;
+  answerStatus?: "submitted" | "changes_requested" | "accepted";
 }) {
   const solved = entry.status === "solved";
   const joined = entry.claimants?.length;
+  const accepted = entry.answers?.threads.some((t) => t.status === "accepted");
   return (
     <span
       className={cn(
@@ -63,12 +66,20 @@ export function BountyCover({
       {detail && (solved || mine) ? (
         <span
           key={solved ? "solved" : "claimed"}
-          className={cn("bounty-stamp", !solved && "bounty-joined")}
+          className={cn("bounty-stamp", !solved && answerStatus !== "accepted" && "bounty-joined")}
           data-motion={stampMotion || undefined}
           aria-hidden="true"
         >
           <Check size="1em" strokeWidth={3} />
-          {solved ? "已解决" : "已接榜"}
+          {solved
+            ? "已解决"
+            : answerStatus === "accepted"
+              ? "已采纳"
+              : answerStatus === "submitted"
+                ? "已提交"
+                : answerStatus === "changes_requested"
+                  ? "待补充"
+                  : "已接榜"}
           {stampMotion === "claimed" && !solved && (
             <span className="stamp-ring">
               {Array.from({ length: 10 }, (_, i) => (
@@ -81,7 +92,13 @@ export function BountyCover({
         <span className="ticket-id ticket-status">
           {solved ? <Check className="size-3" /> : <Hourglass className="size-3" />}
           <span className="truncate">
-            {solved ? "已解决" : entry.status === "reviewed" ? "待归档" : "解答中"}
+            {solved
+              ? "已解决"
+              : accepted
+                ? "保持开放"
+                : entry.status === "reviewed"
+                  ? "已评阅"
+                  : "解答中"}
           </span>
         </span>
       ) : null}

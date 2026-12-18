@@ -6,7 +6,12 @@ import { BountyForm } from "@/components/BountyForm";
 import { CollectionPager, CollectionSearch, useCollectionPage } from "./CollectionControls";
 import { MemberFilter } from "./MemberFilter";
 import { Button } from "@/components/ui/button";
-import { sortBounties, type BountyEntry, type DashboardMember, type Reward } from "@/lib/types";
+import {
+  sortBounties,
+  type BountyEntry,
+  type DashboardMember,
+  type PublishBounty,
+} from "@/lib/types";
 import { cn, normalizeSearch } from "@/lib/utils";
 
 interface BountiesFullViewProps {
@@ -17,12 +22,7 @@ interface BountiesFullViewProps {
   isDark: boolean;
   onBack: () => void;
   onSelectBounty: (bountyId: string) => void;
-  onOpenBounty?: (
-    title: string,
-    citation?: string,
-    reward?: Reward,
-    body?: string,
-  ) => Promise<void>;
+  onOpenBounty?: PublishBounty;
 }
 
 export function BountiesFullView({
@@ -140,8 +140,8 @@ export function BountiesFullView({
       {onOpenBounty && (
         <BountyForm
           autoFocus={false}
-          onPublish={async (title, citation, reward, body) => {
-            await onOpenBounty(title, citation, reward, body);
+          onPublish={async (question) => {
+            await onOpenBounty(question);
             reset();
             setStatusFilter("open");
           }}
@@ -155,7 +155,7 @@ export function BountiesFullView({
               ["all", "全部"],
               ["open", "待解"],
               ["claimed", "解答中"],
-              ["reviewed", "待归档"],
+              ["reviewed", "已评阅"],
               ["solved", "已解决"],
             ] as const
           ).map(([key, label]) => (

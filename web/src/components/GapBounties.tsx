@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ArrowUpRight, Plus, Sparkles, X } from "lucide-react";
-import type { BountyEntry, Reward } from "@/lib/types";
+import type { BountyEntry, PublishBounty } from "@/lib/types";
 import { BountyForm } from "./BountyForm";
 import { BountyReward } from "./BountyReward";
 import { Button } from "./ui/button";
@@ -19,7 +19,7 @@ export function GapBounties({
   gap: string;
   entries: BountyEntry[];
   onSelect: (id: string) => void;
-  onPublish?: (title: string, citation?: string, reward?: Reward, body?: string) => Promise<void>;
+  onPublish?: PublishBounty;
   onCancel?: () => void;
   onAttach?: () => void;
   autoFocus?: boolean;

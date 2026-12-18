@@ -116,7 +116,7 @@
       >先打开电势，再模拟同伴改稿。所有数据仅在本页生效，文件不会上传。</small
     >
     <button id="view" class="primary">打开电势</button><button id="edit">同伴改稿</button
-    ><button id="archive">同伴归档</button> <button id="net" aria-pressed="false">断开连接</button
+    ><button id="submit">同伴提交</button> <button id="net" aria-pressed="false">断开连接</button
     ><button id="theme">深色</button><button id="restart">重置</button>
   </header>
   <iframe sandbox="allow-scripts" title="CoLib 模拟看板"></iframe>
@@ -208,14 +208,12 @@
       date: new Date(Date.UTC(2026, 11, 16 - 251 + i)).toISOString().slice(0, 10),
       entries: (i * 71) % 17 < 9 ? [] : [{ member_id: members[i % 4].id, summary: "学习记录" }],
     }));
-    const activity = nodes
-      .slice(0, 6)
-      .map((n) => ({
-        date: n.created_at,
-        member_id: n.contributors[0],
-        target_path: n.path,
-        summary: n.label,
-      }));
+    const activity = nodes.slice(0, 6).map((n) => ({
+      date: n.created_at,
+      member_id: n.contributors[0],
+      target_path: n.path,
+      summary: n.label,
+    }));
     const board = () => ({
       mode: "global",
       schema_version: 3,
@@ -320,30 +318,37 @@
           : "模拟服务端已更新。等候约两秒，在笔记中点「查看新版」，或点看板右上角的铃铛。",
       );
     };
-    $("archive").onclick = () => {
+    const discussion = [];
+    $("submit").onclick = () => {
       keys.board++;
       keys.bounties++;
-      const feedback = "无限长线电荷的电势差含对数项。以无穷远为参考会发散，应选有限参考半径。";
-      Object.assign(question, {
-        status: "solved",
-        solved_by: "xavier",
-        solved_at: day,
-        resolution: feedback,
+      const reply = {
+        kind: "submit",
+        actor_id: "xavier",
+        member_id: "xavier",
+        submission_id: "demo-1",
+        body_revision: 0,
+        created_at: day,
         solution_slug: "potential",
-        assessment: {
-          id: "demo-1",
-          reviewer_id: "xavier",
-          solution_slug: "potential",
-          solution_sha: "demo",
-          reviewed_at: day,
-          verdict: "pass",
-          feedback,
-          stale: false,
-        },
-      });
-      notice("archive", question.id, question.title);
-      $("archive").disabled = true;
-      hint("你是发榜人。返回看板，点右上角铃铛，再点归档消息查看结论。");
+        message: "无限长线电荷的电势差含对数项。以无穷远为参考会发散，应选有限参考半径。",
+      };
+      discussion.push(reply);
+      question.answers = {
+        sha: "demo-1",
+        threads: [
+          {
+            member_id: "xavier",
+            round: 1,
+            status: "submitted",
+            submission_id: reply.submission_id,
+            body_revision: 0,
+            rewarded: false,
+          },
+        ],
+      };
+      notice("submit", question.id, question.title);
+      $("submit").disabled = true;
+      hint("你是发榜人。点看板右上角的铃铛，打开同伴提交的方案。");
     };
     $("net").onclick = () => {
       offline = !offline;
@@ -422,6 +427,46 @@
           updated: day,
           markdown: "# " + entry.label + " · 原稿\n\n" + texts[nodes.indexOf(entry)][2],
         });
+      }
+      if (name === "app_bounty" && a.bounty_id === question.id) {
+        if (a.action === "detail") return reply({ bounty: { ...question, discussion } });
+        const thread = question.answers?.threads[0];
+        if (
+          thread?.status === "submitted" &&
+          ["accept", "request_changes"].includes(a.action) &&
+          a.submission_id === thread.submission_id
+        ) {
+          discussion.push({
+            actor_id: "conway",
+            member_id: "xavier",
+            kind: a.action,
+            message: a.message,
+            created_at: day,
+            body_revision: 0,
+            submission_id: thread.submission_id,
+          });
+          thread.status = a.action === "accept" ? "accepted" : "changes_requested";
+          thread.rewarded = a.action === "accept";
+          question.answers.sha = "demo-2";
+          keys.board++;
+          keys.bounties++;
+          return reply({ bounty: question });
+        }
+        if (
+          a.action === "archive" &&
+          thread?.status === "accepted" &&
+          a.answers_sha === question.answers.sha
+        ) {
+          Object.assign(question, {
+            status: "solved",
+            solved_by: "xavier",
+            solved_at: day,
+            solution_slug: "potential",
+          });
+          keys.board++;
+          keys.bounties++;
+          return reply({ bounty: question });
+        }
       }
       if (name === "app_bounty" && a.action === "status")
         return reply({ bounty: bounties.find((q) => q.id === a.bounty_id) });

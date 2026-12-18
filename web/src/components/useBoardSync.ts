@@ -14,7 +14,7 @@ import type { DashboardData, MemberFocus, Revisions } from "@/lib/types";
 export interface Notice {
   id: number;
   actor_id: string;
-  kind: "claim" | "archive" | "wiki" | "edit";
+  kind: "claim" | "archive" | "wiki" | "edit" | "submit" | "request_changes" | "accept";
   target: string;
   title: string;
   created_at: string;

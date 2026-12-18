@@ -1,5 +1,5 @@
-import { CakeSlice, Coffee, CupSoda, Utensils } from "lucide-react";
-import type { Reward } from "@/lib/types";
+import { CakeSlice, Coffee, CupSoda, Gift, Utensils } from "lucide-react";
+import type { Reward, RewardScope } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const rewards = {
@@ -7,6 +7,14 @@ const rewards = {
   milk_tea: { label: "奶茶", icon: CupSoda },
   dessert: { label: "甜点", icon: CakeSlice },
   meal: { label: "请吃饭", icon: Utensils },
+  custom: { label: "作者自定", icon: Gift },
+};
+
+export const scopeName: Record<RewardScope, string> = {
+  first: "首位获采纳者",
+  first_two: "前两名获采纳者",
+  accepted: "所有获采纳者",
+  all_submitters: "所有提交者",
 };
 
 export function rewardName(reward?: Reward | null) {
@@ -33,13 +41,24 @@ export function BountyReward({
 export function RewardPicker({
   value,
   onChange,
+  scope,
+  onScope,
   disabled,
 }: {
   value?: Reward;
   onChange: (reward?: Reward) => void;
+  scope: RewardScope;
+  onScope: (scope: RewardScope) => void;
   disabled: boolean;
 }) {
-  const choices: (Reward | undefined)[] = [undefined, "coffee", "milk_tea", "dessert", "meal"];
+  const choices: (Reward | undefined)[] = [
+    undefined,
+    "coffee",
+    "milk_tea",
+    "dessert",
+    "meal",
+    "custom",
+  ];
   return (
     <fieldset className="min-w-0" disabled={disabled}>
       <legend className="mb-1.5 text-[11px] text-muted-foreground">
@@ -63,6 +82,31 @@ export function RewardPicker({
           </button>
         ))}
       </div>
+      {value && (
+        <div className="mt-2.5 space-y-1.5">
+          <div role="group" aria-label="奖励范围" className="flex flex-wrap items-center gap-1">
+            {(Object.keys(scopeName) as RewardScope[]).map((key) => (
+              <button
+                type="button"
+                key={key}
+                aria-pressed={scope === key}
+                onClick={() => onScope(key)}
+                className={cn(
+                  "min-h-7 rounded-lg border px-2 text-[11px] transition-colors",
+                  scope === key
+                    ? "border-foreground/40 bg-accent font-medium text-foreground"
+                    : "border-transparent text-muted-foreground hover:bg-muted",
+                )}
+              >
+                {scopeName[key]}
+              </button>
+            ))}
+          </div>
+          {value === "custom" && (
+            <p className="text-[11px] text-muted-foreground">在题面中说明奖励和兑现方式即可。</p>
+          )}
+        </div>
+      )}
     </fieldset>
   );
 }

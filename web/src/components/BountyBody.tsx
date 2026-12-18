@@ -9,6 +9,7 @@ import type { BountyEntry } from "@/lib/types";
 interface Props {
   entry: BountyEntry;
   owner: boolean;
+  onSaved: (fresh: BountyEntry) => void;
   busy: boolean;
   editing: boolean;
   onEditing: (editing: boolean) => void;
@@ -20,6 +21,7 @@ interface Props {
 export function BountyBody({
   entry,
   owner,
+  onSaved,
   busy,
   editing,
   onEditing,
@@ -27,42 +29,15 @@ export function BountyBody({
   onRead,
   onOpenExternal,
 }: Props) {
-  const [loaded, setLoaded] = useState<{ sha: string; text: string }>();
-  const [loadError, setLoadError] = useState("");
-  const [retry, setRetry] = useState(0);
   const [draft, setDraft] = useState({ sha: "", text: "" });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [discard, setDiscard] = useState(false);
   const editor = useRef<HTMLDivElement>(null);
   const sha = entry.body_sha ?? "";
-  const text = entry.markdown_body ?? (!sha ? "" : loaded?.sha === sha ? loaded.text : undefined);
+  const text = entry.markdown_body ?? "";
   const canEdit = owner && entry.status !== "solved" && !!onUpdate;
   const stale = draft.sha !== sha || !canEdit;
-  const current = useRef(entry);
-  current.current = entry;
-
-  useEffect(() => {
-    if (text !== undefined || !onUpdate || editing) return;
-    let cancelled = false;
-    setLoadError("");
-    onUpdate(current.current, "detail")
-      .then((fresh) => {
-        if (cancelled) return;
-        if (fresh.body_sha !== sha || !fresh.markdown_body) {
-          window.dispatchEvent(new Event("colib-written"));
-          throw new Error("题面已变更，请同步最新版本。");
-        }
-        setLoaded({ sha, text: fresh.markdown_body });
-      })
-      .catch((reason) => {
-        if (!cancelled) setLoadError(reason instanceof Error ? reason.message : "无法加载题面。");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [sha, text, retry, editing, onUpdate]);
-
   useEffect(() => {
     if (editing) editor.current?.scrollIntoView({ block: "nearest" });
   }, [editing]);
@@ -72,10 +47,10 @@ export function BountyBody({
     setSaving(true);
     setError("");
     try {
-      const fresh = await onUpdate(entry, "edit", draft.text);
+      const fresh = await onUpdate(entry, "edit", { markdown_body: draft.text });
       if (!fresh.body_sha || fresh.body_sha === draft.sha)
         throw new Error("请同步后核对最新题面。");
-      setLoaded({ sha: fresh.body_sha, text: draft.text });
+      onSaved({ ...fresh, markdown_body: draft.text });
       onEditing(false);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "保存失败，草稿已保留。");
@@ -101,10 +76,14 @@ export function BountyBody({
           <p role="alert" className="text-xs text-destructive">
             题面或状态已变更。草稿仍保留，请复制后取消编辑，再核对最新版本。
           </p>
+        ) : entry.answers?.threads.some((t) => t.status !== "accepted") ? (
+          <p className="text-xs text-muted-foreground">
+            修改后，未采纳的方案需按新题面重新提交。已经采纳的方案会保留。
+          </p>
         ) : (
           entry.assessment &&
           !entry.assessment.stale && (
-            <p className="text-xs text-muted-foreground">修改后原评阅会失效，需要重新验收。</p>
+            <p className="text-xs text-muted-foreground">修改后原评阅会失效，需要重新评阅。</p>
           )
         )}
         {error && (
@@ -150,23 +129,7 @@ export function BountyBody({
         </div>
       </div>
     );
-  if (text === undefined)
-    return (
-      <div className="mt-4 text-xs text-muted-foreground" role="status">
-        {loadError || !onUpdate ? (
-          <>
-            {loadError || "请重新连接以读取题面。"}{" "}
-            {onUpdate && (
-              <Button variant="ghost" size="xs" onClick={() => setRetry((x) => x + 1)}>
-                重试
-              </Button>
-            )}
-          </>
-        ) : (
-          "正在读取题面…"
-        )}
-      </div>
-    );
+  if (!text && sha && !editing) return null;
   if (!text && !canEdit) return null;
   return (
     <section aria-label="悬赏题面" className="mt-3">

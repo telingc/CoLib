@@ -27,6 +27,9 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
             UNIQUE(member_id,event,kind,target)
          );
          CREATE INDEX IF NOT EXISTS inbox_member ON inbox(member_id,id DESC);
+         CREATE TABLE IF NOT EXISTS opened_acceptances (
+            notice_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE
+         );
          CREATE TABLE IF NOT EXISTS submission_receipts (
             member_id TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
             result TEXT NOT NULL, commit_hash TEXT, PRIMARY KEY (member_id,request_id)
@@ -260,6 +263,26 @@ impl Db {
             unread,
             items,
         })
+    }
+
+    /// Distinct from "seen": marking all read or polling a dashboard never
+    /// consumes a celebration. Only one device can insert this receipt.
+    pub(crate) fn open_acceptance(
+        &self,
+        member: &str,
+        id: i64,
+        target: &str,
+        author: &str,
+    ) -> Result<bool> {
+        ensure!(id > 0, "需要有效的通知编号");
+        let conn = self.conn.lock().unwrap();
+        let won = conn.execute(
+            "INSERT OR IGNORE INTO opened_acceptances(notice_id)
+             SELECT id FROM inbox WHERE id=?1 AND member_id=?2 AND kind='accept'
+             AND target=?3 AND actor_id=?4",
+            params![id, member, target, author],
+        )?;
+        Ok(won == 1)
     }
 
     /// The highest visible id prevents a concurrent arrival from being marked read.

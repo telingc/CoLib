@@ -18,7 +18,41 @@ export interface HeatmapDay {
   entries: HeatmapEntry[];
 }
 
-export type Reward = "coffee" | "milk_tea" | "dessert" | "meal";
+export type Reward = "coffee" | "milk_tea" | "dessert" | "meal" | "custom";
+export type RewardScope = "first" | "first_two" | "accepted" | "all_submitters";
+export interface NewBounty {
+  title: string;
+  citation?: string;
+  reward?: Reward;
+  reward_scope?: RewardScope;
+  markdown_body?: string;
+}
+export type PublishBounty = (question: NewBounty) => Promise<void>;
+
+export interface AnswerThread {
+  member_id: string;
+  submission_id: string;
+  round: number;
+  status: "submitted" | "changes_requested" | "accepted";
+  body_revision: number;
+  accepted_rank?: number;
+  rewarded: boolean;
+  stale?: boolean;
+  solution_slug?: string;
+  solution_sha?: string;
+}
+
+export interface BountyReply {
+  actor_id: string;
+  member_id: string;
+  submission_id: string;
+  kind: "submit" | "request_changes" | "accept";
+  created_at: string;
+  body_revision: number;
+  solution_slug?: string;
+  solution_sha?: string;
+  message?: string;
+}
 
 export interface BountyEntry {
   id: string;
@@ -40,6 +74,9 @@ export interface BountyEntry {
   solved_by?: string | null;
   claimants?: string[];
   reward?: Reward | null;
+  reward_scope?: RewardScope | null;
+  answers?: { sha: string; threads: AnswerThread[] };
+  discussion?: BountyReply[];
   resolution?: string | null;
   solved_at?: string | null;
   solution_slug?: string | null;

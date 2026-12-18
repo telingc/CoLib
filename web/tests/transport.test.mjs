@@ -369,7 +369,7 @@ test(
       await student.wake();
       await student.button("概念 · 恒零电场").waitFor();
       await student.frame.locator('[data-bounty="' + id + '"]').click();
-      await student.button("请 Agent 验收").waitFor();
+      await student.button("请 Agent 评阅").waitFor();
       await student.frame.getByRole("heading", { name: "条件" }).waitFor();
       assert.equal(await student.button("编辑题面").count(), 0);
 
@@ -408,26 +408,72 @@ test(
         },
       });
       await student.wake();
-      await student.button("确认归档").waitFor();
+      await student.frame.getByText("评阅通过", { exact: true }).waitFor();
+      assert.equal(await student.button("归档悬赏").count(), 0);
+      await student.button("提交方案").click();
+      await student.frame
+        .getByLabel("Markdown 方案")
+        .fill("沿任意路径积分。$\\Delta V=0$，详见 [[field]]。");
+      await student.button("预览方案").click();
+      await student.frame.getByLabel("方案预览").locator("math").waitFor();
+      await student.button("确认提交").click();
+      await student.frame.getByText("方案已送达发榜人").waitFor();
       assert.equal(await student.frame.locator(".bounty-burst").count(), 0);
-      await student.button("确认归档").click();
-      await student.frame.locator(".bounty-burst > *").first().waitFor({ state: "attached" });
-      await student.frame.getByText("reviewer 已归档").waitFor();
+      await student.frame.getByText("待回应", { exact: true }).waitFor();
+
       const unread = await call(owner, "notifications");
       assert.deepEqual(
         unread.items.map((n) => n.kind),
-        ["archive", "claim"],
+        ["submit", "claim"],
       );
-      assert.equal((await call(owner, "notifications")).unread, 2);
       assert.equal((await call(peer, "notifications")).unread, 0);
       const author = await render(browser, lab.host, owner);
       await author.button("我的通知，2 条未读").click();
-      await author.frame.getByText(/归档了你的悬赏/).click();
-      await author.frame.getByText("reviewer 已归档").waitFor();
+      await author.frame.getByText(/提交了方案/).click();
+      await author.button("请求补充").click();
+      await author.frame.getByLabel("补充要求").fill("请说明连通性为什么必要。");
+      await author.button("发送请求").click();
+      await author.frame.getByText("待补充", { exact: true }).waitFor();
+      await student.wake();
+      await student.frame.getByText("请说明连通性为什么必要。").waitFor();
+      await student.button("补充方案").click();
+      await student.frame
+        .getByLabel("Markdown 方案")
+        .fill("两点间存在完全位于区域内的分段光滑路径，积分为零。");
+      await student.button("确认提交").click();
+      await student.frame.getByText("第 2 轮", { exact: true }).waitFor();
+      await author.wake();
+      await author.frame.getByText(/两点间存在/).waitFor();
+      await author.button("查看之前的讨论").click();
+      await author.frame.getByText("请说明连通性为什么必要。").waitFor();
+      await author.button("采纳方案").click();
+      await author.frame.getByLabel("采纳理由").fill("关键条件补全了");
+      await author.button("确认采纳").click();
+      await author.button("保持开放").click();
+      await author.button("归档悬赏").waitFor();
       assert.equal(await author.frame.locator(".bounty-burst").count(), 0);
-      await author.button("关闭悬赏详情").click();
-      await author.button("我的通知，1 条未读").waitFor();
-      assert.equal((await call(owner, "notifications")).unread, 1);
+      await student.wake();
+      await student.frame.getByRole("article").getByText("已采纳", { exact: true }).waitFor();
+      assert.equal(await student.frame.locator(".bounty-burst").count(), 0);
+      await student.button("关闭悬赏详情").click();
+      await author.button("归档悬赏").click();
+      await author.button("确认归档").click();
+      await author.frame.locator(".bounty-stamp").filter({ hasText: "已解决" }).waitFor();
+      assert.equal(await author.frame.locator(".bounty-burst").count(), 0);
+      await student.wake();
+      await student.button("我的通知，2 条未读").click();
+      await student.frame.getByText(/采纳了你的方案/).click();
+      await student.frame.locator(".bounty-burst > *").first().waitFor({ state: "attached" });
+      await student.frame.getByText("关键条件补全了").waitFor();
+      await student.button("关闭悬赏详情").click();
+      await student.button("我的通知，1 条未读").click();
+      await student.frame.getByText(/采纳了你的方案/).click();
+      await student.frame.getByText("关键条件补全了").waitFor();
+      assert.equal(await student.frame.locator(".bounty-burst").count(), 0);
+      assert.deepEqual(
+        (await call(peer, "notifications")).items.map((n) => n.kind),
+        ["request_changes"],
+      );
       assert.deepEqual([...author.errors, ...student.errors], []);
     } finally {
       await browser?.close();

@@ -22,7 +22,7 @@
 ## 3. 同伴、悬赏与素材
 
 - `locate(view="peers", topic="电势", days=14)` 返回 `topics`。只根据命中记录附一行成员与日期，不把活跃记录解释为掌握程度、认同某观点或当前在线。
-- `locate(view="bounties", queries=["Q-012"])` 按单个确切题号读取可选的 `markdown_body` 和 `body_sha`、`claimants`、奖励、状态与出处。多题列表仅附摘要，不能只看标题评阅。已有人接榜仍可一起作答。查看解答时区分参与人、验收人和原稿作者。仅咨询时不写入，实际发榜或评阅用 [悬赏与本地验收](./bounty-review.md)。
+- `locate(view="bounties", queries=["Q-012"])` 按单个题号读取可选题面、版本、讨论和各人的最新状态。多题列表只附摘要。已采纳的题目只要未归档仍可继续参与。区分发榜人、作答者、评阅者与原稿作者。具体操作见 [悬赏协作](./bounty-review.md)。
 - `locate(view="books", queries=["电动力学","electrodynamics"])` 返回 `books`。取 `id` 作为 `book_slug`，取 `pages` 校验页号。只想看一页就打开 `dashboard(view="pdf", book_slug=..., page=...)`，需要整本时按 [传输流程 §5](./upload-transform.md) 下载。
 
 馆藏和悬赏搜索中，`queries` 内各项按任一命中匹配。单项内的空格表示同时满足，例如 `["电磁学 讲义 @xavier"]`。完整题号单独作为一项时仅精确匹配。找成员参与的悬赏也可用 `["@xavier 奶茶"]`。先用最小范围检索。只浏览目录时带 `limit=8`，需要更多结果才把 `next_offset` 作为下一次的 `offset`，并保留原查询和页长。全部列出时可省略 `queries` 与 `limit`。给出题号或书目编号前核对返回的原值，旧服务器可能忽略筛选参数。

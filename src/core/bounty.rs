@@ -1,8 +1,10 @@
 //! Markdown remains the source of truth. Each command validates one transition
 //! under CoreService's existing write lock, before any raw or Wiki write.
+mod answers;
 use super::vault::{
     content_sha256, replace_file, resolve_wiki_file_path, safe_vault_path, validate_wiki_slug,
 };
+pub use answers::{AnswerIndex, AnswerStatus, AnswerThread, Reply, ReplyKind, REWARD_SCOPES};
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use regex::Regex;
@@ -37,6 +39,12 @@ pub struct Assessment {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BountyEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reward_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<AnswerIndex>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discussion: Vec<Reply>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assessment: Option<Assessment>,
     pub id: String,
     pub status: String,
@@ -70,6 +78,14 @@ pub struct BountyEntry {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct CommitBountyInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reward_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers_sha: Option<String>,
     pub verdict: Option<String>,
     pub solution_sha: Option<String>,
     pub review_id: Option<String>,
@@ -87,7 +103,7 @@ pub struct CommitBountyInput {
     pub resolution: Option<String>,
 }
 
-pub const REWARDS: [&str; 5] = ["none", "coffee", "milk_tea", "dessert", "meal"];
+pub const REWARDS: [&str; 6] = ["none", "coffee", "milk_tea", "dessert", "meal", "custom"];
 
 fn is_zero(value: &u32) -> bool {
     *value == 0
@@ -120,6 +136,7 @@ pub fn reward_label(code: &str) -> &str {
         "milk_tea" => "奶茶",
         "dessert" => "甜点",
         "meal" => "请吃饭",
+        "custom" => "作者自定",
         _ => "无奖励",
     }
 }
@@ -188,6 +205,20 @@ fn parse_row(line: &str) -> Option<BountyEntry> {
     };
     let gap_slug = take_prefix(&mut tail, "gap:").map(wiki);
     let reward = take_prefix(&mut tail, "reward:").map(String::from);
+    // A missing scope on a legacy ticket keeps its old snapshot byte-for-byte.
+    // Readers apply the default (all accepted members) at display time.
+    let reward_scope = reward.as_ref().and_then(|_| {
+        let mut rest = tail;
+        let scope = take_prefix(&mut rest, "scope:").filter(|s| REWARD_SCOPES.contains(s))?;
+        tail = rest;
+        Some(scope.to_string())
+    });
+    let mut rest = tail;
+    let answers = take_prefix(&mut rest, "answers:")
+        .and_then(|s| serde_json::from_str::<AnswerIndex>(&decode_field(s)).ok());
+    if answers.is_some() {
+        tail = rest;
+    }
     // An old citation may itself start with "body:" and be followed by a
     // question containing pipes. Consume only our versioned column.
     let mut rest = tail;
@@ -230,6 +261,9 @@ fn parse_row(line: &str) -> Option<BountyEntry> {
         created_at,
         claimants,
         reward,
+        reward_scope,
+        answers,
+        discussion: Vec::new(),
         resolution,
         solved_by,
         solved_at,
@@ -286,6 +320,7 @@ pub fn next_bounty_id(entries: &[BountyEntry]) -> String {
 impl BountyEntry {
     pub(super) fn with_details(mut self, vault: &Path) -> Result<Self> {
         self.markdown_body = self.read_body(vault)?;
+        self.load_discussion(vault)?;
         Ok(self)
     }
 
@@ -307,8 +342,8 @@ impl BountyEntry {
         Ok(Some(text))
     }
 
-    // Archive eligibility is derived from the bytes on disk. Never trust
-    // the version supplied by an open tab or a cached dashboard snapshot.
+    // An Agent assessment is advisory. Only an explicit answer acceptance
+    // by the author can unlock archiving.
     fn checked(mut self, vault: &Path) -> Self {
         if self.status == "solved" {
             return self;
@@ -327,7 +362,11 @@ impl BountyEntry {
                     solution_version(vault, slug).ok().as_deref() != r.solution_sha.as_deref()
                         || r.solution_sha.is_none()
                 });
-            if !r.stale && r.verdict == "pass" && r.solution_slug.is_some() {
+            if self.answers.is_none()
+                && !r.stale
+                && r.verdict == "pass"
+                && r.solution_slug.is_some()
+            {
                 self.status = "reviewed".into();
             }
         }
@@ -358,6 +397,13 @@ impl BountyEntry {
         if let Some(reward) = &self.reward {
             line.push_str(&format!("reward:{reward} | "));
         }
+        if let Some(scope) = &self.reward_scope {
+            line.push_str(&format!("scope:{scope} | "));
+        }
+        if let Some(answers) = &self.answers {
+            let data = serde_json::to_string(answers).expect("serializable answer index");
+            line.push_str(&format!("answers:{} | ", encode_field(&data)));
+        }
         if let Some(sha) = &self.body_sha {
             line.push_str(&format!("body:{}:{sha} | ", self.body_revision));
         }
@@ -382,7 +428,7 @@ impl BountyEntry {
     fn heading(&self) -> &'static str {
         match self.status.as_str() {
             "claimed" => "## 解答中",
-            "reviewed" => "## 待归档",
+            "reviewed" => "## 解答中",
             "solved" => "## 已解决",
             _ => "## 待解",
         }
@@ -425,6 +471,13 @@ impl BountyEntry {
             }
             "release" => {
                 ensure!(joined, "你尚未接榜");
+                ensure!(
+                    self.thread(member).is_none(),
+                    super::reject(
+                        "already_submitted",
+                        "已提交的方案与讨论会保留，不能撤销接榜"
+                    )
+                );
                 self.claimants.retain(|id| id != member);
                 if self.claimants.is_empty() {
                     self.status = "open".into();
@@ -488,29 +541,8 @@ impl BountyEntry {
                     stale: false,
                 });
             }
-            "archive" => {
-                ensure!(
-                    joined || self.author_id == member,
-                    super::reject("permission_denied", "仅发榜人或接榜人可确认归档")
-                );
-                let r = self
-                    .assessment
-                    .as_ref()
-                    .ok_or_else(|| super::reject("review_required", "尚未评阅"))?;
-                ensure!(
-                    self.status == "reviewed"
-                        && !r.stale
-                        && r.verdict == "pass"
-                        && Some(&r.id) == input.review_id.as_ref(),
-                    super::reject("review_stale", "conflict: 评阅未通过或已经失效，请重新评阅")
-                );
-                self.read_body(vault)?;
-                self.resolution = Some(r.feedback.replace(['\r', '\n'], " "));
-                self.status = "solved".into();
-                self.solved_by = Some(member.into());
-                self.solved_at = Some(now.to_rfc3339_opts(SecondsFormat::Secs, true));
-                self.solution_slug = r.solution_slug.clone();
-            }
+            "submit" | "request_changes" | "accept" => {} // validated with the transcript below
+            "archive" => self.archive(input, member, vault, now)?,
             _ => bail!("unknown bounty action '{action}'"),
         }
         Ok(())
@@ -583,6 +615,8 @@ impl BountyChange {
             ensure!(!entries.iter().any(|b| b.id == id), "no free bounty id");
             let reward = input.reward.as_deref().unwrap_or("none");
             ensure!(REWARDS.contains(&reward), "未知奖励，请重新选择");
+            let scope = input.reward_scope.as_deref().unwrap_or("accepted");
+            ensure!(REWARD_SCOPES.contains(&scope), "未知奖励范围，请重新选择");
             BountyEntry {
                 id,
                 status: "open".into(),
@@ -598,6 +632,9 @@ impl BountyChange {
                 assessment: None,
                 claimants: Vec::new(),
                 reward: (reward != "none").then(|| reward.to_string()),
+                reward_scope: (reward != "none").then(|| scope.to_string()),
+                answers: None,
+                discussion: Vec::new(),
                 resolution: None,
                 solved_by: None,
                 solved_at: None,
@@ -613,7 +650,9 @@ impl BountyChange {
             entry.checked(vault)
         };
 
-        let body = if let Some(text) = &input.markdown_body {
+        let body = if matches!(action, "submit" | "accept" | "request_changes") {
+            Some(entry.record_answer(input, member, vault, now)?)
+        } else if let Some(text) = &input.markdown_body {
             let markdown = normalize_body(text)?;
             let path = body_path(vault, &entry.id)?;
             let previous = entry.read_body(vault)?;

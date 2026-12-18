@@ -1585,7 +1585,9 @@ fn test_prompt_store_embedded_and_hot_override() {
     assert!(default_inst.contains("citations=[]"));
     assert!(embedded
         .skill_bounty_review()
-        .contains("\"action\": \"review\""));
+        .contains("\"action\": \"submit\""));
+    assert!(embedded.skill_bounty_review().contains("submission_id"));
+    assert!(embedded.skill_bounty_review().contains("发榜人在详情里亲自"));
     assert!(!embedded
         .skill_bounty_review()
         .contains("\"action\": \"solve\""));
@@ -1642,7 +1644,11 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
 
     let schema = service.config.vault_dir.join("SCHEMA.md");
     let initial = fs::read_to_string(&schema).unwrap();
-    assert!(initial.contains("action:\"review\"") && initial.contains("确认归档"));
+    assert!(
+        initial.contains("action:\"submit\"")
+            && initial.contains("只有发榜人")
+            && initial.contains("保持开放")
+    );
     assert!(!initial.contains("双层引证"));
     let old = "# 旧版团队规范\n\n双层引证。自定义补充。\n";
     fs::write(&schema, old).unwrap();
@@ -2212,7 +2218,38 @@ async fn test_bounty_shared_claims_rewards_and_agent_review() {
         .id;
     let archive = json!({"jsonrpc":"2.0","id":42,"method":"tools/call",
         "params":{"name":"app_bounty","arguments":{"action":"archive","bounty_id":"Q-002","review_id":review_id}}});
-    let answer = process_stdio_line(&service, &other, &archive.to_string())
+    // A positive assessment, including a pre-upgrade review_id, cannot replace
+    // a real submission and the author's explicit decision.
+    for actor in [&other, &first] {
+        let denied = process_stdio_line(&service, actor, &archive.to_string())
+            .await
+            .unwrap();
+        assert_eq!(denied["result"]["isError"], true);
+    }
+    let submit = serde_json::from_value(json!({"bounty":{
+        "action":"submit","bounty_id":"Q-002","solution_slug":"potential",
+        "solution_sha":colib::core::vault::content_sha256("# 电势\n\n$V=0$\n")
+    }}))
+    .unwrap();
+    let submitted = service
+        .commit_knowledge(&other, submit)
+        .await
+        .unwrap()
+        .changed_bounty
+        .unwrap();
+    let decision = json!({"jsonrpc":"2.0","id":43,"method":"tools/call",
+        "params":{"name":"app_bounty","arguments":{"action":"accept","bounty_id":"Q-002","submission_id":submitted.thread("conway").unwrap().submission_id, "message":verdict}}});
+    let accepted = process_stdio_line(&service, &first, &decision.to_string())
+        .await
+        .unwrap();
+    assert_eq!(
+        accepted["result"]["structuredContent"]["bounty"]["status"], "claimed",
+        "{accepted:?}"
+    );
+    let mut archive = archive;
+    archive["params"]["arguments"]["answers_sha"] =
+        accepted["result"]["structuredContent"]["bounty"]["answers"]["sha"].clone();
+    let answer = process_stdio_line(&service, &first, &archive.to_string())
         .await
         .unwrap();
     assert_eq!(
@@ -2225,7 +2262,20 @@ async fn test_bounty_shared_claims_rewards_and_agent_review() {
         .is_err());
     let alerts = service.db.inbox(&first.id, None, true).unwrap();
     let items = alerts.items.unwrap();
-    assert_eq!(items.iter().filter(|i| i.kind == "archive").count(), 1);
+    assert_eq!(items.iter().filter(|i| i.kind == "submit").count(), 1);
+    assert_eq!(items.iter().filter(|i| i.kind == "archive").count(), 0);
+    assert_eq!(
+        service
+            .db
+            .inbox(&other.id, None, true)
+            .unwrap()
+            .items
+            .unwrap()
+            .iter()
+            .filter(|i| i.kind == "accept")
+            .count(),
+        1
+    );
     assert_eq!(service.db.inbox(&third.id, None, false).unwrap().unread, 0);
     service.db.mark_seen(&third.id, items[0].id, true).unwrap();
     assert_eq!(

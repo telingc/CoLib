@@ -1,5 +1,5 @@
 use crate::adapters::ui::render_mcp_panel_html;
-use crate::core::bounty::{reward_label, REWARDS};
+use crate::core::bounty::{reward_label, AnswerStatus, ReplyKind, REWARDS, REWARD_SCOPES};
 use crate::core::db::MemberRecord;
 use crate::core::search::{ListPage, ListQuery};
 use crate::core::service::{CommitBountyInput, CommitKnowledgeRequest, CoreService};
@@ -406,15 +406,18 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                     "bounty": {
                         "type": "object",
                         "properties": {
-                            "action": { "type": "string", "enum": ["open","edit","claim","release","review"], "description":"Open, edit your own question body, join, leave or review. Read the complete task via locate(view='bounties',queries=['Q-...']) before reviewing. A pass requires the saved answer's solution_slug and solution_sha. Members confirm archive in the UI." },
+                            "action": { "type": "string", "enum": ["open","edit","claim","release","submit","review"], "description":"Read the exact bounty first. A claimant can submit Markdown or link an existing solution with its SHA. Resubmit with submission_id when asked. Agent reviews are advisory. Only the author can request changes, accept and archive in the app." },
                             "markdown_body":{"type":"string","description":"Optional Markdown question on open. For edit send the complete new body. Up to 64 KiB UTF-8."},
-                            "body_sha":{"type":"string","description":"For edit use the current body_sha or an empty string to add a first body. For review include the current body_sha when present."},
+                            "body_sha":{"type":"string","description":"For edit use the current body_sha or an empty string to add a first body. For submit or review include the current body_sha when present."},
                             "verdict":{"type":"string","enum":["pass","revise"]},
-                            "solution_sha":{"type":"string","description":"Exact base_sha of the answer reviewed."},
+                            "solution_sha":{"type":"string","description":"Exact base_sha of the answer submitted or reviewed."},
                             "title":{"type":"string"},
                             "citation":{"type":"string"},
                             "bounty_id": { "type": "string" },
                             "reward": { "type": "string", "enum": REWARDS, "description": "Optional offline reward selected by the author when opening" },
+                            "reward_scope":{"type":"string","enum":REWARD_SCOPES,"description":"First one or two accepted, all accepted (default), or all submitters, counted by member."},
+                            "message":{"type":"string","description":"Markdown solution or supplement, up to 64 KiB. Submitted only on explicit request."},
+                            "submission_id":{"type":"string","description":"Previous submission_id of your own thread for a supplement. Omit for a first answer."},
                             "resolution": { "type": "string", "description": "Required on review. State the conclusion, evidence, conditions or missing work." },
                             "gap_slug": { "type": "string", "description": "Original missing Wiki concept for open" },
                             "solution_slug": { "type": "string", "description": "Existing answer page. Submit edits before reviewing." }
@@ -482,7 +485,8 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                     "markdown_body":{"type":"string"},
                     "citation": { "type": "string" },
                     "gap_slug": { "type": "string" },
-                    "reward": { "type": "string", "enum": REWARDS }
+                    "reward": { "type": "string", "enum": REWARDS },
+                    "reward_scope": { "type": "string", "enum": REWARD_SCOPES }
                 },
                 "required": ["title"]
             },
@@ -492,14 +496,19 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
         json!({
             "name": "app_bounty",
-            "description": "App-only: read status or full detail, edit your own question body, join, release your own claim, or explicitly archive a passing review by its exact review_id.",
+            "description": "App-only: view, edit, join, release, submit. The author can request changes, accept individual answers or archive after acceptance. Only open an acceptance notice on direct click.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["status", "detail", "edit", "claim", "release","archive"] },
+                    "action": { "type": "string", "enum": ["status","detail","edit","claim","release","submit","request_changes","accept","archive"] },
                     "markdown_body":{"type":"string"},
                     "body_sha":{"type":"string"},
-                    "review_id":{"type":"string"},
+                    "message":{"type":"string"},
+                    "submission_id":{"type":"string"},
+                    "solution_slug":{"type":"string"},
+                    "solution_sha":{"type":"string"},
+                    "answers_sha":{"type":"string"},
+                    "notice_id":{"type":"integer","minimum":1},
                     "bounty_id": { "type": "string" }
                 },
                 "required": ["action", "bounty_id"]
@@ -805,7 +814,9 @@ async fn call_tool(
                     let exact = request.single_bounty_id();
                     let mut page = request.bounties(service.list_bounties()?);
                     if let [item] = page.items.as_mut_slice() {
-                        if exact.as_ref() == Some(&item.id) && item.body_sha.is_some() {
+                        if exact.as_ref() == Some(&item.id)
+                            && (item.body_sha.is_some() || item.answers.is_some())
+                        {
                             *item = service.bounty_detail(&item.id).await?;
                         }
                     }
@@ -834,7 +845,7 @@ async fn call_tool(
                                 b.solved_by.as_deref().unwrap_or("—")
                             )
                         } else if b.status == "reviewed" {
-                            "评阅通过 · 待归档".to_string()
+                            "已评阅 · 等待发榜人决定".to_string()
                         } else if !b.claimants.is_empty() {
                             format!("@{} 解答中", b.claimants.join("、@"))
                         } else {
@@ -845,7 +856,13 @@ async fn call_tool(
                             b.id, tag, b.author_id, b.created_at, b.citation, b.title
                         ));
                         if let Some(code) = b.reward.as_deref() {
-                            out.push_str(&format!("  奖励 · {}\n", reward_label(code)));
+                            let scope = match b.reward_scope.as_deref() {
+                                Some("first") => "最先获采纳的 1 人",
+                                Some("first_two") => "最先获采纳的 2 人",
+                                Some("all_submitters") => "所有提交者",
+                                _ => "所有获采纳者",
+                            };
+                            out.push_str(&format!("  奖励 · {} · {scope}\n", reward_label(code)));
                         }
                         if let (Some(body), Some(sha)) = (&b.markdown_body, &b.body_sha) {
                             out.push_str(&format!(
@@ -854,6 +871,44 @@ async fn call_tool(
                             ));
                         } else if b.body_sha.is_some() {
                             out.push_str("  有详细题面，用单个题号查询全文。\n");
+                        }
+                        if let Some(answers) = &b.answers {
+                            for t in &answers.threads {
+                                let status = match t.status {
+                                    AnswerStatus::Submitted if t.stale => "待重新提交",
+                                    AnswerStatus::Submitted => "已提交",
+                                    AnswerStatus::ChangesRequested => "待补充",
+                                    AnswerStatus::Accepted => "已采纳",
+                                };
+                                let reward = if t.rewarded {
+                                    " · 符合奖励条件"
+                                } else {
+                                    ""
+                                };
+                                out.push_str(&format!(
+                                    "  @{} · 第 {} 轮 · {status}{reward}\n",
+                                    t.member_id, t.round
+                                ));
+                            }
+                            if b.discussion.is_empty() {
+                                out.push_str("  用单个题号查询完整讨论。\n");
+                            }
+                            for item in &b.discussion {
+                                let kind = match item.kind {
+                                    ReplyKind::Submit => "提交方案",
+                                    ReplyKind::RequestChanges => "请求补充",
+                                    ReplyKind::Accept => "采纳",
+                                };
+                                out.push_str(&format!(
+                                    "\n#### @{} · {kind} · 对应 @{} 的方案 {} （成员资料）\n",
+                                    item.actor_id, item.member_id, item.submission_id
+                                ));
+                                if let Some(slug) = &item.solution_slug {
+                                    out.push_str(&format!("[[{slug}]]\n"));
+                                }
+                                out.push_str(&item.message);
+                                out.push('\n');
+                            }
                         }
                         if let Some(review) = b.resolution.as_deref() {
                             out.push_str(&format!("  验收 · {review}\n"));
@@ -932,8 +987,8 @@ async fn call_tool(
             // text and SHA, and keep the protocol update outside the file.
             let compatibility = items.iter().any(|it| {
                 it.path == "SCHEMA.md"
-                    && (it.markdown.contains("双层引证") || it.markdown.contains("action:\"solve\""))
-            }).then_some("当前服务提示：下方文件包含旧版说明。默认追溯原稿，不为补引证查 PDF。使用 review 提交评阅，归档由成员在详情确认。");
+                    && (it.markdown.contains("双层引证") || it.markdown.contains("action:\"solve\"") || it.markdown.contains("评阅通过后"))
+            }).then_some("当前服务提示：下方文件包含旧版说明。默认追溯原稿，不为补引证查 PDF。使用 submit 提交方案。review 仅供参考，采纳和归档由发榜人在详情确认。");
             if let Some(note) = compatibility {
                 out.push_str(note);
                 out.push_str("\n\n");
@@ -1146,7 +1201,7 @@ async fn call_tool(
                         summary.push_str("\n进行中的悬赏\n");
                         for b in open_bounties {
                             let stage = match b.status.as_str() {
-                                "reviewed" => "待归档",
+                                "reviewed" => "已评阅",
                                 "claimed" => "解答中",
                                 _ => "待认领",
                             };
@@ -1271,7 +1326,7 @@ async fn call_tool(
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
             let summary = format!(
-                "CoLib {} · {} 篇 Wiki · {} 处缺口 · 悬赏 {} 待认领、{} 解答中、{} 待归档",
+                "CoLib {} · {} 篇 Wiki · {} 处缺口 · 悬赏 {} 待认领、{} 解答中、{} 已评阅",
                 if mode == "explore" {
                     "探索"
                 } else {
@@ -1338,6 +1393,7 @@ async fn call_tool(
                             citation,
                             gap_slug: gap_slug.map(str::to_string),
                             reward: args["reward"].as_str().map(str::to_string),
+                            reward_scope: args["reward_scope"].as_str().map(str::to_owned),
                             ..Default::default()
                         }),
                         log_summary: Some(log_summary),
@@ -1371,25 +1427,34 @@ async fn call_tool(
                     } else {
                         service.bounty_status(bid).await?
                     };
+                    let celebrate = match (action, args["notice_id"].as_i64()) {
+                        ("detail", Some(id)) if entry.accepted_submission(&member.id).is_some() => {
+                            service.db.open_acceptance(
+                                &member.id,
+                                id,
+                                &entry.id,
+                                &entry.author_id,
+                            )?
+                        }
+                        _ => false,
+                    };
                     return Ok(json!({
                         "content": [],
-                        "structuredContent": { "bounty": entry }
+                        "structuredContent": { "bounty": entry, "celebrate": celebrate }
                     }));
                 }
                 "claim" => "接下",
                 "edit" => "修改",
                 "release" => "放弃",
+                "submit" => "提交方案",
+                "request_changes" => "请求补充",
+                "accept" => "采纳方案",
                 "archive" => "归档",
                 _ => return Err(anyhow!("unknown app_bounty action")),
             };
-            let committed = if action == "archive" {
-                service
-                    .archive_bounty(
-                        member,
-                        bid,
-                        args["review_id"].as_str().context("缺少评阅编号")?,
-                    )
-                    .await?
+            let input: CommitBountyInput = serde_json::from_value(args.clone())?;
+            let committed = if matches!(action, "accept" | "request_changes" | "archive") {
+                service.decide_bounty(member, input).await?
             } else {
                 service
                     .commit_knowledge(
@@ -1397,13 +1462,7 @@ async fn call_tool(
                         CommitKnowledgeRequest {
                             raw: None,
                             wiki_updates: Vec::new(),
-                            bounty: Some(CommitBountyInput {
-                                action: action.to_string(),
-                                bounty_id: Some(bid.to_string()),
-                                markdown_body: args["markdown_body"].as_str().map(str::to_owned),
-                                body_sha: args["body_sha"].as_str().map(str::to_owned),
-                                ..Default::default()
-                            }),
+                            bounty: Some(input),
                             log_summary: Some(format!("{verb}悬赏 {bid}")),
                         },
                     )

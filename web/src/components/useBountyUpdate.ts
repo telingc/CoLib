@@ -10,7 +10,7 @@ export function useBountyUpdate(
 ) {
   const revision = useRef(0);
   return useCallback<UpdateBounty>(
-    async (entry, action, body) => {
+    async (entry, action, params) => {
       const app = appRef.current;
       if (!app) throw new Error("无法连接到共学服务器");
       // Lazy reads must never supersede an in-flight mutation.
@@ -23,8 +23,9 @@ export function useBountyUpdate(
         arguments: {
           action,
           bounty_id: entry.id,
-          ...(action === "edit" && { markdown_body: body, body_sha: entry.body_sha ?? "" }),
-          ...(action === "archive" && { review_id: entry.assessment?.id }),
+          ...params,
+          ...((action === "edit" || action === "submit") && { body_sha: entry.body_sha ?? "" }),
+          ...(action === "archive" && { answers_sha: entry.answers?.sha }),
         },
       });
       if (res.isError) {
@@ -35,19 +36,21 @@ export function useBountyUpdate(
         | {
             dashboard?: DashboardData;
             bounty?: BountyEntry;
+            celebrate?: boolean;
             latest_receipt?: DashboardData["latest_receipt"];
           }
         | undefined;
       const dashboard = result?.dashboard;
       const fresh = dashboard?.bounties.find((b) => b.id === entry.id) || result?.bounty;
       if (!fresh || fresh.id !== entry.id) throw new Error("未收到悬赏回执，请刷新确认");
-      if (action === "detail") return fresh;
+      if (action === "detail") return result?.celebrate ? { ...fresh, celebrate: true } : fresh;
       if (action !== "status")
         requestAnimationFrame(() => window.dispatchEvent(new Event("colib-written")));
       if (!current()) return entry;
       if (dashboard) {
         setDashboard((old) => ({ ...dashboard, revision: dashboard.revision ?? old?.revision }));
       } else if (
+        fresh.answers?.sha !== entry.answers?.sha ||
         fresh.body_sha !== entry.body_sha ||
         fresh.body_revision !== entry.body_revision ||
         fresh.status !== entry.status ||

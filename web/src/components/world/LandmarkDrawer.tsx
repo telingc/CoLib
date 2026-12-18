@@ -1,5 +1,5 @@
 import { memberInk } from "@/lib/memberColors";
-import type { Reward, BountyEntry } from "@/lib/types";
+import type { NewBounty, BountyEntry } from "@/lib/types";
 import { memo, type ReactNode } from "react";
 import { Expand, Shrink, Sparkles, X } from "lucide-react";
 import { GapBounties } from "@/components/GapBounties";
@@ -15,13 +15,7 @@ export interface LandmarkActions {
     expanded: boolean,
   ) => ReactNode;
   onSelectBounty?: (id: string) => void;
-  onOpenGapBounty?: (
-    gapSlug: string,
-    title: string,
-    citation?: string,
-    reward?: Reward,
-    body?: string,
-  ) => Promise<void>;
+  onOpenGapBounty?: (gapSlug: string, question: NewBounty) => Promise<void>;
   onAttachContext?: (label: string, text: string) => void;
 }
 
@@ -205,8 +199,8 @@ export const LandmarkDrawer = memo(function LandmarkDrawer({
                 autoFocus={false}
                 onPublish={
                   onOpenGapBounty &&
-                  (async (title, citation, reward, body) => {
-                    await onOpenGapBounty(node.slug ?? node.label, title, citation, reward, body);
+                  (async (question) => {
+                    await onOpenGapBounty(node.slug ?? node.label, question);
                     onClose(node.id);
                   })
                 }

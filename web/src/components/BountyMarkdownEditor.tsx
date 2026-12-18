@@ -4,9 +4,10 @@ import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { Button } from "@/components/ui/button";
 
 const MAX_BYTES = 64 * 1024;
-export function bodyError(text: string) {
-  if (text.includes("\0")) return "题面不能包含二进制数据。";
-  if (new TextEncoder().encode(text).length > MAX_BYTES) return "题面超过 64 KiB，请精简后再提交。";
+export function bodyError(text: string, label = "题面") {
+  if (text.includes("\0")) return label + "不能包含二进制数据。";
+  if (new TextEncoder().encode(text).length > MAX_BYTES)
+    return label + "超过 64 KiB，请精简后再提交。";
   return "";
 }
 
@@ -16,6 +17,7 @@ interface EditorProps {
   disabled: boolean;
   editing?: boolean;
   useHeading?: boolean;
+  answer?: boolean;
 }
 
 // Files stay in memory until the member explicitly publishes or saves.
@@ -25,7 +27,9 @@ export function BountyMarkdownEditor({
   disabled,
   editing,
   useHeading,
+  answer = false,
 }: EditorProps) {
+  const label = answer ? "方案" : "题面";
   const input = useRef<HTMLInputElement>(null);
   const id = useId();
   const [dragging, setDragging] = useState(false);
@@ -38,7 +42,7 @@ export function BountyMarkdownEditor({
     readSequence.current++;
     if (!value) setPreview(false);
   }, [value, disabled, useHeading]);
-  const invalid = bodyError(value);
+  const invalid = bodyError(value, label);
 
   async function load(file: File) {
     const sequence = ++readSequence.current;
@@ -51,14 +55,14 @@ export function BountyMarkdownEditor({
         .decode(await file.arrayBuffer())
         .replace(/\r\n?/g, "\n");
       if (!input.current || sequence !== readSequence.current) return;
-      const problem = bodyError(source);
+      const problem = bodyError(source, label);
       if (problem) throw new Error(problem);
       const text = source.replace(/^---[ \t]*\n[\s\S]*?\n(?:---|\.\.\.)[ \t]*(?:\n|$)/, "");
-      if (!text.trim()) throw new Error("文件中没有可导入的题面。");
+      if (!text.trim()) throw new Error("文件中没有可导入的" + label + "。");
       const heading = useHeading && !value.trim() && text.match(/^\s*#\s+([^\n]+)(?:\n|$)/);
       const body = heading ? text.slice(heading[0].length).replace(/^\n+/, "") : text;
       const merged = value.trim() ? value.trimEnd() + "\n\n" + body : body;
-      const overflow = bodyError(merged);
+      const overflow = bodyError(merged, label);
       if (overflow) throw new Error(overflow);
       onChange(merged, heading ? heading[1].trim() : undefined);
       setNotice(
@@ -106,7 +110,7 @@ export function BountyMarkdownEditor({
       <div className="flex flex-wrap items-center justify-between gap-1">
         <div className="flex items-center gap-1">
           <label htmlFor={id} className="text-xs font-medium">
-            题面
+            {label}
           </label>
           <Button
             type="button"
@@ -116,7 +120,7 @@ export function BountyMarkdownEditor({
             onClick={() => setPreview(!preview)}
           >
             {preview ? <PenLine /> : <Eye />}
-            {preview ? "返回编辑" : "预览题面"}
+            {preview ? "返回编辑" : "预览" + label}
           </Button>
         </div>
         <input
@@ -147,19 +151,23 @@ export function BountyMarkdownEditor({
       {preview ? (
         <div
           className="reading-body max-h-[40dvh] overflow-auto rounded-lg border bg-background p-3"
-          aria-label="题面预览"
+          aria-label={label + "预览"}
         >
           <MarkdownRenderer markdown={value} textOnlyLinks omitImages />
         </div>
       ) : (
         <textarea
           id={id}
-          aria-label={editing ? "修改已有题面" : "Markdown 题面"}
+          aria-label={editing ? "修改已有题面" : "Markdown " + label}
           className="reading-body block min-h-16 w-full resize-y rounded-lg border bg-background p-3 text-sm leading-relaxed"
-          rows={editing ? 9 : Math.min(9, Math.max(2, value.split("\n").length))}
+          rows={editing ? 9 : Math.min(9, Math.max(answer ? 5 : 2, value.split("\n").length))}
           disabled={disabled}
           value={value}
-          placeholder="写下背景和解答要求，或拖入 Markdown。支持公式和 [[笔记链接]]。"
+          placeholder={
+            answer
+              ? "写下思路和推导，或拖入 Markdown。支持公式和 [[笔记链接]]。"
+              : "写下背景和解答要求，或拖入 Markdown。支持公式和 [[笔记链接]]。"
+          }
           onChange={(e) => {
             setNotice("");
             setError("");

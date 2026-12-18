@@ -25,7 +25,7 @@ Apple Silicon Mac（macOS 13 及以上）双击 `CoLib-Setup.pkg`，安装后从
 
 需要展示内容时，可以说「在 CoLib 标签页里打开这篇笔记」。支持原生入口的 Codex 提供对话和全局入口，位置由宿主决定。已打开的看板可接收展示请求，回到标签页后检查更新，右上角可手动刷新或查看通知。Antigravity 仍支持侧栏。
 
-悬赏支持直接输入或导入 Markdown 题面，预览公式、表格和 Wiki 链接后发布。详情只在打开时读取。发榜人可补充或修改未归档题面。悬赏允许多人接榜。发榜人或接榜者先请自己的 Agent 评阅指定版本的解答。通过后，成员在详情点击「确认归档」才结题。题面或解答变更后须重新评阅。他人归档后发榜人收到站内通知，也可主动询问有 `notifications` 工具的 Agent。
+悬赏可直接输入或导入 Markdown，支持公式、表格和 Wiki 链接。多人可接榜。提交方案后，发榜人可反复请求补充，也可采纳多份不同解法。Agent 提供评阅意见，发榜人决定是否采纳。采纳后默认保持开放，发榜人可在有采纳结果后归档。作答者首次从通知进入采纳详情会看到礼花。奖励按人线下兑现，可选择首位、前两位、所有获采纳者或所有提交者。
 
 `locate` 查概念、书籍、悬赏、同伴和使用手册，`read` 核对正文和来源，`dashboard` 与 `explore` 打开交互视图。服务端用 Rust、SQLite FTS5 和 Git 维护索引、写入与版本，不调用大模型。推理、排版与悬赏验收由成员使用的 Agent 处理。选择客户端和模型时请考虑笔记隐私。
 
@@ -59,4 +59,4 @@ Windows 和 Mac 安装器都验证站点签名的组件包。未配置签名包�
 - 配置 `COLIB_GIT_REMOTE` 后默认向资料仓库的 `main` 分支同步，可用 `COLIB_GIT_BRANCH` 更改。`COLIB_GIT_AUTO_PUSH=false` 关闭自动推送。
 - [systemd 示例](deploy/colib.service) 和 [Caddy 示例](deploy/Caddyfile) 用于部署。`/health` 返回服务版本。`/mcp` 需要成员凭据。
 - `npm --prefix web run test:ui` 用 Chrome 验证交互。`cargo build --locked` 后运行 `npm --prefix web run test:transport` 可在回环地址测试安装包下载、邀请重试、上传、刷新和归档。
-- 在前端构建后分别运行 `npm --prefix web run demo:board` 与 `npm --prefix web run demo:bounties`，在 `out/` 生成两份离线演示。前者可模拟同伴改稿、归档通知与断线恢复，后者演示接榜、评阅和归档礼花。演示仅用合成数据，不连接资料库。其余测试、配置和素材来源见 [DESIGN.md](DESIGN.md)。
+- 前端构建后运行 `npm --prefix web run demo:board` 和 `npm --prefix web run demo:bounties`，在 `out/` 生成两份离线演示。前者可模拟同伴改稿、提交通知与断线恢复，后者演示接榜、提交、采纳和首次打开通知的礼花。演示使用合成数据。测试、配置和素材来源见 [DESIGN.md](DESIGN.md)。

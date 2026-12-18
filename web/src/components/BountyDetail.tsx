@@ -8,11 +8,16 @@ import {
   ClipboardCheck,
   MessageCircle,
   Sparkles,
+  Send,
+  PenLine,
   X,
 } from "lucide-react";
 import { BountyBody } from "./BountyBody";
+import { BountyDiscussion, ReplyComposer, type ReplyDraft } from "./BountyDiscussion";
+import { useBountyContent } from "./useBountyContent";
+import type { Notice } from "./useBoardSync";
 import { BountyCover } from "@/components/BountiesCard";
-import { BountyReward } from "@/components/BountyReward";
+import { BountyReward, scopeName } from "@/components/BountyReward";
 import { BountyCelebration } from "@/components/BountyCelebration";
 import { Button } from "@/components/ui/button";
 import type { ReaderTarget } from "@/components/InlineReader";
@@ -34,6 +39,7 @@ interface DetailProps {
   onAttach?: (label: string, text: string) => void;
   renderReader?: (target: ReaderTarget, onClose: () => void) => ReactNode;
   feedback?: ReactNode;
+  notice?: Notice;
 }
 
 function formatDate(iso?: string | null) {
@@ -62,21 +68,60 @@ export function BountyDetail({
   onAttach,
   renderReader,
   feedback,
+  notice,
 }: DetailProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [reader, setReader] = useState<ReaderTarget | null>(null);
   const [editing, setEditing] = useState(false);
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState<"release" | "archive" | null>(null);
+  const [draft, setDraft] = useState<ReplyDraft>();
+  const [decision, setDecision] = useState("");
+  const [archiveVersion, setArchiveVersion] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [moment, setMoment] = useState<"claimed" | "solved" | null>(null);
+  const [moment, setMoment] = useState<"claimed" | "accepted" | "sent" | null>(null);
+  const content = useBountyContent(
+    entry,
+    onUpdate,
+    data.revision?.graph,
+    notice?.kind === "accept" ? notice.id : undefined,
+    () => setMoment("accepted"),
+  );
+  const { full } = content;
+  const isAuthor = !!data.viewer_id && entry.author_id === data.viewer_id;
+  const myThread = full.answers?.threads.find((t) => t.member_id === data.viewer_id);
+  const accepted = !!entry.answers?.threads.some((t) => t.status === "accepted");
+  const focusMember =
+    notice?.kind === "submit"
+      ? notice.actor_id
+      : notice?.kind === "request_changes" || notice?.kind === "accept"
+        ? data.viewer_id
+        : undefined;
   const open = entry.status === "open";
   const solved = entry.status === "solved";
   const people = entry.claimants ?? [];
   const mine = !!data.viewer_id && people.includes(data.viewer_id);
-  const canReview = !solved && onReview && (mine || entry.author_id === data.viewer_id);
+  const canReview = !solved && onReview && (mine || isAuthor);
+  const canSubmit =
+    !solved &&
+    onUpdate &&
+    mine &&
+    !isAuthor &&
+    (!myThread || myThread.status === "changes_requested" || myThread.stale);
+  const canArchive = !solved && isAuthor && onUpdate && accepted;
+  const targetThread = full.answers?.threads.find((t) => t.member_id === draft?.memberId);
+  const staleDraft =
+    !!draft &&
+    (solved ||
+      draft.bodySha !== entry.body_sha ||
+      draft.submissionId !== targetThread?.submission_id ||
+      (draft.action === "submit"
+        ? !canSubmit
+        : !isAuthor ||
+          targetThread?.status !== "submitted" ||
+          (draft.action === "accept" && !!targetThread.stale)));
   const review = entry.assessment;
-  const ready = entry.status === "reviewed" && review?.verdict === "pass" && !review.stale;
+  const ready = review?.verdict === "pass" && !review.stale;
   const author = memberMap[entry.author_id];
   const owner = entry.solved_by;
   const actor = owner && (memberMap[owner]?.display_name ?? owner);
@@ -104,6 +149,16 @@ export function BountyDetail({
     entry.solution_slug &&
     data.graph?.nodes.find((n) => n.kind === "concept" && n.slug === entry.solution_slug);
   const read = (path: string) => setReader({ view: "note", path });
+  const readLink =
+    renderReader &&
+    ((slug: string, section?: string) => {
+      const notes = data.graph?.nodes.filter((n) => n.kind === "concept" && n.path);
+      const matches = notes?.filter((n) => n.slug === slug);
+      const target = matches?.length ? matches : notes?.filter((n) => n.label === slug);
+      if (target?.length !== 1 || !target[0].path) return false;
+      setReader({ view: "note", path: target[0].path, section });
+      return true;
+    });
 
   useLayoutEffect(() => {
     const node = dialog.current!;
@@ -136,18 +191,10 @@ export function BountyDetail({
     return () => window.clearTimeout(id);
   }, [moment]);
 
-  // Pre-0.5 hosts only have a separate question poll. A new host never
-  // celebrates a remote transition, only this tab's own successful archive.
+  // Legacy hosts poll one ticket. Polls and archiving never trigger confetti.
   const liveTicket = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    if (!data.revision && solved && liveTicket.current === entry.id) {
-      liveTicket.current = null;
-      setMoment("solved");
-    }
-  }, [entry.id, solved, data.revision]);
-
   useEffect(() => {
-    if (data.revision || !onUpdate || solved || busy || editing) return;
+    if (data.revision || !onUpdate || solved || busy || editing || draft) return;
     let current = true;
     let checking = false;
     const check = async () => {
@@ -172,14 +219,19 @@ export function BountyDetail({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", check);
     };
-  }, [entry, onUpdate, data.viewer_id, data.revision, busy, solved, editing]);
+  }, [entry, onUpdate, data.viewer_id, data.revision, busy, solved, editing, draft]);
 
   useEffect(() => {
-    if (!mine || solved) setConfirm(false);
-  }, [solved, mine]);
+    if (solved || (confirm === "release" && !mine)) setConfirm(null);
+  }, [solved, mine, confirm]);
 
   async function act(action: "claim" | "release" | "archive") {
     if (busy || !onUpdate) return;
+    if (action === "archive" && archiveVersion !== entry.answers?.sha) {
+      setConfirm(null);
+      setError("有新方案，请先查看再归档。");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -191,12 +243,33 @@ export function BountyDetail({
         fresh.status === "claimed" &&
         data.viewer_id &&
         fresh.claimants?.includes(data.viewer_id);
-      setMoment(
-        action === "archive" && fresh.status === "solved" ? "solved" : joined ? "claimed" : null,
-      );
-      setConfirm(false);
+      setMoment(joined ? "claimed" : null);
+      setConfirm(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      window.dispatchEvent(new Event("colib-written"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reply() {
+    if (!draft || busy || !onUpdate || staleDraft || content.pending) return;
+    setBusy(true);
+    setError("");
+    try {
+      const fresh = await onUpdate(entry, draft.action, {
+        message: draft.text.trim(),
+        submission_id: draft.submissionId,
+      });
+      if (!fresh.answers || fresh.answers.sha === entry.answers?.sha)
+        throw new Error("未收到最新方案，请同步后核对。");
+      if (draft.action === "submit") setMoment("sent");
+      if (draft.action === "accept") setDecision(draft.memberId);
+      setDraft(undefined);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      window.dispatchEvent(new Event("colib-written"));
     } finally {
       setBusy(false);
     }
@@ -205,8 +278,12 @@ export function BountyDetail({
   function dismiss() {
     if (busy || editing) return;
     if (reader) setReader(null);
-    else if (confirm) {
-      setConfirm(false);
+    else if (draft) {
+      if (draft.text.trim() && !draft.discard) setDraft({ ...draft, discard: true });
+      else setDraft(undefined);
+      setError("");
+    } else if (confirm) {
+      setConfirm(null);
       setError("");
     } else onClose();
   }
@@ -252,6 +329,7 @@ export function BountyDetail({
       )}
       <div
         className="bounty-paper"
+        data-compact={draft || editing || entry.answers ? "" : undefined}
         style={reader && renderReader ? { display: "none" } : undefined}
       >
         <div className="relative shrink-0">
@@ -261,10 +339,12 @@ export function BountyDetail({
             memberMap={memberMap}
             isDark={isDark}
             mine={mine}
-            stampMotion={moment}
+            answerStatus={myThread?.status}
+            stampMotion={moment === "claimed" ? "claimed" : null}
           />
           <span className="sr-only" role="status">
             {moment === "claimed" && "已接榜，你已加入解答。"}
+            {moment === "accepted" && "你的方案已获采纳。"}
           </span>
           <Button
             aria-label="关闭悬赏详情"
@@ -272,7 +352,7 @@ export function BountyDetail({
             size="icon-sm"
             disabled={busy || editing}
             className="absolute top-2.5 right-2.5 rounded-full bg-background/90 shadow-sm hover:bg-background"
-            onClick={onClose}
+            onClick={dismiss}
           >
             <X />
           </Button>
@@ -285,7 +365,13 @@ export function BountyDetail({
             </span>
             <span>发布于 {entry.created_at}</span>
             <span className={cn("ml-auto", !open && "font-medium text-foreground")}>
-              {solved ? "已解决" : ready ? "待归档" : open ? "待认领" : people.length + " 人解答中"}
+              {solved
+                ? "已解决"
+                : accepted
+                  ? "保持开放"
+                  : open
+                    ? "待认领"
+                    : people.length + " 人解答中"}
             </span>
           </div>
           <h2 className="mt-3 text-lg font-semibold leading-relaxed tracking-tight whitespace-pre-line [overflow-wrap:anywhere] sm:text-xl">
@@ -295,7 +381,8 @@ export function BountyDetail({
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
               {entry.reward && (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/12 px-2.5 py-1.5 text-amber-900 dark:text-amber-200">
-                  奖励 <BountyReward reward={entry.reward} />
+                  <BountyReward reward={entry.reward} /> ·{" "}
+                  {scopeName[entry.reward_scope ?? "accepted"]}
                 </span>
               )}
               {people.map((id) => (
@@ -313,28 +400,75 @@ export function BountyDetail({
               ))}
             </div>
           )}
+          {content.pending && !editing && (
+            <div className="mt-4 text-xs text-muted-foreground" role="status">
+              {content.error || !onUpdate ? (
+                <>
+                  {content.error || "请连接到 CoLib 以读取完整内容。"}{" "}
+                  {onUpdate && (
+                    <Button size="xs" variant="ghost" onClick={content.retry}>
+                      重试
+                    </Button>
+                  )}
+                </>
+              ) : (
+                "正在读取悬赏…"
+              )}
+            </div>
+          )}
           <BountyBody
-            entry={entry}
-            owner={entry.author_id === data.viewer_id}
-            busy={busy || confirm}
+            entry={full}
+            onSaved={content.onSaved}
+            owner={isAuthor}
+            busy={busy || !!confirm || !!draft || content.pending}
             editing={editing}
             onEditing={setEditing}
             onUpdate={onUpdate}
             onOpenExternal={onOpenExternal}
-            onRead={
-              renderReader &&
-              ((slug, section) => {
-                const notes = data.graph?.nodes.filter((n) => n.kind === "concept" && n.path);
-                const matches = notes?.filter((n) => n.slug === slug);
-                const target = matches?.length ? matches : notes?.filter((n) => n.label === slug);
-                if (target?.length !== 1 || !target[0].path) return false;
-                setReader({ view: "note", path: target[0].path, section });
-                return true;
-              })
-            }
+            onRead={readLink}
           />
           {!editing && (
             <>
+              <BountyDiscussion
+                entry={full}
+                isDark={isDark}
+                members={memberMap}
+                focusMember={focusMember}
+                canDecide={
+                  !!onUpdate &&
+                  isAuthor &&
+                  !solved &&
+                  !busy &&
+                  !draft &&
+                  !confirm &&
+                  !content.pending
+                }
+                onRespond={(next) => {
+                  setDecision("");
+                  setDraft(next);
+                  setError("");
+                }}
+                onRead={readLink}
+                onOpenExternal={onOpenExternal}
+              />
+              {draft && (
+                <>
+                  <ReplyComposer
+                    draft={draft}
+                    onChange={setDraft}
+                    stale={staleDraft}
+                    name={memberMap[draft.memberId]?.display_name ?? draft.memberId}
+                    disabled={busy || content.pending}
+                    onCancel={dismiss}
+                    onSubmit={() => void reply()}
+                  />
+                  {error && (
+                    <p className="mt-2 text-xs text-destructive" role="alert">
+                      {error}
+                    </p>
+                  )}
+                </>
+              )}
               {review && !solved && (
                 <section
                   role="status"
@@ -378,7 +512,7 @@ export function BountyDetail({
                   )}
                 </section>
               )}
-              {solved && (
+              {solved && !entry.answers && (
                 <div
                   role="status"
                   className="mt-4 space-y-2 rounded-xl bg-emerald-600/8 p-3.5 text-sm text-emerald-900 dark:text-emerald-200"
@@ -449,14 +583,34 @@ export function BountyDetail({
             </>
           )}
         </div>
-        {!editing && (onUpdate || onDiscuss || onAttach) && (
+        {!editing && !draft && (onUpdate || onDiscuss || onAttach) && (
           <footer className="shrink-0 space-y-2 border-t bg-card/60 p-3 sm:px-5 sm:py-4">
             {error && (
               <p role="alert" className="break-words text-xs text-destructive">
                 {error}
               </p>
             )}
-            {confirm && mine ? (
+            {confirm === "archive" && canArchive ? (
+              <div className="space-y-2">
+                <p className="text-sm">
+                  {archiveVersion !== entry.answers?.sha
+                    ? "刚有新的提交，请查看后再决定。"
+                    : "归档后将保留所有方案和讨论，并停止接收新提交。"}{" "}
+                </p>
+                <div className="flex justify-end gap-2">
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={dismiss}>
+                    保持开放
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={busy || content.pending || archiveVersion !== entry.answers?.sha}
+                    onClick={() => void act("archive")}
+                  >
+                    确认归档
+                  </Button>
+                </div>
+              </div>
+            ) : confirm === "release" && mine ? (
               <div className="space-y-2.5">
                 <p className="text-sm">
                   {people.length > 1
@@ -474,58 +628,101 @@ export function BountyDetail({
               </div>
             ) : (
               <div className="flex flex-wrap items-center gap-1.5">
-                {onAttach && (
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="加入上下文"
-                    title="加入上下文"
-                    onClick={() => onAttach(entry.id, details)}
-                  >
-                    <Sparkles />
-                  </Button>
-                )}
-                {onDiscuss && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="text-xs"
-                    onClick={() => onDiscuss(message)}
-                  >
-                    <MessageCircle />
-                    一起讨论
-                  </Button>
+                {decision && canArchive ? (
+                  <p role="status" className="text-sm font-medium">
+                    已采纳 {memberMap[decision]?.display_name ?? decision} 的方案
+                  </p>
+                ) : (
+                  <>
+                    {onAttach && (
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label="加入上下文"
+                        title="加入上下文"
+                        onClick={() => onAttach(entry.id, details)}
+                      >
+                        <Sparkles />
+                      </Button>
+                    )}
+                    {onDiscuss && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="text-xs"
+                        onClick={() => onDiscuss(message)}
+                      >
+                        <MessageCircle />
+                        一起讨论
+                      </Button>
+                    )}
+                  </>
                 )}
                 <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
-                  {onUpdate && !solved && mine && (
+                  {onUpdate && !solved && mine && !myThread && !decision && (
                     <Button
                       variant="ghost"
                       size="sm"
                       disabled={busy}
                       className="text-xs text-muted-foreground"
-                      onClick={() => setConfirm(true)}
+                      onClick={() => setConfirm("release")}
                     >
                       退出接榜
                     </Button>
                   )}
-                  {canReview && (
+                  {canReview && !decision && (
                     <Button
-                      variant={ready ? "ghost" : mine ? "default" : "secondary"}
+                      variant="ghost"
                       size="sm"
                       disabled={busy}
                       onClick={() => onReview(entry)}
                     >
                       <ClipboardCheck />
-                      {review ? "重新评阅" : "请 Agent 验收"}
+                      {review ? "重新评阅" : "请 Agent 评阅"}
                     </Button>
                   )}
-                  {ready && onUpdate && (mine || entry.author_id === data.viewer_id) && (
-                    <Button size="sm" disabled={busy} onClick={() => void act("archive")}>
-                      <Archive />
-                      {busy ? "处理中…" : "确认归档"}
+                  {canSubmit && (
+                    <Button
+                      size="sm"
+                      disabled={busy || content.pending}
+                      onClick={() => {
+                        setError("");
+                        setDraft({
+                          action: "submit",
+                          memberId: data.viewer_id!,
+                          submissionId: myThread?.submission_id,
+                          bodySha: entry.body_sha,
+                          text: "",
+                        });
+                      }}
+                    >
+                      <PenLine />
+                      {myThread ? "补充方案" : "提交方案"}
                     </Button>
                   )}
-                  {onUpdate && !solved && !mine && !ready && (
+                  {canArchive && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy || content.pending}
+                        onClick={() => {
+                          setArchiveVersion(entry.answers?.sha);
+                          setConfirm("archive");
+                          setError("");
+                        }}
+                      >
+                        <Archive />
+                        归档悬赏
+                      </Button>
+                      {decision && (
+                        <Button size="sm" disabled={busy} onClick={() => setDecision("")}>
+                          保持开放
+                        </Button>
+                      )}
+                    </>
+                  )}
+                  {onUpdate && !solved && !mine && !isAuthor && (
                     <Button size="sm" disabled={busy} onClick={() => void act("claim")}>
                       {busy ? "接榜中…" : open ? "接榜" : "一起接榜"}
                     </Button>
@@ -537,7 +734,15 @@ export function BountyDetail({
         )}
       </div>
       {feedback}
-      {moment === "solved" && !reader && <BountyCelebration color={ink} />}
+      {moment === "accepted" && (
+        <BountyCelebration color={memberInk(memberMap[data.viewer_id ?? ""], isDark)} />
+      )}
+      {moment === "sent" && (
+        <div className="bounty-sent" role="status">
+          <Send className="size-4" />
+          方案已送达发榜人
+        </div>
+      )}
     </dialog>
   );
 }

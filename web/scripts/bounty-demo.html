@@ -6,7 +6,7 @@
     http-equiv="Content-Security-Policy"
     content="default-src 'none'; frame-src 'self' about:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
   />
-  <title>CoLib · 悬赏演示</title>
+  <title>CoLib · 悬赏与通知演示</title>
   <style>
     * {
       box-sizing: border-box;
@@ -84,6 +84,14 @@
         border-radius: 8px;
       }
     }
+    @media (max-width: 510px) {
+      header b {
+        display: none;
+      }
+      header {
+        justify-content: center;
+      }
+    }
     @media (max-width: 380px) {
       button {
         padding: 6px 5px;
@@ -107,11 +115,12 @@
     }
   </style>
   <header>
-    <b>离线演示</b>
-    <span id="status" role="status">所有操作均使用模拟数据</span>
+    <b>悬赏 · 离线演示</b>
+    <span id="status" role="status">本地模拟，不连接正式库。</span>
     <button data-play="claim">接榜</button>
-    <button data-play="review">评阅</button>
-    <button data-play="solve">归档</button>
+    <button data-play="submit">提交</button>
+    <button data-play="accept">采纳</button>
+    <button data-play="celebrate">礼花</button>
     <button data-play="both">连续播放</button>
     <button id="theme">深色</button>
   </header>
@@ -122,12 +131,24 @@
     const statusLine = document.querySelector("#status");
     const theme = document.querySelector("#theme");
     const buttons = [...document.querySelectorAll("[data-play]")];
-    let dark = false;
-    let active = "both";
-    let timer;
-    let entry;
-    let stage = 0;
     const send = (message) => frame.contentWindow.postMessage({ jsonrpc: "2.0", ...message }, "*");
+    let dark = false,
+      active,
+      scene,
+      entry,
+      timer,
+      started,
+      inbox,
+      celebrated,
+      transcript,
+      revision;
+    const solution =
+      "在另一侧放置等量异号的镜像电荷。平面上两项电势相消，再由唯一性定理确定上半空间的解。";
+    const praise = "你点出了唯一性定理的作用。";
+    const questionId = "Q-002";
+    const today = "2026-12-18";
+    const hour = "2026-12-18T10:30:00+08:00";
+    const viewer = () => (scene === "accept" ? "yukawa" : "conway");
     const members = [
       ["conway", "#16a34a", "#4ade80"],
       ["xavier", "#2563eb", "#60a5fa"],
@@ -144,193 +165,253 @@
       schema_version: 3,
       revision: {
         epoch: "demo",
-        board: stage,
+        board: revision,
         graph: 1,
         books: 1,
-        bounties: stage,
-        day: "2026-12-16",
+        bounties: revision,
+        day: today,
       },
-      mode: "bounties",
-      focus_bounty_id: entry.id,
-      viewer_id: "conway",
+      mode: scene === "celebrate" ? "overview" : "bounties",
+      focus_bounty_id: scene === "celebrate" ? undefined : entry.id,
+      viewer_id: viewer(),
       can_manage_bounties: true,
       members,
-      today: "2026-12-16",
+      today,
       heatmap: [],
-      graph: {
-        nodes: [
-          {
-            id: "concept:wiki/images.md",
-            label: "镜像法",
-            path: "wiki/images.md",
-            kind: "concept",
-            slug: "images",
-            contributors: ["conway", "xavier"],
-          },
-        ],
-        edges: [],
-      },
+      graph: { nodes: [], edges: [] },
       activities: [],
       books: [],
-      bounties: [
-        entry,
-        {
-          id: "Q-003",
-          title: "偶极矩在什么条件下与原点的选取无关？",
-          author_id: "zermelo",
-          created_at: "2026-12-14",
-          status: "open",
-          reward: "dessert",
-        },
-        {
-          id: "Q-001",
-          title: "无限长带电直线的电势如何选取参考点？",
-          author_id: "xavier",
-          created_at: "2026-12-13",
-          status: "open",
-          reward: "milk_tea",
-        },
-      ],
+      bounties: [entry],
     });
-    const overview = () =>
-      send({
-        method: "ui/notifications/tool-result",
-        params: { structuredContent: dashboard(), content: [] },
-      });
-    function schedule(fn, ms) {
+    const mail = () => {
+      const unread = inbox.filter((n) => !n.seen).length;
+      return { items: inbox, unread, cursor: inbox.length + "-" + unread };
+    };
+    function schedule(fn, ms = 1000) {
       clearTimeout(timer);
       timer = setTimeout(fn, ms);
     }
-    const tap = (demoAction) => frame.contentWindow.postMessage({ demoAction }, "*");
-    function review() {
-      if (!entry.claimants.includes("conway") || entry.status === "solved") return;
-      stage = 3;
-      entry = {
-        ...entry,
-        status: "reviewed",
-        assessment: {
-          id: "demo-only",
-          verdict: "pass",
-          reviewer_id: "conway",
-          reviewed_at: "2026-12-16T10:31:00+08:00",
-          solution_slug: "images",
-          solution_sha: "demo",
-          stale: false,
-          feedback:
-            "镜像电荷使接地平面上的电势处处为零。结合远处边界条件，由唯一性定理可知上半空间的解唯一。",
-        },
-      };
-      statusLine.textContent = "02　模拟评阅通过，等待成员确认归档";
-      overview();
-      if (active === "solve" || active === "both") schedule(() => tap("确认归档"), 2550);
+    function auto(action) {
+      frame.contentWindow.postMessage({ demoAction: action, solution, praise }, "*");
     }
-    function play(kind) {
-      clearTimeout(timer);
-      active = kind;
-      stage = 0;
-      entry = {
-        id: "Q-002",
-        title: "镜像法为什么能唯一确定接地平面上方的电势？",
-        author_id: "yukawa",
-        created_at: "2026-12-15",
-        status: "claimed",
-        claimants: ["solve", "review"].includes(kind) ? ["xavier", "conway"] : ["xavier"],
-        reward: "coffee",
-        citation: "《电动力学讲义》§3，镜像法与唯一性定理",
+    // This controller is injected into the offline demonstration only. It uses
+    // the real controls in a sandboxed, credential-free frame.
+    function controller() {
+      let pending;
+      addEventListener("message", ({ data, source }) => {
+        if (source !== parent || !data?.demoAction) return;
+        clearTimeout(pending);
+        let left = 50;
+        const find = (label) =>
+          [...document.querySelectorAll("button:not([disabled])")].find(
+            (b) => b.textContent.trim() === label || b.getAttribute("aria-label") === label,
+          );
+        const type = (label, value) => {
+          const field = document.querySelector('textarea[aria-label="' + label + '"]');
+          if (!field) return false;
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(
+            field,
+            value,
+          );
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+          return true;
+        };
+        const step = () => {
+          const cmd = data.demoAction;
+          if (cmd === "填写" && type("Markdown 方案", data.solution)) return;
+          if (cmd === "理由" && type("采纳理由", data.praise)) return;
+          const b =
+            cmd === "通知"
+              ? [...document.querySelectorAll("button")].find((b) =>
+                  b.textContent.includes("采纳了你的方案"),
+                )
+              : find(cmd);
+          if (b) {
+            b.click();
+            return;
+          }
+          if (--left > 0) pending = setTimeout(step, 60);
+        };
+        step();
+      });
+    }
+    const submitted = (answer = solution) => {
+      entry.answers = {
+        sha: "submitted",
+        threads: [
+          {
+            member_id: "conway",
+            submission_id: "answer-1",
+            round: 1,
+            status: "submitted",
+            body_revision: 0,
+            rewarded: false,
+          },
+        ],
       };
-      statusLine.textContent = ["solve", "review"].includes(kind)
-        ? "02　等待模拟验收回执"
-        : "01　加入同伴，一起解答";
+      transcript = [
+        {
+          kind: "submit",
+          actor_id: "conway",
+          member_id: "conway",
+          submission_id: "answer-1",
+          created_at: hour,
+          body_revision: 0,
+          message: answer,
+        },
+      ];
+    };
+    const accept = (message = praise) => {
+      Object.assign(entry.answers.threads[0], {
+        status: "accepted",
+        accepted_rank: 1,
+        rewarded: true,
+      });
+      entry.answers.sha = "accepted";
+      transcript.push({
+        kind: "accept",
+        actor_id: "yukawa",
+        member_id: "conway",
+        submission_id: "answer-1",
+        created_at: hour,
+        body_revision: 0,
+        message,
+      });
+    };
+    function play(kind) {
+      active = kind;
       buttons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.play === kind)));
-      // Control only this local frame. Keep the production action and receipt path.
+      start(kind === "both" ? "claim" : kind);
+    }
+    function start(next) {
+      clearTimeout(timer);
+      scene = next;
+      revision = 1;
+      started = false;
+      celebrated = false;
+      entry = {
+        id: questionId,
+        title: "镜像电荷为什么能代替接地平面？",
+        author_id: "yukawa",
+        created_at: today,
+        claimants: scene === "claim" ? ["xavier"] : ["xavier", "conway"],
+        reward: "coffee",
+        reward_scope: "first_two",
+        status: "claimed",
+        citation: "《电动力学讲义》§3",
+      };
+      transcript = [];
+      inbox = [];
+      if (scene === "accept" || scene === "celebrate") submitted();
+      if (scene === "celebrate") {
+        accept();
+        inbox = [
+          {
+            id: 1,
+            actor_id: "yukawa",
+            kind: "accept",
+            title: entry.title,
+            target: questionId,
+            created_at: hour,
+            seen: false,
+          },
+        ];
+      }
+      statusLine.textContent = {
+        claim: "01　Conway 和 Xavier 一起接榜",
+        submit: "02　Conway 提交一份解法",
+        accept: "03　Yukawa 采纳后保持开放",
+        celebrate: "04　Conway 从通知打开采纳详情",
+      }[scene];
       frame.srcdoc = panel.replace(
         "</body>",
-        () =>
-          '<script>addEventListener("message",e=>{if(e.source===parent && ["一起接榜","确认归档"].includes(e.data?.demoAction)) [...document.querySelectorAll("dialog button")].find(b=>b.textContent.trim()===e.data.demoAction)?.click()});<\/script></body>',
+        () => "<script>(" + controller.toString() + ")();<\/script></body>",
       );
+    }
+    function runScene() {
+      const actions = {
+        claim: ["一起接榜"],
+        submit: ["提交方案", "填写", "确认提交"],
+        accept: ["采纳方案", "理由", "确认采纳"],
+        celebrate: ["我的通知，1 条未读", "通知"],
+      }[scene];
+      const next = () => {
+        auto(actions.shift());
+        if (actions.length) schedule(next, 940);
+      };
+      schedule(next, 850);
+    }
+    function advance(next, delay) {
+      if (active === "both") schedule(() => start(next), delay);
     }
     addEventListener("message", ({ source, data }) => {
       if (source !== frame.contentWindow || !data?.method) return;
       const { id, method, params } = data;
       const ok = (result) => send({ id, result });
       const reply = (structuredContent) => ok({ content: [], structuredContent });
+      const error = () =>
+        ok({
+          isError: true,
+          content: [{ type: "text", text: "此离线演示仅模拟接榜、提交、采纳与查看通知。" }],
+        });
       if (method === "ui/initialize")
         return ok({
           protocolVersion: params.protocolVersion,
-          hostInfo: { name: "CoLib 离线演示", version: "1" },
-          hostCapabilities: { serverTools: {}, message: {} },
+          hostInfo: { name: "CoLib 离线演示", version: "2" },
+          hostCapabilities: { serverTools: {} },
           hostContext: { theme: dark ? "dark" : "light" },
         });
-      if (method === "ui/notifications/initialized") return overview();
-      if (method === "ui/message") {
-        if (params?.content?.[0]?.text?.includes("请验收")) schedule(review, 650);
-        return ok({});
-      }
-      if (method !== "tools/call") return;
-      const { name, arguments: args } = params;
-      if (name === "dashboard" && args.view === "note")
-        return reply({
-          mode: "note",
-          members,
-          related: [],
-          raw_sources: [],
-          polished: {
-            path: "wiki/images.md",
-            title: "镜像法",
-            contributors: ["conway", "xavier"],
-            updated: "2026-12-16",
-            tags: ["静电学", "边界条件", "镜像法", "method of images"],
-            markdown:
-              "# 镜像法\n\n## 接地边界\n\n把镜像电荷放在平面另一侧的对称位置，取相反的电荷量。平面上任一点到两电荷的距离相等，两项电势相消。\n\n## 唯一性\n\n镜像电荷在求解域外。构造出的解在上半空间具有相同的电荷分布，在接地面和无穷远都满足给定边界条件，因而是唯一解。",
-          },
+      if (method === "ui/notifications/initialized")
+        return send({
+          method: "ui/notifications/tool-result",
+          params: { structuredContent: dashboard(), content: [] },
         });
+      if (method !== "tools/call") return;
+      const { name, arguments: a } = params;
       if (name === "dashboard") return reply(dashboard());
       if (name === "app_focus") return reply({ rev: 0, changed: false });
       if (name === "app_sync") {
-        if (!stage) {
-          stage = 1;
-          schedule(["solve", "review"].includes(active) ? review : () => tap("一起接榜"), 800);
+        if (!started) {
+          started = true;
+          runScene();
         }
-        return reply({
-          revision: dashboard().revision,
-          viewer_id: "conway",
-          inbox: { items: [], unread: 0, cursor: "0" },
-        });
+        return reply({ revision: dashboard().revision, viewer_id: viewer(), inbox: mail() });
       }
-      if (name !== "app_bounty" || args.bounty_id !== entry.id)
-        return ok({ isError: true, content: [{ type: "text", text: "本演示仅模拟 Q-002。" }] });
-      if (
-        args.action === "archive" &&
-        args.review_id === "demo-only" &&
-        entry.status === "reviewed"
-      ) {
-        clearTimeout(timer);
-        entry = {
-          ...entry,
-          status: "solved",
-          solved_by: "conway",
-          solved_at: "2026-12-16T10:32:00+08:00",
-          resolution: entry.assessment.feedback,
-          solution_slug: "images",
-        };
-        stage = 4;
-        statusLine.textContent = "03　已确认归档，发榜人收到通知（模拟）";
-        reply({ bounty: entry });
-      } else if (args.action === "claim") {
-        clearTimeout(timer);
+      if (name === "app_seen") {
+        for (const n of inbox) if (n.id === a.id) n.seen = true;
+        return reply(mail());
+      }
+      if (name !== "app_bounty" || a.bounty_id !== entry.id) return error();
+      if (a.action === "status") return reply({ bounty: entry });
+      if (a.action === "detail") {
+        const celebrate = scene === "celebrate" && a.notice_id === 1 && !celebrated;
+        if (celebrate) {
+          celebrated = true;
+          statusLine.textContent = "04　礼花只播放一次。可重新选择场景体验。";
+        }
+        return reply({ bounty: { ...entry, discussion: transcript }, celebrate });
+      }
+      if (a.action === "claim" && scene === "claim") {
         entry.claimants = ["xavier", "conway"];
-        stage = 2;
-        reply({ bounty: entry });
-        statusLine.textContent = "01　接榜成功，已加入解答";
-        if (active === "both") schedule(review, 1850);
-      } else if (args.action === "release") {
+        advance("submit", 1600);
+      } else if (a.action === "submit" && scene === "submit") {
+        submitted(a.message);
+        advance("accept", 2350);
+      } else if (a.action === "accept" && scene === "accept") {
+        accept(a.message);
+        schedule(() => {
+          auto("保持开放");
+          advance("celebrate", 1000);
+        }, 1450);
+      } else if (a.action === "archive" && viewer() === "yukawa" && a.answers_sha === "accepted") {
+        clearTimeout(timer);
+        Object.assign(entry, { status: "solved", solved_at: hour, solved_by: "conway" });
+      } else if (a.action === "release" && !entry.answers) {
         clearTimeout(timer);
         entry.claimants = ["xavier"];
-        entry.status = "claimed";
-        entry.assessment = undefined;
-        statusLine.textContent = "已退出模拟接榜，可以重新加入";
-        reply({ bounty: entry });
-      }
+      } else return error();
+      revision++;
+      reply({ bounty: entry });
     });
     buttons.forEach((b) => (b.onclick = () => play(b.dataset.play)));
     theme.onclick = () => {
@@ -343,7 +424,7 @@
       });
     };
     play(
-      ["claim", "review", "solve"].includes(location.hash.slice(1))
+      ["claim", "submit", "accept", "celebrate"].includes(location.hash.slice(1))
         ? location.hash.slice(1)
         : "both",
     );
