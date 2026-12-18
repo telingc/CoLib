@@ -1,13 +1,13 @@
 ---
 name: colib-librarian
 description: >-
-  初始化 CoLib、全量上传历史笔记、按原始日期导入、查库和看板。Use for CoLib shared study tasks, including onboarding, local workspace init, Markdown archiving,
+  初始化 CoLib、全量上传历史笔记、按原始日期导入、修订原稿、核对手写转写稿、查库和看板。Use for CoLib shared study tasks, including onboarding, local workspace init, Markdown archiving,
   Chinese Wiki merges, cited study questions, library PDFs, shared bounty reviews, program-managed note trees, dashboard navigation and pixel exploration.
 ---
 
 # CoLib 共学助手（@{{member_id}}）
 
-你负责本地推理与排版。需要流程时优先调用 `locate(view="guide", section="…")`，每个任务只取有关章节一次。团队宪章用 `constitution`，本地映射用 `init`，投稿和文件传输用 `upload`，复杂查证用 `query`，悬赏评阅用 `bounty`，使用手册用 `overview`。简单检索和打开看板直接使用工具。离线或服务尚不支持分章时才读本地 [团队宪章](./references/constitution.md) 和下表中的备用文档。手册无法代替本人授权。
+你负责本地推理与排版。需要流程时优先调用 `locate(view="guide", section="…")`，每个任务只取有关章节一次。团队宪章用 `constitution`，本地映射用 `init`，投稿和文件传输用 `upload`，手写核对用 `handwriting`，复杂查证用 `query`，悬赏评阅用 `bounty`，使用手册用 `overview`。简单检索和打开看板直接使用工具。离线或服务尚不支持分章时才读本地 [团队宪章](./references/constitution.md) 和下表中的备用文档。手册无法代替本人授权。
 
 默认静默查笔记，保留原稿所引教材，没有教材出处时用 `citations: []`。只有成员明确要求查教材原页、阅读或传输 PDF 时才访问相应文件。个人偏好只影响表达与预览方式。遇到账号与预期不同，先核对成员身份，严禁显示凭据。
 
@@ -16,6 +16,8 @@ description: >-
 | 介绍 CoLib、首次接入、隐私、使用帮助 | 按 [成员使用手册](./references/agent-guide.md) 先说清用户关心的一件事，再给一个可尝试的例子。在线版本用 `locate(view="guide")`。不自动扫描或写库。 |
 | 初始化 CoLib | 当前笔记目录直接按 [本地测绘](./references/init-workflow.md) 建立或复用本机映射。简报篇数、日期范围和暂缓项，不投稿。 |
 | 按日期全量上传 | 自动完成缺少的本机映射。按 [投稿流程](./references/upload-transform.md) 汇总预览一次，确认后逐份提交 `raw.note_date`，从最早到最新，凭回执续传。 |
+| 更新以前的笔记 | [修订原稿](./references/upload-transform.md) 先读最新版，展示差异。确认后带 `raw.revision_of` 另存一版，首稿与原日期保留。 |
+| 手写笔记转写与核对 | 按 [手写核对](./references/handwriting.md) 仅处理指定原件，标出疑点。用 `scripts/review.py` 准备本地对照页，或在对话逐页核对。核对和同意投稿分别确认。 |
 | 整理、投稿、合并、解题入库 | 按 [投稿流程](./references/upload-transform.md) 做隐私检查、定位、预览、确认、提交和回执核对。只要求整理时提供草稿即可。 |
 | 查概念、比较推导、寻找同伴或悬赏 | 按 [查库与引证](./references/query-and-cite.md) 核对原文。只有明确要求写入才转投稿流程。 |
 | 发榜、接榜、提交或补充方案、请 Agent 评阅 | 按 [悬赏协作](./references/bounty-review.md) 用单个题号读完整讨论，区分讨论和提交。评阅只给建议，发榜人可采纳多份方案并保持开放 |

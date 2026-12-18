@@ -4,7 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 import { viteSingleFile } from "vite-plugin-singlefile";
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [react(), tailwindcss(), viteSingleFile()],
   resolve: {
     alias: {
@@ -16,7 +16,7 @@ export default defineConfig({
     emptyOutDir: false,
     outDir: "dist",
     rollupOptions: {
-      input: path.resolve(__dirname, "pages.html"),
+      input: path.resolve(__dirname, mode === "review" ? "review.html" : "pages.html"),
     },
   },
-});
+}));

@@ -1,0 +1,79 @@
+@import "tailwindcss" source(none);
+@import "../theme.css";
+@source "./";
+@source "../components/ui/button.tsx";
+@source "../components/MarkdownRenderer.tsx";
+
+:root {
+  color-scheme: light;
+}
+:root.dark {
+  color-scheme: dark;
+}
+body {
+  background: var(--card);
+}
+.review-page {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  margin: 0 auto;
+  max-width: 1600px;
+  padding: clamp(12px, 2.25vw, 28px);
+  gap: clamp(10px, 1.5vw, 20px);
+  height: 100dvh;
+  min-height: 460px;
+}
+.review-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  gap: clamp(10px, 1.5vw, 20px);
+}
+.review-sheet {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--surface-border);
+  border-radius: 14px;
+  overflow: hidden;
+  background-color: var(--background);
+  box-shadow: var(--elevation);
+}
+.review-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  padding: 8px 12px;
+}
+.paper-grid {
+  background-color: var(--card);
+  background-image: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--foreground) 13%, transparent) 0.8px,
+    transparent 1px
+  );
+  background-size: 16px 16px;
+}
+math[display="block"] {
+  display: block;
+  overflow-x: auto;
+  margin: 1rem 0;
+}
+textarea::placeholder {
+  color: var(--muted-foreground);
+}
+textarea:focus-visible {
+  box-shadow: inset 2px 0 var(--ring);
+}
+@media (max-width: 740px) {
+  .review-page {
+    min-height: 680px;
+  }
+  .review-columns {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 4fr 5fr;
+  }
+  .review-tools {
+    padding: 5px 8px;
+  }
+}

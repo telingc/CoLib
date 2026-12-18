@@ -7,6 +7,7 @@
     "demo:bounties": "node scripts/demo-bounties.mjs",
     "demo:board": "node scripts/demo-bounties.mjs --board",
     "test:ui": "node --test tests/panel.test.mjs",
+    "test:review": "node --test tests/review.test.mjs",
     "test:world": "node --test tests/world.test.mjs",
     "test:transport": "node --test tests/transport.test.mjs",
     "test:windows": "node --test tests/windows.test.mjs",
@@ -14,8 +15,9 @@
     "typecheck": "tsc --noEmit",
     "build:panel": "vite build --config vite.panel.config.ts",
     "build:pages": "vite build --config vite.pages.config.ts",
+    "build:review": "vite build --config vite.pages.config.ts --mode review",
     "build:join": "vite build --config vite.join.config.ts",
-    "build": "npm run build:panel && npm run build:pages && npm run build:join"
+    "build": "npm run build:panel && npm run build:pages && npm run build:join && npm run build:review"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^2.0.4",

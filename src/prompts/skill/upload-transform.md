@@ -21,6 +21,14 @@
 4. 在本机 `~/.colib/imports/<profile_key>/` 按成员和站点分开保存最小进度。提交前记相对路径、内容哈希、原日期及稳定 `request_id`，成功后补 `raw_path`、Wiki 路径和提交号。不存正文、凭据或本机绝对路径。恢复时先查未决回执。原文、日期或目标变化先核实，禁止用新编号盲重传。
 5. 核对回执 `note_date`、归档路径中的年份与日期。遇 `note_date_conflict` 表示相同原稿已经在另一日归档，原件保持不变，列出待核对。`invalid_note_date` 先核实来源。遇 `rate_limited` 保存进度，按 `retry_after_seconds` 等待后从未完成项继续，不轮询刷写。若宿主中断可说「继续上次的 CoLib 全量上传」。最后区分已写入、已跳过、待核对和失败的篇数。
 
+## 修订已发布的原稿
+
+- 先判明意图。只改共享 Wiki 时用 `wiki_updates` 和 `base_sha`，不附带原稿。新的一篇同题演算仍是独立投稿。只有作者确认是同一篇笔记的新版，才关联上次回执中的 `raw_path`。本机同名、同标题、同一节都不足以证明。
+- `read(targets=[上版路径], pin_to_panel=false)` 核对署名、正文、日期与 `raw_revision`。有 `latest_raw` 就再读该路径，用它与本机待改内容比较。若另一台电脑已修订，保留对方改动并预览冲突。确认后提交完整新版 `raw.content` 和 `raw.revision_of`，值为刚读过的最后一版路径。沿用原日期，可省略 `note_date`。不手写版本号、文件名或 YAML。其他人的原稿不能修订。
+- 用户只想打磨本机文档时不投稿。手写初稿和手写稿修订按 [手写核对](./handwriting.md) 做完本人核对，保留 `kind="handwritten"`。转写稿默认只在本机。
+- 预览正文差异、哪些结论变化、哪些 Wiki 需要一同更新。每篇关联 Wiki 更新都重读后带 `base_sha`，保留旧引文，修订处使用 `{{colib:raw-citation}}`。成功后记录回执的实际路径和 `raw_revision.number`。首稿日期保留，不重复计入学习日。
+- `raw_revision_conflict` 时从上次路径重读到最新版再合并。`invalid_revision` 或 `permission_denied` 核对成员与来源。不能去掉 `revision_of` 硬发成新稿。旧服务不识别该字段时先停止，保留草稿。
+
 ## 2. 决定落点
 
 1. 提取核心概念并调 `locate(queries=[...])`。检查 `hits` 的定义、入边、出边和 `gaps`。同一个概念优先合并，区分相同词名但适用域不同的概念。
@@ -30,7 +38,7 @@
 
 ## 3. 形成可提交的内容
 
-原稿传 `title`、`content`，可选 `kind`（`note`、`question`、`insight`）和 `note_date`。历史稿必填核实过的原稿日期。日常投稿省略日期时采用 UTC 当天。身份、目录及重名后缀由服务端确定。`kind="question"` 本身不会发布悬赏。
+原稿传 `title`、`content`，可选 `kind`（`note`、`question`、`insight` 或已核对的 `handwritten`）和 `note_date`。历史稿必填核实过的原稿日期。日常投稿省略日期时采用 UTC 当天。身份、目录及重名后缀由服务端确定。`kind="question"` 本身不会发布悬赏。
 
 每项 `wiki_updates` 均检查以下内容。
 
@@ -66,7 +74,7 @@
 1. 按 [宪章 §5](./constitution.md) 汇总本次范围。涉及悬赏时遵循 [悬赏协作](./bounty-review.md)。上传解答页后如获授权，重读最新题面与已保存的解答，再单独提交方案。发榜人在详情中亲自采纳和归档。
 2. 为每笔已确认的逻辑写入生成独立 `request_id`（建议 UUID，1–128 位 ASCII 字母数字或 `._-:`）。一次批量授权内逐笔调用 `commit`，同一请求超时保留原编号和原参数。正文或目标改变必须用新编号。检查 `isError`、`member_id`、`raw_path`、`wiki_pages[].path`、`bounty_id` 与 `commit_hash`。按实际回执给链接和未完成项。仅有本地回执时，不宣称远端已更新。
 3. `conflict` 时重读最新整页，对照旧稿与拟稿逐节合并，用新 `base_sha`。禁止只换哈希强行覆盖。出现新分歧或实质变更，重新展示差异。缺来源先核对路径，不能删掉有效溯源来绕过校验。
-4. 断线、超时或 Git 同步报错时，先查 `locate(view="receipt", request_id="原编号")`。查到本人回执就复用。未找到时再核对目标页、原稿链接和悬赏。相同成员、标题、类型、正文出现 `raw_reused=true` 时沿用旧路径，不当作新增。原稿同名但正文不同应保留新版本。若无法确认是否已落盘，明确报告状态未知，禁止盲目重试产生重复投稿。
+4. 断线、超时或 Git 同步报错时，先查 `locate(view="receipt", request_id="原编号")`。查到本人回执就复用。未找到时再核对目标页、原稿链接和悬赏。相同成员、标题、类型、正文出现 `raw_reused=true` 时沿用旧路径，不当作新增。同名异稿先核实是否是同一篇的修订。若无法确认是否已落盘，明确报告状态未知，禁止盲目重试产生重复投稿。
 
 ## 5. PDF 传输与预览
 

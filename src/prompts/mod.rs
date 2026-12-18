@@ -8,6 +8,7 @@ const DEFAULT_SKILL_MD: &str = include_str!("skill/SKILL.md");
 const DEFAULT_SKILL_CONSTITUTION: &str = include_str!("skill/references/constitution.md");
 const DEFAULT_SKILL_INIT_WORKFLOW: &str = include_str!("skill/init-workflow.md");
 const DEFAULT_SKILL_UPLOAD_TRANSFORM: &str = include_str!("skill/upload-transform.md");
+const DEFAULT_SKILL_HANDWRITING: &str = include_str!("skill/handwriting.md");
 const DEFAULT_SKILL_BOUNTY_REVIEW: &str = include_str!("skill/bounty-review.md");
 const DEFAULT_SKILL_QUERY_AND_CITE: &str = include_str!("skill/query-and-cite.md");
 
@@ -89,6 +90,10 @@ impl PromptStore {
 
     pub fn skill_upload_transform(&self) -> String {
         self.load_raw("skill/upload-transform.md", DEFAULT_SKILL_UPLOAD_TRANSFORM)
+    }
+
+    pub fn skill_handwriting(&self) -> String {
+        self.load_raw("skill/handwriting.md", DEFAULT_SKILL_HANDWRITING)
     }
 
     pub fn skill_bounty_review(&self) -> String {

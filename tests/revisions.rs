@@ -270,3 +270,65 @@ async fn handwriting_requires_human_confirmation_and_no_unresolved_marks() {
     assert_eq!(result["items"][0]["tags"], json!(["handwritten"]));
     assert_eq!(result["items"][0]["raw_revision"]["number"], 2);
 }
+
+#[tokio::test]
+async fn multipart_upload_checks_handwriting_and_keeps_previous_versions() {
+    let (_temp, service, _, _) = setup();
+    let (_, token) = create_member(&service.db, "test", "Test", false, None).unwrap();
+    let app = colib::adapters::http::build_router(service.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api/upload", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let post = |body: &str, fields: &[(&str, &str)]| {
+        let mut form = format!("--Hand\r\nContent-Disposition: form-data; name=\"file\"; filename=\"orbit.md\"\r\nContent-Type: text/markdown\r\n\r\n{body}\r\n");
+        for (name, value) in fields {
+            form.push_str(&format!(
+                "--Hand\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            ));
+        }
+        form.push_str("--Hand--\r\n");
+        client
+            .post(&url)
+            .bearer_auth(&token)
+            .header("Content-Type", "multipart/form-data; boundary=Hand")
+            .body(form)
+            .send()
+    };
+    let mut fields = vec![("kind", "handwritten"), ("note_date", DAY)];
+    assert_eq!(post("# 转写", &fields).await.unwrap().status(), 400);
+    fields.push(("transcription_confirmed", "true"));
+    assert_eq!(
+        post("⟦待核：第 1 页⟧", &fields).await.unwrap().status(),
+        400
+    );
+    let first = post("# 已核稿", &fields).await.unwrap();
+    assert_eq!(first.status(), 201);
+    let receipt: Value = first.json().await.unwrap();
+    let parent = receipt["raw_path"].as_str().unwrap();
+    let original = fs::read(service.config.vault_dir.join(parent)).unwrap();
+    for mut duplicate in [
+        vec![("revision_of", parent), ("revision_of", parent)],
+        vec![("transcription_confirmed", "false")],
+    ] {
+        duplicate.extend(fields.iter().copied());
+        assert_eq!(post("# 误传", &duplicate).await.unwrap().status(), 400);
+    }
+    let newer = post(
+        "# 订正\n\n$V=-q/r$",
+        &[("revision_of", parent), ("transcription_confirmed", "true")],
+    )
+    .await
+    .unwrap();
+    assert_eq!(newer.status(), 201);
+    let saved: Value = newer.json().await.unwrap();
+    assert_eq!(saved["note_date"], DAY);
+    assert_eq!(saved["raw_revision"]["previous"], parent);
+    assert_eq!(saved["raw_revision"]["number"], 2);
+    assert_eq!(
+        fs::read(service.config.vault_dir.join(parent)).unwrap(),
+        original
+    );
+    assert_eq!(service.dashboard_overview().unwrap().activities.len(), 1);
+    server.abort();
+}

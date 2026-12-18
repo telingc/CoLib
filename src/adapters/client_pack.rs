@@ -233,6 +233,14 @@ pub(super) fn skill_files(
             "scripts/inspect-notes.py",
             include_str!("../client/inspect_notes.py").into(),
         ),
+        (
+            "scripts/review.py",
+            include_str!("../client/review.py").into(),
+        ),
+        (
+            "assets/review.html",
+            include_str!("../../web/dist/review.html").into(),
+        ),
         ("references/agent-guide.md", prompts.agent_guide()),
         ("references/constitution.md", prompts.skill_constitution()),
         ("references/init-workflow.md", prompts.skill_init_workflow()),
@@ -244,6 +252,7 @@ pub(super) fn skill_files(
             "references/query-and-cite.md",
             prompts.skill_query_and_cite(),
         ),
+        ("references/handwriting.md", prompts.skill_handwriting()),
         ("references/bounty-review.md", prompts.skill_bounty_review()),
         (
             "scripts/upload.ps1",

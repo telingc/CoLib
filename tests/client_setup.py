@@ -227,6 +227,8 @@ class Setup(unittest.TestCase):
             self.assertTrue((skill / "references/bounty-review.md").is_file())
             self.assertTrue((skill / "references/agent-guide.md").is_file())
             self.assertTrue((skill / "scripts/inspect-notes.py").is_file())
+            self.assertTrue((skill / "scripts/review.py").is_file())
+            self.assertEqual((skill / "assets/review.html").read_text("utf8").count("__COLIB_REVIEW__"), 1)
             self.assertIn("初始化 CoLib", (skill / "SKILL.md").read_text("utf8"))
             self.assertIn("raw.note_date", (skill / "references/upload-transform.md").read_text("utf8"))
             self.assertIn("--init", (skill / "scripts/inspect-notes.py").read_text("utf8"))
@@ -405,6 +407,22 @@ try {
                 for route, body in events:
                     self.assertEqual(route, "/api/upload")
                     self.assertIn(b'name="note_date"\r\n\r\n2020-02-29\r\n', body)
+                    self.assertIn(note.read_bytes(), body)
+                events.clear()
+                parent = "raw/xavier/2020/2020-02-29-field.md"
+                if os.name == "nt":
+                    call(*ps, scripts / "upload.ps1", "-FilePath", note, "-Title", "电势",
+                         "-Kind", "handwritten", "-RevisionOf", parent, "-TranscriptionConfirmed")
+                if bash:
+                    call(bash, (scripts / "upload.sh").as_posix(), note.as_posix(), "电势", "handwritten",
+                         "--revision-of", parent, "--transcription-confirmed")
+                self.assertEqual(len(events), int(os.name == "nt") + int(bool(bash)))
+                for route, body in events:
+                    self.assertEqual(route, "/api/upload")
+                    self.assertNotIn(b"note_date", body)
+                    self.assertIn(b'name="revision_of"\r\n\r\n' + parent.encode() + b"\r\n", body)
+                    self.assertIn(b'name="transcription_confirmed"\r\n\r\ntrue\r\n', body)
+                    self.assertIn(b'name="kind"\r\n\r\nhandwritten\r\n', body)
                     self.assertIn(note.read_bytes(), body)
             finally:
                 server.shutdown()

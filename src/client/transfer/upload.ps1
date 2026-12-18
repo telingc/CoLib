@@ -2,7 +2,9 @@ param(
   [Parameter(Mandatory=$true)][string]$FilePath,
   [string]$Title = "",
   [string]$Kind = "",
-  [string]$NoteDate = ""
+  [string]$NoteDate = "",
+  [string]$RevisionOf = "",
+  [switch]$TranscriptionConfirmed
 )
 $ErrorActionPreference = "Stop"
 
@@ -48,6 +50,8 @@ $curlArgs = @("-q", "--ssl-no-revoke", "--config", "-", "-fsS", "-X", "POST", $e
 if (-not [string]::IsNullOrWhiteSpace($Title)) { $curlArgs += @("--form-string", "title=$Title") }
 if (-not [string]::IsNullOrWhiteSpace($Kind)) { $curlArgs += @("--form-string", "kind=$Kind") }
 if ($NoteDate) { $curlArgs += @("--form-string", "note_date=$NoteDate") }
+if ($RevisionOf) { $curlArgs += @("--form-string", "revision_of=$RevisionOf") }
+if ($TranscriptionConfirmed) { $curlArgs += @("--form-string", "transcription_confirmed=true") }
 
 # Windows PowerShell takes the pipe's BOM from Console.InputEncoding,
 # independently of OutputEncoding. curl rejects a BOM before "header".

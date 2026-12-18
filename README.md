@@ -19,6 +19,8 @@ Apple Silicon Mac（macOS 13 及以上）双击 `CoLib-Setup.pkg`，安装后从
 - 「找一本电磁学讲义，打开第 12 页。」
 - 在笔记目录说「初始化 CoLib」，自动建立或复用本机映射，检查日期和排除项。原文件保持只读，初始化不会上传。
 - 「按原笔记日期全量上传到 CoLib，先给我看预览。」确认整批后从早到晚依次归档。缺失或冲突日期暂缓。中断后说「继续上次的 CoLib 全量上传」。
+- 「把这两页手写笔记转成 Markdown，先给我逐页核对。」Agent 标出不确定的符号和步骤。对照原件，确认后保存 Markdown，是否投稿由作者决定。
+- 「我又改了上次那份笔记，先看差异。」作者可以追加修订，原始笔记按版本切换。旧文和旧引证保留，同一篇笔记只计算一次学习日。
 - 「看看这份解答能否解决悬赏，列出还需验证的假设。」
 
 查库和投稿默认保持当前视图，只追溯原稿和已有引文。要核对教材原页时请明确指出书名或页码。成员也可在图书馆点「上传 PDF」，直接选择文件。
@@ -33,7 +35,7 @@ Apple Silicon Mac（macOS 13 及以上）双击 `CoLib-Setup.pkg`，安装后从
 
 ## 自建服务
 
-准备 Rust stable、Git、Node.js 24 和 npm。在仓库根目录执行以下命令。Windows 编译请使用 MSVC x64 开发者终端。面板、Pages 和下载页均以单文件 HTML 嵌入二进制，修改前端后先构建它们。
+准备 Rust stable、Git、Node.js 24 和 npm。在仓库根目录执行以下命令。Windows 编译请使用 MSVC x64 开发者终端。面板、Pages、下载页和本机手写核对页均以单文件 HTML 嵌入二进制，修改前端后先构建它们。
 
 ```sh
 npm --prefix web ci
@@ -58,5 +60,5 @@ Windows 和 Mac 安装器都验证站点签名的组件包。未配置签名包�
 - `COLIB_DATA_DIR` 默认是 `./data`。请备份 SQLite、资料仓库和 PDF 原件，妥善保管密钥与备份。
 - 配置 `COLIB_GIT_REMOTE` 后默认向资料仓库的 `main` 分支同步，可用 `COLIB_GIT_BRANCH` 更改。`COLIB_GIT_AUTO_PUSH=false` 关闭自动推送。
 - [systemd 示例](deploy/colib.service) 和 [Caddy 示例](deploy/Caddyfile) 用于部署。`/health` 返回服务版本。`/mcp` 需要成员凭据。
-- `npm --prefix web run test:ui` 用 Chrome 验证交互。`cargo build --locked` 后运行 `npm --prefix web run test:transport` 可在回环地址测试安装包下载、邀请重试、上传、刷新和归档。
+- `npm --prefix web run test:ui` 用 Chrome 验证交互。`npm --prefix web run test:review` 用合成样稿验证核对页面与文件导出。`cargo build --locked` 后运行 `npm --prefix web run test:transport` 可在回环地址测试安装包下载、邀请重试、上传、刷新和归档。
 - 前端构建后运行 `npm --prefix web run demo:board` 和 `npm --prefix web run demo:bounties`，在 `out/` 生成两份离线演示。前者可模拟同伴改稿、提交通知与断线恢复，后者演示接榜、提交、采纳和首次打开通知的礼花。演示使用合成数据。测试、配置和素材来源见 [DESIGN.md](DESIGN.md)。

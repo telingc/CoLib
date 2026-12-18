@@ -1587,7 +1587,15 @@ fn test_prompt_store_embedded_and_hot_override() {
         .skill_bounty_review()
         .contains("\"action\": \"submit\""));
     assert!(embedded.skill_bounty_review().contains("submission_id"));
-    assert!(embedded.skill_bounty_review().contains("发榜人在详情里亲自"));
+    assert!(embedded
+        .skill_handwriting()
+        .contains("transcription_confirmed"));
+    assert!(embedded
+        .skill_upload_transform()
+        .contains("raw.revision_of"));
+    assert!(embedded
+        .skill_bounty_review()
+        .contains("发榜人在详情里亲自"));
     assert!(!embedded
         .skill_bounty_review()
         .contains("\"action\": \"solve\""));
@@ -1693,6 +1701,13 @@ async fn test_core_service_and_mcp_stdio_roundtrip() {
     assert_eq!(
         guide["result"]["structuredContent"]["version"],
         env!("CARGO_PKG_VERSION")
+    );
+    let handwriting = process_stdio_line(
+        &service, &member, r#"{"jsonrpc":"2.0","id":"handwriting","method":"tools/call","params":{"name":"locate","arguments":{"view":"guide","section":"handwriting"}}}"#
+    ).await.unwrap();
+    assert_eq!(
+        handwriting["result"]["content"][0]["text"],
+        include_str!("../src/prompts/skill/handwriting.md")
     );
     assert!(service.get_member_focus(&member.id).unwrap().is_none());
 
@@ -2362,6 +2377,20 @@ fn test_universal_kit_is_separate_from_member_credentials_and_honors_prompt_over
         "核实题号、结论和真实依据"
     );
     assert!(data["skill"]["scripts/inspect-notes.py"].is_string());
+    assert!(data["skill"]["scripts/review.py"].is_string());
+    assert!(data["skill"]["references/handwriting.md"]
+        .as_str()
+        .unwrap()
+        .contains("转写"));
+    assert_eq!(
+        data["skill"]["assets/review.html"]
+            .as_str()
+            .unwrap()
+            .matches("__COLIB_REVIEW__")
+            .count(),
+        1
+    );
+    assert!(contents.len() < 8 * 1024 * 1024, "native installer limit");
     assert!(data["skill"]["scripts/connection.sh"].is_string());
     assert!(data["skill"]["SKILL.md"]
         .as_str()

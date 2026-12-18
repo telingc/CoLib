@@ -2,6 +2,7 @@
 
 @import "./theme.css";
 @source not "./join";
+@source not "./review";
 @source not "../dist";
 
 @layer base {

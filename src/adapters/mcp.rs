@@ -341,7 +341,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                         "enum": ["wiki","books","bounties","peers","guide","receipt"],
                         "default": "wiki"
                     },
-                    "section":{"type":"string","enum":["overview","constitution","init","upload","query","bounty"],"description":"Current server workflow for view=guide. Fetch just the section needed."},
+                    "section":{"type":"string","enum":["overview","constitution","init","upload","handwriting","query","bounty"],"description":"Current server workflow for view=guide. Fetch just the section needed."},
                     "request_id":{"type":"string","description":"Your own request ID for view=receipt."},
                     "source_prefix":{"type":"string","description":"Restrict Wiki results to a vault-relative source prefix."},
                     "exclude_tags":{"type":"array","items":{"type":"string"},"description":"Omit these exact tags, e.g. a synthetic dataset tag."},
@@ -689,6 +689,7 @@ async fn call_tool(
                         "constitution" => service.prompts.skill_constitution(),
                         "init" => service.prompts.skill_init_workflow(),
                         "upload" => service.prompts.skill_upload_transform(),
+                        "handwriting" => service.prompts.skill_handwriting(),
                         "query" => service.prompts.skill_query_and_cite(),
                         "bounty" => service.prompts.skill_bounty_review(),
                         _ => return Err(anyhow!("未知手册章节")),
