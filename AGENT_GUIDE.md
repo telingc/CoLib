@@ -68,7 +68,7 @@ Apple Silicon Mac（macOS 13 及以上）双击 `CoLib-Setup.pkg`，安装后从
 
 全量导入时按原稿日期从早到晚处理。缺失、冲突或无效日期暂缓。明确的日期传 `raw.note_date`，省略时默认 UTC 当天。热力图可以翻看有记录的往期，点击日期回到今天。图谱和探索地图按概念最近的学习或修订日排列，补录旧稿保留已有的较新日期。Git 和操作回执保留实际提交时间。限流时按服务返回的秒数等待，可说「继续上次的 CoLib 全量上传」接着处理。
 
-`~/.colib/` 在用户主目录，Windows 是 `$HOME\.colib\`。它与笔记项目分开。确认后每个根目录在 `profiles/` 有自己的映射，复杂项目可在 `adapters/` 记录语法和生成关系。`AGENTS.md` 用于个人偏好。`credentials.json`、安装备份与临时激活文件可能含密钥，只检查是否存在，禁止展示或转发。匹配根、排除项与变更处理见 Skill 的 `references/init-workflow.md`。
+`~/.colib/` 在用户主目录，Windows 是 `$HOME\.colib\`。它与笔记项目分开。确认后每个根目录在 `profiles/` 有自己的映射，复杂项目可在 `adapters/` 记录语法和生成关系。`imports/` 按工作区、站点和账号区分本机导入进度，记录相对路径、内容摘要与提交回执。它不会随账号跨设备同步。`reviews/` 下的手写核对页含本机路径和转写全文，请勿分享。`AGENTS.md` 用于个人偏好。`credentials.json`、安装备份与临时激活文件可能含密钥，只检查是否存在，禁止展示或转发。匹配根、排除项与变更处理见 Skill 的 `references/init-workflow.md`。
 
 ## 投稿、接榜和验收
 

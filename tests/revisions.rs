@@ -272,6 +272,29 @@ async fn handwriting_requires_human_confirmation_and_no_unresolved_marks() {
 }
 
 #[tokio::test]
+async fn upload_guide_scopes_local_receipts_by_server_and_account_without_tokens() {
+    let (_temp, original, owner, admin) = setup();
+    let args = json!({"view":"guide", "section":"upload"});
+    let first = call(&original, &owner, "locate", args.clone()).await;
+    let scope = first["import_scope"].as_str().unwrap();
+    assert!(scope.starts_with("yukawa."));
+    assert_eq!(scope.len(), "yukawa.".len() + 24);
+    assert_eq!(first, call(&original, &owner, "locate", args.clone()).await);
+    let different_account = call(&original, &admin, "locate", args.clone()).await;
+    assert_ne!(different_account["import_scope"], scope);
+    let mut config = original.config.as_ref().clone();
+    config.public_url = "https://other.example.invalid".into();
+    let another = CoreService::new(
+        Arc::new(config),
+        original.db.clone(),
+        Arc::new(PromptStore::embedded()),
+    );
+    let different_server = call(&another, &owner, "locate", args).await;
+    assert_ne!(different_server["import_scope"], scope);
+    assert!(!first.to_string().contains(&owner.token_hash));
+}
+
+#[tokio::test]
 async fn multipart_upload_checks_handwriting_and_keeps_previous_versions() {
     let (_temp, service, _, _) = setup();
     let (_, token) = create_member(&service.db, "test", "Test", false, None).unwrap();

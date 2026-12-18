@@ -694,8 +694,19 @@ async fn call_tool(
                         "bounty" => service.prompts.skill_bounty_review(),
                         _ => return Err(anyhow!("未知手册章节")),
                     };
-                    Ok(json!({"content": [{"type":"text","text":text}],
-                        "structuredContent":{"view":"guide","section":section,"version":env!("CARGO_PKG_VERSION")}}))
+                    let mut info = json!({"view":"guide","section":section,"version":env!("CARGO_PKG_VERSION")});
+                    if section == "upload" {
+                        // Local progress is private to this server and account, independent
+                        // of which device credential made the request.
+                        let site = crate::core::vault::content_sha256(&format!(
+                            "{}\n{}\n{}",
+                            service.config.public_url.trim_end_matches('/'),
+                            member.id,
+                            member.created_at,
+                        ));
+                        info["import_scope"] = json!(format!("{}.{}", member.id, &site[..24]));
+                    }
+                    Ok(json!({"content": [{"type":"text","text":text}], "structuredContent":info}))
                 }
                 "wiki" => {
                     let queries: Option<Vec<String>> = args

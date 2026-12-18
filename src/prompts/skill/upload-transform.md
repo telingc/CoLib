@@ -21,6 +21,15 @@
 4. 在本机 `~/.colib/imports/<profile_key>/` 按成员和站点分开保存最小进度。提交前记相对路径、内容哈希、原日期及稳定 `request_id`，成功后补 `raw_path`、Wiki 路径和提交号。不存正文、凭据或本机绝对路径。恢复时先查未决回执。原文、日期或目标变化先核实，禁止用新编号盲重传。
 5. 核对回执 `note_date`、归档路径中的年份与日期。遇 `note_date_conflict` 表示相同原稿已经在另一日归档，原件保持不变，列出待核对。`invalid_note_date` 先核实来源。遇 `rate_limited` 保存进度，按 `retry_after_seconds` 等待后从未完成项继续，不轮询刷写。若宿主中断可说「继续上次的 CoLib 全量上传」。最后区分已写入、已跳过、待核对和失败的篇数。
 
+### 本机续传记录
+
+取本次 `locate(view="guide",section="upload")` 返回的 `structuredContent.import_scope`。它标识当前站点和成员，不能代替授权，不需要打开凭据文件。新版助手把进度单独存在 `~/.colib/imports/<profile_key>/`。以下命令由 Agent 执行，无需成员手填。旧版工具缺少参数或没有范围标识时，沿用上文的最小手工记录，不能把一个站点的进度挪给另一个。
+
+1. 在 `scripts/inspect-notes.py <根目录> --plan` 后加 `--scope <import_scope>`。先看全部 `flags` 和 `limited`。`import.state` 中 `saved` 可跳过，`pending` 先查回执，`changed` 比较上版，`possible_copy` 核对是否移动或重名，`check_date` 核实日期变化。`new` 只代表本机没记录，新电脑和历史投稿需结合共享库来源判断。
+2. 整批预览确认后，每篇提交前用 `scripts/inspect-notes.py <根目录> --scope <范围> --begin <计划里的相对路径> --sha256 <计划中的哈希>`。只有 `prepared` 表示可首次发送，使用返回的 `request_id`。修订另加 `--revision-of <本人最新版>`。同一路径确已换成另一篇时才用 `--as-new`。预览过的文件发生变化须先列明差异。
+3. 仅当 `commit` 成功或取回真实回执后，用同一脚本和根目录、范围加 `--finish <请求编号> --raw-path <回执中的原稿路径>`。如有提交号附 `--commit-hash <提交号>`，每个概念页附 `--wiki-path <路径>`。数据来自回执，不猜路径。原件中途又改过时下次计划仍会提示变化。
+4. 超时或未查到回执时保留 `pending`，不要换号。先核实远端回执和实际写入。只有确认已拒绝且未写入时用 `--failed <请求编号>` 结束这次准备，再修正内容。记录丢失或损坏时先核对远端，不删除记录、不盲目重传。
+
 ## 修订已发布的原稿
 
 - 先判明意图。只改共享 Wiki 时用 `wiki_updates` 和 `base_sha`，不附带原稿。新的一篇同题演算仍是独立投稿。只有作者确认是同一篇笔记的新版，才关联上次回执中的 `raw_path`。本机同名、同标题、同一节都不足以证明。

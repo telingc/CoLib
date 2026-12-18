@@ -1,8 +1,9 @@
 """Inspect local notes without running project code or using the network.
 
-By default this is read-only. --init may create one new local profile only.
+Read-only by default. Explicit init or import actions use the local state directory only.
 """
 import argparse
+from contextlib import closing
 from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
 from fnmatch import fnmatchcase
@@ -11,6 +12,8 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -103,6 +106,7 @@ def note_day(rel, text, today):
 PREFLIGHT = {
     "attachment": re.compile(r"!\[\[|!\[[^\]\r\n]*\]\s*[\[(]|<img\b|\\includegraphics\b", re.I),
     "local-path": re.compile(r"file://|(?<![a-z0-9])(?:[a-z]:[\\/]|/(?:Users|home)/|~/)", re.I),
+    "unresolved_transcription": re.compile(r"⟦待核"),
     "unfinished": re.compile(r"(?im)^[ \t]*(?:[#>*-]+[ \t]*)?(?:TODO\b|TBD\b|待续|待补(?:证|全|充)?|未完|仅题号)"),
 }
 
@@ -144,7 +148,7 @@ def profile_for(root, state):
     return best[1] if best else {}
 
 
-def inventory(root, profile, include_plan=False):
+def inventory(root, profile, include_plan=False, focus=None):
     base = Path(profile.get("root_dir", root)).resolve()
     workflow = profile.get("workflow", {})
     globs = [g.replace("\\", "/").casefold() for g in profile.get("exclude_globs", [])]
@@ -186,6 +190,8 @@ def inventory(root, profile, include_plan=False):
         try:
             with os.scandir(here) as entries:
                 for entry in entries:
+                    if focus is not None and entry.name != focus.parts[len(here.relative_to(root).parts)]:
+                        continue
                     scanned += 1
                     if scanned >= MAX_PATHS:
                         limited = True
@@ -199,6 +205,8 @@ def inventory(root, profile, include_plan=False):
                         add("generated_candidate", path=rel, signal="profile")
                         continue
                     if entry.is_dir(follow_symlinks=False):
+                        if focus is not None and path == root / focus:
+                            continue
                         if lower in OUTPUT:
                             add("generated_candidate", path=rel, signal="folder-name")
                         elif len(path.relative_to(root).parts) < 12:
@@ -328,6 +336,161 @@ def initialize(root, state, profile, result):
     return "created"
 
 
+def history_path(root, state, scope):
+    if not re.fullmatch(r"[a-z0-9_-]{1,32}\.[a-f0-9]{24}", scope):
+        raise ValueError("请使用当前投稿指南返回的 import_scope。")
+    parent = state / "imports"
+    folder = parent / profile_key(root)
+    path = folder / f"history-{scope}.sqlite3"
+    if (root == state.resolve() or root in state.resolve().parents or state.resolve() in root.parents
+            or any(p.is_symlink() or (p.exists() and linked(p)) for p in (state, parent, folder, path))):
+        raise ValueError("进度目录必须独立于笔记目录，且不能是链接。")
+    return path
+
+
+def open_history(path, write=False):
+    if write:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not path.exists():
+            path.touch(mode=0o600, exist_ok=True)
+    mode = "rw" if write else "ro"
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=" + mode, uri=True)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA trusted_schema=OFF")
+    if write:
+        db.execute("""CREATE TABLE IF NOT EXISTS imports (
+                    request_id TEXT NOT NULL UNIQUE, source TEXT NOT NULL, digest TEXT NOT NULL,
+                    day TEXT NOT NULL, parent TEXT, status TEXT NOT NULL, raw_path TEXT,
+                    commit_hash TEXT, wiki TEXT)""")
+        db.execute("CREATE INDEX IF NOT EXISTS import_source ON imports(source)")
+    return db
+
+
+def progress(item, last):
+    if last is None:
+        return {"state": "held" if item["flags"] else "new"}
+    info = {"request_id": last["request_id"], "note_date": last["day"]}
+    if last["status"] == "pending":
+        info["state"] = "pending"
+        info["source_changed"] = last["digest"] != item["sha256"]
+    else:
+        info["raw_path"] = last["raw_path"]
+        if last["day"] != item.get("note_date"):
+            info["state"] = "check_date"
+        elif last["digest"] == item["sha256"]:
+            info["state"] = "saved"
+        else:
+            info["state"] = "changed"
+    return info
+
+
+def show_progress(path, plan, relative):
+    # Only advise on items that passed this scan's current privacy filters.
+    latest = {}
+    same = {}
+    if path.exists():
+        with closing(open_history(path)) as db:
+            for row in db.execute("SELECT * FROM imports WHERE status != 'failed' ORDER BY rowid"):
+                latest[row["source"]] = row
+                if row["status"] == "saved":
+                    same[(row["digest"], row["day"])] = row
+    for item in plan:
+        source = (relative / item["path"]).as_posix()
+        row = latest.get(source)
+        other = same.get((item["sha256"], item.get("note_date")))
+        item["import"] = progress(item, row or other)
+        if row is None and other:
+            item["import"]["state"] = "possible_copy"
+    return dict(Counter(item["import"]["state"] for item in plan))
+
+
+def check_raw(path, who, day):
+    prefix = f"raw/{who}/{day[:4]}/{day}-"
+    if not (path and path.startswith(prefix) and re.fullmatch(r"[\w-]+\.md", path[len(prefix):])):
+        raise ValueError("回执的成员、原稿日期或路径不符，请按请求编号重新查回执。")
+
+
+def begin_import(db, args, item, source):
+    previous = db.execute("""SELECT * FROM imports WHERE source=? AND status != 'failed'
+                             ORDER BY rowid DESC LIMIT 1""", (source,)).fetchone()
+    if previous is None and not (args.as_new or args.revision_of):
+        other = db.execute("""SELECT * FROM imports WHERE digest=? AND day=? AND status='saved'
+                              ORDER BY rowid DESC LIMIT 1""", (item["sha256"],item["note_date"])).fetchone()
+        if other:
+            return {**progress(item, other), "state":"possible_copy"}
+    info = progress(item, previous)
+    if info["state"] in {"saved", "pending"}:
+        return info
+    if info["state"] == "check_date" and not args.as_new:
+        raise ValueError("原日期变化，请先确认这是另一篇新笔记。")
+    if info["state"] == "changed" and not (args.revision_of or args.as_new):
+        raise ValueError("内容发生变化。请先读上版回执，核实是否修订。")
+    request = "note-" + secrets.token_hex(16)
+    db.execute("""INSERT INTO imports (request_id,source,digest,day,parent,status)
+                  VALUES (?,?,?,?,?,'pending')""",
+               (request,source,item["sha256"],item["note_date"],args.revision_of))
+    return {"state": "prepared", "request_id": request, "note_date": item["note_date"],
+            "revision_of": args.revision_of}
+
+
+def finish_import(db, args, who):
+    request = args.finish or args.failed
+    row = db.execute("SELECT * FROM imports WHERE request_id=?", (request,)).fetchone()
+    if row is None:
+        raise ValueError("当前站点、账号和笔记库没有这次投稿记录。")
+    if args.failed:
+        if row["status"] != "pending":
+            raise ValueError("仅可结束已查明确实失败的待核请求。")
+        db.execute("UPDATE imports SET status='failed' WHERE request_id=?", (request,))
+        return {"state": "failed", "request_id": request}
+    check_raw(args.raw_path, who, row["day"])
+    if args.commit_hash and not re.fullmatch(r"[a-f0-9]{7,64}", args.commit_hash):
+        raise ValueError("提交号格式无效。")
+    if any(not re.fullmatch(r"wiki/[\w-]+\.md", name) for name in args.wiki_path):
+        raise ValueError("请仅记录回执中的扁平 Wiki 路径。")
+    if row["status"] == "failed" or (row["status"] == "saved" and row["raw_path"] != args.raw_path):
+        raise ValueError("与现有回执冲突，请核对请求编号。")
+    if row["parent"]:
+        base = row["parent"][:-3]
+        match = re.fullmatch(r"(.*)--v([1-9][0-9]*)", base)
+        expected = (match[1] + "--v" + str(int(match[2])+1)) if match else (base + "--v2")
+        if args.raw_path not in (row["parent"], expected + ".md"):
+            raise ValueError("修订回执没有衔接已确认的上一版。")
+    if row["status"] == "pending":
+        db.execute("""UPDATE imports SET status='saved',raw_path=?,commit_hash=?,wiki=?
+                      WHERE request_id=?""",
+                   (args.raw_path,args.commit_hash,json.dumps(args.wiki_path,ensure_ascii=False),request))
+    return {"state":"saved", "request_id":request, "raw_path":args.raw_path}
+
+
+def update_history(args, root, profile):
+    if not args.scope or not profile:
+        raise ValueError("需要本机笔记映射和当前投稿指南中的 import_scope。")
+    base = Path(profile["root_dir"]).resolve()
+    path = history_path(base, args.state_dir, args.scope)
+    who = args.scope.split(".")[0]
+    if args.begin:
+        focus = Path(args.begin)
+        if (not focus.parts or focus.anchor or ".." in focus.parts or ":" in args.begin
+                or any("\\" in part for part in focus.parts)):
+            raise ValueError("请用计划中的相对路径。")
+        plan = inventory(root, profile, True, focus)["plan"]
+        if len(plan) != 1 or plan[0]["path"] != focus.as_posix():
+            raise ValueError("未找到可投稿的源文件，请核对相对路径与排除项。")
+        if plan[0]["flags"] or plan[0]["sha256"] != args.sha256:
+            raise ValueError("源文件有暂缓项或已经变化，请重新预览。")
+        if args.revision_of:
+            check_raw(args.revision_of, who, plan[0]["note_date"])
+    elif not path.exists():
+        raise ValueError("当前账号没有待核对的请求。")
+    with closing(open_history(path, True)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if args.begin:
+            source = (root.relative_to(base) / focus).as_posix()
+            return begin_import(db, args, plan[0], source)
+        return finish_import(db, args, who)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
@@ -336,6 +499,18 @@ def main():
     parser.add_argument("--plan", action="store_true", help="List dated candidates and held items in source date order")
     parser.add_argument("--offset", type=int, default=0, help="Skip this many sorted candidates for --plan")
     parser.add_argument("--limit", type=int, default=100, help="Maximum rows printed for --plan (default 100)")
+    parser.add_argument("--scope", help="Nonsecret import_scope returned by the upload guide")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--begin", metavar="PATH", help="Prepare a single previewed file, paired with --sha256")
+    actions.add_argument("--finish", metavar="REQUEST", help="Record an actual receipt, paired with --raw-path")
+    actions.add_argument("--failed", metavar="REQUEST", help="Retire a definitively failed pending request")
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--revision-of", help="Verified latest original for a revision")
+    choice.add_argument("--as-new", action="store_true", help="Author confirmed this is an independent original")
+    parser.add_argument("--sha256", help="Source digest returned by --plan")
+    parser.add_argument("--raw-path", help="Original path returned by commit or a recovered receipt")
+    parser.add_argument("--wiki-path", action="append", default=[], help="Saved Wiki path, repeatable")
+    parser.add_argument("--commit-hash", help="Commit hash returned by the server")
     args = parser.parse_args()
     if args.offset < 0 or args.limit <= 0:
         parser.error("offset must be nonnegative and limit must be positive")
@@ -343,7 +518,16 @@ def main():
         raise ValueError("请选择真实笔记根目录。")
     root = args.root.resolve()
     profile = profile_for(root, args.state_dir)
+    if args.begin or args.finish or args.failed:
+        if args.init or args.plan or (args.begin and not args.sha256) or (args.finish and not args.raw_path):
+            parser.error("Separate import actions from init/plan and give the matching preview or receipt")
+        print(json.dumps(update_history(args, root, profile)))
+        return
     result = inventory(root, profile, args.plan)
+    if args.plan and args.scope:
+        base = Path(profile.get("root_dir", root)).resolve()
+        history = history_path(base, args.state_dir, args.scope)
+        result["progress"] = show_progress(history, result["plan"], root.relative_to(base))
     if args.plan:
         end = args.offset + args.limit
         result["next_offset"] = end if end < len(result["plan"]) else None
@@ -356,6 +540,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except sqlite3.Error:
+        sys.exit("无法安全读取投稿进度。保留原记录，先核对本机状态和服务器回执。")
     except (ValueError, AttributeError, TypeError, OSError) as error:
         if type(error) is ValueError:
             sys.exit(str(error))

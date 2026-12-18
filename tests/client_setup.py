@@ -1,4 +1,5 @@
 """Run after cargo build. Only temporary homes and synthetic credentials are used."""
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import hashlib
@@ -36,6 +37,103 @@ class Workspace(unittest.TestCase):
         source = ROOT / "src/client/inspect_notes.py"
         raw = subprocess.check_output([sys.executable, "-I", "-B", source, self.root, "--state-dir", self.state, *args])
         return json.loads(raw)
+
+    def journal(self, *args, scope="yukawa." + "a"*24, fail=False, root=None, state=None):
+        command = [sys.executable, "-I", "-B", ROOT / "src/client/inspect_notes.py",
+                   root or self.root, "--state-dir", state or self.state, "--scope", scope, *args]
+        run = subprocess.run(command, capture_output=True, timeout=10)
+        if fail:
+            self.assertNotEqual(run.returncode, 0, run.stdout)
+            self.assertNotIn(b"Traceback", run.stderr)
+            return
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
+
+    def test_local_receipt_is_scoped_to_site_member_and_root_and_tracks_revisions(self):
+        path = self.root / "课程/2020-02-29-电势.md"
+        text = "# 原推导\n" + "local-only-detail"
+        set_file(path, text)
+        rel = path.relative_to(self.root).as_posix()
+        self.assertEqual(self.inspect("--init")["init"], "created")
+        first = self.journal("--plan")
+        self.assertEqual(first["progress"], {"new": 1})
+        self.assertFalse((self.state / "imports").exists())
+        before = first["plan"][0]["sha256"]
+        start = self.journal("--begin", rel, "--sha256", before)
+        request = start["request_id"]
+        self.assertEqual(start["state"], "prepared")
+        self.assertEqual(self.journal("--begin", rel, "--sha256", before)["request_id"], request)
+        original = "raw/yukawa/2020/2020-02-29-电势.md"
+        for wrong in (original.replace("yukawa","xavier"),original.replace("02-29","02-28"),"../private.md"):
+            self.journal("--finish", request, "--raw-path", wrong, fail=True)
+        self.assertEqual(self.journal("--plan")["progress"], {"pending": 1})
+        self.journal("--finish", request, "--raw-path", original, "--commit-hash", "1"*40,
+                     "--wiki-path", "wiki/electric-potential.md")
+        self.assertEqual(self.journal("--finish", request, "--raw-path", original)["state"], "saved")
+        self.assertEqual(self.journal("--plan", root=path.parent)["progress"], {"saved":1})
+        self.journal("--failed", request, fail=True)
+        for scope in ("xavier." + "a"*24, "yukawa." + "b"*24):
+            self.assertEqual(self.journal("--plan",scope=scope)["progress"], {"new": 1})
+        set_file(path, text + "\n第二版")
+        current = self.journal("--plan")["plan"][0]
+        self.assertEqual(current["import"]["state"], "changed")
+        self.assertEqual(current["import"]["raw_path"], original)
+        self.journal("--begin", rel, "--sha256", before, "--revision-of", original, fail=True)
+        new = ["--begin", rel, "--sha256", current["sha256"]]
+        self.journal(*new, fail=True)
+        self.journal(*new, "--revision-of", original.replace("yukawa","xavier"), fail=True)
+        next_request = self.journal(*new, "--revision-of", original)["request_id"]
+        self.assertNotEqual(request,next_request)
+        self.journal("--finish", next_request, "--raw-path", original[:-3] + "--v3.md", fail=True)
+        self.journal("--finish", next_request, "--raw-path", original[:-3] + "--v2.md")
+        set_file(self.root / "2020-02-29-copy.md",path.read_text("utf8"))
+        self.assertEqual(self.journal("--plan")["progress"], {"saved":1,"possible_copy":1})
+        copy = self.journal("--begin","2020-02-29-copy.md","--sha256",current["sha256"])
+        self.assertEqual(copy["state"],"possible_copy")
+        self.assertEqual(copy["raw_path"],original[:-3] + "--v2.md")
+        self.assertEqual(path.read_text("utf8"),text + "\n第二版")
+        for db in (self.state / "imports").rglob("*sqlite3"):
+            self.assertNotIn(b"local-only-detail",db.read_bytes())
+            self.assertNotIn(str(self.root).encode(),db.read_bytes())
+
+    def test_concurrent_preparations_and_recovery_after_edit_or_failed_request(self):
+        path = self.root / "2020-02-29-lab.md"
+        set_file(path,"First")
+        self.inspect("--init")
+        digest = self.journal("--plan")["plan"][0]["sha256"]
+        begin = ["--begin",path.name,"--sha256",digest]
+        with ThreadPoolExecutor(2) as pool:
+            entries = list(pool.map(lambda _:self.journal(*begin),range(2)))
+        self.assertEqual({r["state"] for r in entries}, {"prepared","pending"})
+        self.assertEqual(len({r["request_id"] for r in entries}),1)
+        request = entries[0]["request_id"]
+        set_file(path,"Changed while offline")
+        item = self.journal("--plan")["plan"][0]
+        self.assertTrue(item["import"]["source_changed"])
+        pending = ["--begin",path.name,"--sha256",item["sha256"]]
+        self.assertEqual(self.journal(*pending)["state"],"pending")
+        self.assertEqual(self.journal("--failed",request)["state"],"failed")
+        start = self.journal(*pending)
+        self.assertNotEqual(start["request_id"],request)
+        self.journal("--finish", request, "--raw-path","raw/yukawa/2020/2020-02-29-lab.md",fail=True)
+        self.assertEqual(self.journal("--plan")["plan"][0]["import"]["request_id"],start["request_id"])
+
+    def test_progress_cannot_bypass_exclusions_redirect_state_or_leak_markers(self):
+        path = self.root / "2020-02-29-fine.md"
+        set_file(path,"ordinary")
+        self.inspect("--init")
+        self.journal("--plan",scope="yukawa../x",fail=True)
+        self.journal("--plan",state=self.root / ".colib",fail=True)
+        digest = hashlib.sha256(b"ordinary").hexdigest()
+        for name in ("drafts/2020-02-29-draft.md","private/2020-02-29-day.md","../2020-02-29-other.md"):
+            set_file(self.root / name,"ordinary")
+            self.journal("--begin",name,"--sha256",digest,fail=True)
+        set_file(path,"⟦待核：第 1 页⟧")
+        note = self.journal("--plan")["plan"][0]
+        self.assertIn("unresolved_transcription",note["flags"])
+        self.journal("--begin",path.name,"--sha256",note["sha256"],fail=True)
+        self.assertFalse((self.state / "imports").exists())
+        self.assertFalse((self.root / ".colib").exists())
 
     def test_quick_init_and_dated_plan_leave_notes_untouched(self):
         files = {
