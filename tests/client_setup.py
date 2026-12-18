@@ -352,6 +352,25 @@ class Setup(unittest.TestCase):
         self.assertIn('[mcp_servers.other]\ncommand = "other"', saved)
         self.assertIn('model = "my-model"', saved)
         self.assertEqual(saved.count("[mcp_servers.colib]"), 1)
+        self.assertEqual(saved.count("[mcp_servers.colib_local]"), 1)
+        local = saved.split("[mcp_servers.colib_local]",1)[1].splitlines()
+        command = json.loads(next(s.split("=",1)[1] for s in local if s.startswith("command = ")))
+        argv = json.loads(next(s.split("=",1)[1] for s in local if s.startswith("args = ")))
+        self.assertEqual(argv[:2], ["-I","-B"])
+        self.assertEqual(Path(argv[-1]),self.state)
+        self.assertTrue(Path(argv[2]).is_file())
+        self.assertNotIn(FAKE," ".join(argv))
+        listing = json.dumps({"jsonrpc":"2.0", "id":1, "method":"tools/list"}) + "\n"
+        rpc = subprocess.run([command, *argv, "--offline"],input=listing.encode(), env=self.env,
+                             cwd=self.home,capture_output=True,check=True, timeout=12)
+        entries = json.loads(rpc.stdout)["result"]["tools"]
+        self.assertEqual([t["name"] for t in entries],["workbench","organize","app_local"])
+        self.assertNotIn(FAKE.encode(), rpc.stdout+rpc.stderr)
+        self.assertIn("lucide-book-open", (self.home/".codex/skills/colib-librarian/assets/tool-dark.svg").read_text("utf8"))
+        config = json.loads((self.home/".gemini/config/plugins/colib/mcp_config.json").read_text("utf8"))
+        gemini = config["mcpServers"]["colib_local"]
+        self.assertTrue(Path(gemini["args"][2]).is_file())
+        self.assertNotIn(FAKE, json.dumps(gemini))
         self.assertIn("https://team.example.invalid/mcp", saved)
         self.assertIn(FAKE, saved)
         self.assertNotIn("/old", saved)
@@ -598,8 +617,9 @@ try {
                 path = (cache / interface[field]).resolve()
                 self.assertTrue(path.is_relative_to(cache.resolve()))
                 self.assertEqual(path.read_text("utf8"), (ROOT / "web/src" / asset).read_text("utf8"))
-            self.assertEqual(interface["logoDark"], interface["composerIconDark"])
-            self.assertEqual(interface["logo"], interface["composerIcon"])
+            self.assertNotEqual(interface["logoDark"], interface["composerIconDark"])
+            self.assertNotEqual(interface["logo"], interface["composerIcon"])
+            self.assertIn("lucide-book-open", (cache / interface["composerIconDark"]).read_text("utf8"))
 
     @unittest.skipUnless(shutil.which("codex") and os.environ.get("COLIB_TEST_PLUGIN"), "optional native CLI check")
     def test_native_marketplace_version_change(self):

@@ -26,6 +26,9 @@ jobs:
           test -s web/dist/pages.html
           test -s web/dist/join.html
           test -s web/dist/review.html
+          test -s web/dist/workbench.gz.b64
+          test -s web/dist/tool-icons.json
+      - run: python3 -B tests/workbench.py -v
       - run: npm --prefix web run test:review
       - run: bash scripts/build-mac.sh --check-inputs
       - uses: dtolnay/rust-toolchain@stable
@@ -46,6 +49,7 @@ jobs:
       - run: npm --prefix web ci
       - run: cargo build --locked
       - run: npm --prefix web run test:windows
+      - run: npm --prefix web run test:workbench
       - run: python tests/bootstrap.py -v
       - run: python tests/invitations.py -v
       - run: curl.exe --version

@@ -187,6 +187,14 @@ function Install-CoLibSkill([string]$Root, [string]$Scope) {
     Write-CoLibFile $Root ("skills/colib-librarian/" + $item.Name) $content $Scope
   }
 }
+function Get-CoLibWorkbench([string]$Root) {
+  # Bind the interpreter path now. Never resolve a script relative to the vault.
+  $python = Get-Command python.exe -CommandType Application -All -ErrorAction SilentlyContinue |
+    Where-Object { $_.Source -notmatch '\\WindowsApps\\' } | Select-Object -First 1
+  if (!$python) { return $null }
+  $path = Join-Path $Root 'skills/colib-librarian/scripts/workbench.py'
+  return [ordered]@{command=$python.Source;args=@('-I','-B',$path,'stdio','--state-dir',$state)}
+}
 function Invoke-CoLibPlugin([string[]]$Arguments) {
   $env:CODEX_HOME = $codexRoot
   if ($customHome) { $env:USERPROFILE = $HomeDir; $env:HOME = $HomeDir }
@@ -288,6 +296,15 @@ try {
     if ($CodexMode -eq "Plugin" -and (!$cli -or [IO.File]::Exists($skillPath))) { throw "未找到 Codex CLI 或已有独立 Skill。请使用 -CodexMode Skill 避免重复安装。" }
     if ($CodexMode -eq "Skill" -and $hadPlugin) { throw "已安装 Codex 插件，请使用插件模式更新。" }
     $merged = Get-CoLibToml $toml
+    $skillBase = if ($CodexMode -eq "Skill") { $codexRoot } else { Join-Path $state "marketplace/plugins/colib" }
+    $localSpec = Get-CoLibWorkbench $skillBase
+    if ($localSpec -and !$merged.Contains("colib_local") -and $merged -notmatch '(?ms)^\s*\[\s*mcp_servers\s*\.\s*["'']?colib["'']?\s*\][^\[]*?(?:disabled_tools\s*=|enabled\s*=\s*false)') {
+      $eol = if ($merged.Contains(([string][char]13+[char]10))) { [Environment]::NewLine } else { [string][char]10 }
+      $merged = $merged.TrimEnd() + $eol + $eol + (@(
+        '[mcp_servers.colib_local]', ('command = ' + (ConvertTo-Json $localSpec.command -Compress)),
+        ('args = ' + (ConvertTo-Json $localSpec.args -Compress)), 'tool_timeout_sec = 100', ''
+      ) -join $eol)
+    }
   }
   Write-Host "CoLib $($bundle.version)  @$member  $url"
   if ($useCodex) { Write-Host "Codex · $CodexMode" }
@@ -333,6 +350,8 @@ try {
     Write-CoLibFile $plugin "assets/logo.svg" $bundle.logo "antigravity"
     Write-CoLibFile $plugin "rules/AGENTS.md" $bundle.skill.'references/constitution.md' "antigravity"
     $mcp = [ordered]@{mcpServers=[ordered]@{colib=[ordered]@{url="$url/mcp";headers=@{Authorization="Bearer $token";"X-CoLib-Client"="Antigravity";"X-CoLib-Platform"="Windows";"X-CoLib-Version"=$bundle.version}}}}
+    $localSpec = Get-CoLibWorkbench $plugin
+    if ($localSpec) { $mcp.mcpServers['colib_local'] = $localSpec }
     Write-CoLibFile $plugin "mcp_config.json" ($mcp | ConvertTo-Json -Depth 10) "antigravity"
     Install-CoLibSkill $plugin "antigravity"
   }

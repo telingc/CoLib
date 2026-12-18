@@ -80,7 +80,20 @@ export interface Proposal {
   wiki_updates?: WikiInput[];
 }
 
-export type NotebookEntry = { draft_id?: string; target?: string; edit?: Proposal };
+export type Candidate = {
+  id: string;
+  title: string;
+  reason: string;
+  group: "pick" | "review" | "skip";
+  date?: string;
+};
+export type NotebookEntry = {
+  draft_id?: string;
+  target?: string;
+  edit?: Proposal;
+  candidates?: Candidate[];
+  pending?: boolean;
+};
 
 export function previewBody(wiki: WikiInput, impact: Review["impact"], viewer: string) {
   if (!impact.raw_path || !impact.note_date) return wiki.markdown_body;
@@ -90,6 +103,8 @@ export function previewBody(wiki: WikiInput, impact: Review["impact"], viewer: s
 
 export interface Review {
   draft: Draft;
+  edit?: { ticket: string; feedback: string };
+  previous?: { feedback: string; wiki_updates: WikiInput[] };
   guard: string;
   stale: boolean;
   warning?: string;

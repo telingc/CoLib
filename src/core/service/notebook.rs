@@ -76,6 +76,10 @@ impl Db {
 struct Proposal {
     request: Option<CommitKnowledgeRequest>,
     impact: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edit: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous: Option<Value>,
 }
 
 struct Draft {
@@ -117,7 +121,7 @@ impl CoreService {
     ) -> Result<Value> {
         let actor = member.clone();
         let action = field(&args, "action")?.to_owned();
-        if matches!(action.as_str(), "confirm" | "discard") && !app {
+        if matches!(action.as_str(), "confirm" | "discard" | "request_edit") && !app {
             bail!(reject(
                 "manual_confirmation_required",
                 "请在「我的笔记」中查看并确认，Agent 不能代为确认或丢弃。"
@@ -140,6 +144,7 @@ impl CoreService {
                 "get" if args["draft_id"].is_string()=>s.inspect_draft(&actor, &args, app),
                 "get"=>s.note_detail(owner,field(&args,"target")?),
                 "prepare"=>s.prepare_draft(&actor,&args,app),
+                "request_edit"=>s.request_edit(owner,&args),
                 "status" if args["draft_id"].is_string()=>s.draft_status(owner,field(&args,"draft_id")?),
                 "status"=>s.receipt_status(owner,&args),
                 "discard"=>{
@@ -177,7 +182,8 @@ impl CoreService {
         ensure!((1..=100).contains(&ids.len()), "一次可核对 1 至 100 个回执");
         let conn = self.db.conn.lock().unwrap();
         let mut q = conn.prepare(
-            "SELECT CASE WHEN result='' THEN 'withdrawn' ELSE 'saved' END
+            "SELECT CASE WHEN result='' THEN 'withdrawn' ELSE 'saved' END,
+             CASE WHEN json_valid(result) THEN json_extract(result,'$.raw_path') END
             FROM submission_receipts WHERE member_id=?1 AND request_id=?2",
         )?;
         let mut proposed = conn.prepare(
@@ -186,15 +192,21 @@ impl CoreService {
         )?;
         let mut drafts = BTreeMap::new();
         let mut statuses = BTreeMap::new();
+        let mut paths = BTreeMap::new();
         for k in ids {
             let id = k
                 .as_str()
                 .filter(|s| s.len() <= 128)
                 .context("无效的回执编号")?;
             let state = q
-                .query_row(params![owner, id], |r| r.get::<_, String>(0))
+                .query_row(params![owner, id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+                })
                 .optional()?;
-            if let Some(state) = state {
+            if let Some((state, path)) = state {
+                if let Some(path) = path {
+                    paths.insert(id, path);
+                }
                 statuses.insert(id, state);
             } else if let Some((draft, status)) = proposed
                 .query_row(params![owner, id], |r| {
@@ -210,7 +222,7 @@ impl CoreService {
                 statuses.insert(id, "unknown".into());
             }
         }
-        Ok(json!({"statuses":statuses,"drafts":drafts}))
+        Ok(json!({"statuses":statuses,"drafts":drafts,"paths":paths}))
     }
 
     fn load_draft(&self, owner: &str, id: &str) -> Result<Draft> {
@@ -248,6 +260,36 @@ impl CoreService {
         Ok(result)
     }
 
+    // UI guards never reach the agent. Issue a separate single-use edit
+    // capability scoped to this member, suggestion and feedback round.
+    fn request_edit(&self, owner: &str, args: &Value) -> Result<Value> {
+        let id = field(args, "draft_id")?;
+        let guard = field(args, "guard")?;
+        let text = field(args, "feedback")?.trim();
+        ensure!(
+            !text.is_empty() && text.chars().count() <= 800,
+            "请填写 1 到 800 字的修改意见。"
+        );
+        let d = self.load_draft(owner, id)?;
+        ensure!(
+            d.guard == guard
+                && d.summary["operation"] == "publish"
+                && d.summary["status"] == "pending",
+            conflict()
+        );
+        let mut p: Proposal = serde_json::from_str(&d.payload)?;
+        let ticket = format!("edit-{:032x}", rand::random::<u128>());
+        p.edit = Some(json!({"ticket":ticket,"feedback":text}));
+        let n = self.db.conn.lock().unwrap().execute(
+            "UPDATE note_drafts SET payload=?4, status='pending'
+             WHERE id=?1 AND member_id=?2 AND guard=?3 AND status='pending'
+             AND NOT EXISTS(SELECT 1 FROM note_journal WHERE draft_id=?1)",
+            params![id, owner, guard, serde_json::to_string(&p)?],
+        )?;
+        ensure!(n == 1, conflict());
+        Ok(json!({"ticket":ticket,"id":id}))
+    }
+
     fn inspect_draft(&self, actor: &MemberRecord, args: &Value, app: bool) -> Result<Value> {
         let id = field(args, "draft_id")?;
         let d = self.load_draft(&actor.id, id)?;
@@ -262,11 +304,17 @@ impl CoreService {
         let stale = preview.as_ref().is_ok_and(|v| v != &p.impact) || preview.is_err();
         let mut view =
             json!({"draft":d.summary,"impact":p.impact,"request":p.request,"stale":stale});
+        if let Some(edit) = p.edit {
+            view["edit"] = edit;
+        }
         if let Err(e) = preview {
             view["warning"] = json!(e.to_string());
         }
         if app {
             view["guard"] = json!(d.guard);
+            if let Some(previous) = p.previous {
+                view["previous"] = previous;
+            }
             // Previous bodies are needed for a visual comparison only. They
             // never appear in the shelf, the Agent navigation or the event log.
             if let Some(req) = p.request.as_ref() {
@@ -300,6 +348,28 @@ impl CoreService {
             serde_json::from_value(args["request"].clone())?;
         if let Some(r) = &mut request {
             r.log_summary = None;
+        }
+        let mut edit_guard = None;
+        let mut previous = None;
+        if let Some(ticket) = args["edit_ticket"].as_str() {
+            let d = self.load_draft(owner, field(args, "draft_id")?)?;
+            ensure!(
+                !app && op == "publish"
+                    && d.summary["operation"] == "publish"
+                    && d.summary["status"] == "pending",
+                conflict()
+            );
+            let old: Proposal = serde_json::from_str(&d.payload)?;
+            let edit = old.edit.context("请先在待确认页提出修改意见。")?;
+            ensure!(edit["ticket"] == ticket, conflict());
+            let prior = old.request.context("需要已有的投稿草稿。")?;
+            let next = request.as_ref().context("需要完整的建议稿。")?;
+            ensure!(
+                serde_json::to_value(&prior.raw)? == serde_json::to_value(&next.raw)?,
+                reject("original_changed", "修改润色建议时须完整保留原稿及日期。")
+            );
+            previous = Some(json!({"feedback":edit["feedback"],"wiki_updates":prior.wiki_updates}));
+            edit_guard = Some(d.guard);
         }
         let request_id = args["request_id"].as_str();
         let fingerprint = if let Some(key) = request_id {
@@ -361,6 +431,8 @@ impl CoreService {
         let data = serde_json::to_string(&Proposal {
             request,
             impact: impact.clone(),
+            edit: None,
+            previous,
         })?;
         ensure!(
             data.len() <= self.config.max_md_bytes.saturating_mul(4),
@@ -375,17 +447,20 @@ impl CoreService {
             let tx = conn.transaction()?;
             if let Some(replaced) = args["draft_id"].as_str() {
                 ensure!(
-                    app,
+                    app || edit_guard.is_some(),
                     reject(
                         "manual_confirmation_required",
                         "Agent 可另存新建议，不能覆盖他人已核对的草稿。"
                     )
                 );
-                let token = field(args, "guard")?;
+                let token = match &edit_guard {
+                    Some(value) => value.as_str(),
+                    None => field(args, "guard")?,
+                };
                 let n=tx.execute(
-                    "UPDATE note_drafts SET status='replaced',payload='',reason='',title='',target=''
+                    "UPDATE note_drafts SET status='replaced',payload='',reason='',title='',target='',result=?4
                      WHERE id=?1 AND member_id=?2 AND guard=?3 AND status='pending' AND operation='publish'
-                     AND NOT EXISTS(SELECT 1 FROM note_journal WHERE draft_id=?1)",params![replaced,owner,token])?;
+                     AND NOT EXISTS(SELECT 1 FROM note_journal WHERE draft_id=?1)",params![replaced,owner,token,json!({"replacement":id}).to_string()])?;
                 ensure!(n == 1 && op == "publish", conflict());
                 tx.execute(
                     "UPDATE note_imports SET draft_id=?3 WHERE member_id=?1 AND draft_id=?2",

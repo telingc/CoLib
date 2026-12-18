@@ -24,6 +24,23 @@ def encode(data):
     return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 
 
+def companion(base, state):
+    return {"command": sys.executable,
+            "args": ["-I", "-B", str(base / "skills/colib-librarian/scripts/workbench.py"),
+                     "stdio", "--state-dir", str(state)]}
+
+
+def add_companion(current, base, state):
+    # Leave explicit custom registrations / disabled policies alone.
+    if "colib_local" in current or re.search(r"""(?ms)^\s*\[\s*mcp_servers\s*\.\s*["']?colib["']?\s*\][^\[]*?(?:disabled_tools\s*=|enabled\s*=\s*false)""", current):
+        return current
+    spec = companion(base, state)
+    eol = "\r\n" if "\r\n" in current else "\n"
+    return current.rstrip() + eol + eol + eol.join((
+        "[mcp_servers.colib_local]", "command = " + json.dumps(spec["command"], ensure_ascii=False),
+        "args = " + json.dumps(spec["args"], ensure_ascii=False), "tool_timeout_sec = 100", ""))
+
+
 def merge_toml(current, url, token, version):
     # Ignore table-like lines inside developer_instructions and other TOML strings.
     # Keep the original lines (including comments and user tool restrictions).
@@ -340,10 +357,12 @@ def main():
             write(base, "antigravity", "plugin.json", encode(bundle["antigravity"]))
             write(base, "antigravity", "assets/logo.svg", bundle["logo"])
             write(base, "antigravity", "rules/AGENTS.md", bundle["skill"]["references/constitution.md"])
-            write(base, "antigravity", "mcp_config.json", encode({"mcpServers": {"colib": auth}}))
+            write(base, "antigravity", "mcp_config.json", encode({"mcpServers": {
+                "colib": auth, "colib_local": companion(base, state)}}))
             install_skill(base, "antigravity")
         if use_codex:
-            write(codex_root, "codex", "config.toml", merged)
+            skill_base = codex_root if mode == "skill" else state / "marketplace/plugins/colib"
+            write(codex_root, "codex", "config.toml", add_companion(merged, skill_base, state))
             if mode == "skill":
                 install_skill(codex_root, "codex")
             else:

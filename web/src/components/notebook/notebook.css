@@ -1,3 +1,20 @@
+.nb-feedback {
+  margin-top: 16px;
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+  background: var(--nb-tint);
+  border: 1px solid var(--nb-line);
+  border-radius: 12px;
+}
+.nb-feedback textarea {
+  width: 100%;
+  min-height: 74px;
+  font: inherit;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--background);
+}
 .nb {
   --nb-line: var(--surface-border);
   --nb-sub: var(--muted-foreground);
@@ -623,6 +640,8 @@
   .nb-top {
     gap: 3px;
   }
+  .nb:not(.wb) .nb-top h1 { font-size:15px; white-space:nowrap; }
+  .nb:not(.wb) .nb-top button { padding-inline:5px; }
   .nb-top .nb-follow span {
     display: none;
   }

@@ -14,7 +14,8 @@ description: >-
 | 用户意图 | 最短执行路径 |
 | --- | --- |
 | 介绍 CoLib、首次接入、隐私、使用帮助 | 按 [成员使用手册](./references/agent-guide.md) 先说清用户关心的一件事，再给一个可尝试的例子。在线版本用 `locate(view="guide")`。不自动扫描或写库。 |
-| 初始化 CoLib | 当前笔记目录直接按 [本地测绘](./references/init-workflow.md) 建立或复用本机映射。简报篇数、日期范围和暂缓项，不投稿。 |
+| 初始化 CoLib | 按 [初始化与选稿](./references/init-workflow.md) 查 init 章和 import_scope，连续完成 workbench.py scan、workbench 打开本机选稿、organize 分批筛选。无需再问。不写筛选清单文件，不投稿。 |
+| 看板交给 Agent 整理 | 按 [看板任务](./references/upload-transform.md) 用 organize 的 next、check、done 逐篇处理用户勾选的原稿。保持当前看板，不代确认。收到修改请求时核对 edit_ticket，保留原稿，只修改私有建议。 |
 | 按日期全量上传 | 自动完成缺少的本机映射。按 [投稿流程](./references/upload-transform.md) 在本机按内容筛选并说明理由，默认略过速记卡片。选中的稿件带 `raw.note_date`，按原日期依次准备私有待确认项，凭回执续传。 |
 | 管理、撤回或恢复 | `notes(action="list")` 查看本人范围。按[投稿流程](./references/upload-transform.md)准备撤回或恢复预览，展示给本人确认。无需管理员回滚。 |
 | 更新以前的笔记 | [修订原稿](./references/upload-transform.md) 先读最新版，展示差异。确认后带 `raw.revision_of` 另存一版，首稿与原日期保留。 |
@@ -27,7 +28,7 @@ description: >-
 
 ## 视图与权限
 
-仅当成员要看界面时导航。Codex 先查当前标签页是否提供 `show_colib`。可用时只调一次，例如 `show_colib(view="raw",target="已核对的 raw 路径")`、`show_colib(view="library",query="讲义")`、`show_colib(view="bounties",bounty_id="Q-012")`、`show_colib(view="pixel",focus_slug="electric-potential")`。若页面正在编辑或确认，保留原状。没有标签页或工具时按下表打开。查库、分类和报告回执默认保持当前视图。准备了待确认稿时展示同一份预览，不在聊天里重复粘贴长文。
+初始化和筛选时必须先打开本机选稿。其他任务仅当成员要看界面时导航。Codex 先查当前标签页是否提供 `show_colib`。可用时只调一次，例如 `show_colib(view="raw",target="已核对的 raw 路径")`、`show_colib(view="library",query="讲义")`、`show_colib(view="bounties",bounty_id="Q-012")`、`show_colib(view="pixel",focus_slug="electric-potential")`。若页面正在编辑或确认，保留原状。没有标签页或工具时按下表打开。查库和报告回执默认保持当前视图。选稿或反馈任务已打开时让它自动刷新。准备了待确认稿时展示同一份预览，不在聊天里重复粘贴长文。
 
 | 需要看到的内容 | 调用示例 |
 | --- | --- |

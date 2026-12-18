@@ -18,13 +18,15 @@ interface Props {
   busy: boolean;
   edit: () => void;
   decide: (action: "confirm" | "discard") => void;
-  ask: (text: string) => void;
+  requestEdit: (feedback: string) => void;
 }
 
-export function ReviewPane({ review, viewer, busy, edit, decide, ask }: Props) {
+export function ReviewPane({ review, viewer, busy, edit, decide, requestEdit }: Props) {
   const { draft, request, impact, before } = review;
   const [discard, setDiscard] = useState(false);
   const [checked, setChecked] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [feedback, setFeedback] = useState(review.edit?.feedback ?? "");
   const raw = request?.raw;
   const previous = raw?.revision_of && before?.[raw.revision_of];
   const handwritten = raw?.kind === "handwritten";
@@ -74,6 +76,21 @@ export function ReviewPane({ review, viewer, busy, edit, decide, ask }: Props) {
               <LockKeyhole size={13} />
               确认前仅本人可见，发布后小组成员可读。
             </p>
+            {review.previous && (
+              <details className="nb-sources mb-3">
+                <summary>Agent 已修改 · 查看上版建议</summary>
+                <p>{review.previous.feedback}</p>
+                {review.previous.wiki_updates.map((wiki) => (
+                  <Ink key={wiki.slug} text={previewBody(wiki, impact, viewer)} />
+                ))}
+                {!review.previous.wiki_updates.length && <p>上版仅包含原稿。</p>}
+              </details>
+            )}
+            {review.edit && (
+              <p className="nb-reason">
+                已保存修改意见，等待 Agent 返回新版 · {review.edit.feedback}
+              </p>
+            )}
             {raw && (
               <section id="nb-part-0">
                 <h3>
@@ -141,21 +158,56 @@ export function ReviewPane({ review, viewer, busy, edit, decide, ask }: Props) {
                 我已对照手写原件核对公式和符号
               </label>
             )}
-            <Button
-              variant="ghost"
-              size="sm"
-              className="mt-3"
-              disabled={busy}
-              onClick={() =>
-                ask(
-                  "请核对 CoLib 私有草稿 " +
-                    draft.id +
-                    "，先和我讨论需要修改的部分。如需调整，另存待确认建议再展示给我。请勿直接发布。",
-                )
-              }
-            >
-              <MessageSquareText />请 Agent 协助核对
-            </Button>
+            {editing ? (
+              <div className="nb-feedback" data-colib-draft>
+                <div className="flex flex-wrap gap-1">
+                  {["保留原推导", "补充解释", "修正公式", "调整 Wiki 关联"].map((label) => (
+                    <Button
+                      key={label}
+                      variant="outline"
+                      size="xs"
+                      onClick={() => setFeedback((old) => (old ? old + "，" : "") + label)}
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                </div>
+                <textarea
+                  aria-label="修改意见"
+                  placeholder="希望 Agent 怎么修改润色稿？"
+                  value={feedback}
+                  onChange={(e) => setFeedback(e.target.value)}
+                  maxLength={800}
+                  autoFocus
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+                    取消
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={busy || !feedback.trim() || feedback.length > 800}
+                    onClick={() => {
+                      requestEdit(feedback.trim());
+                      setEditing(false);
+                    }}
+                  >
+                    发送修改意见
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-3"
+                disabled={busy}
+                onClick={() => setEditing(true)}
+              >
+                <MessageSquareText />
+                {review.edit ? "重新交给 Agent" : "交给 Agent 修改"}
+              </Button>
+            )}
           </>
         ) : (
           <>

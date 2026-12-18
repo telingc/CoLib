@@ -78,6 +78,57 @@ const note = (n) => ({
 });
 const error = (text) => ({ isError: true, content: [{ type: "text", text }] });
 
+test("Selection fallback stays in this tab, with no pre-checks or server-side candidate list", async t=>{
+  const live=liveHost();
+  const {frame,show,calls,button,ui}=await workspace(t,live.data,(name,args)=>{
+    if(name==="app_notes")return {content:[],_meta:{viewer_id:live.data.viewer_id,pending:[],published:[],withdrawn:[]}};
+    return live.action(name,args);
+  },{host:{webmcp:true,scriptOnly:true,capabilities:{message:{}}}});
+  const items=[
+    {id:"a1",title:"特别推导",reason:"个人论证",group:"pick",date:"2026-01-02"},
+    {id:"b2",title:"暂缓卡片",reason:"复习卡",group:"skip"},
+  ];
+  assert.equal((await show({view:"selection",items:[{...items[0],checked:true}]})).isError,true);
+  assert.equal((await show({view:"selection",items:[{...items[0],date:"2026-02-30"}]})).isError,true);
+  assert.equal((await show({view:"selection",items})).isError,false);
+  assert.equal(await frame.getByRole("checkbox",{checked:true}).count(),0);
+  await button("全选推荐").click();
+  assert.equal((await show({view:"global"})).isError,true);
+  await button("交给 Agent 整理 1").click();
+  await frame.getByRole("main",{name:"我的笔记"}).waitFor();
+  await frame.getByRole("button",{name:"待确认", pressed:true}).waitFor();
+  const message=ui.find(r=>r.method==="ui/message");
+  assert.match(message.params.content[0].text,/特别推导/);
+  assert.doesNotMatch(message.params.content[0].text,/暂缓卡片/);
+  assert.doesNotMatch(JSON.stringify(calls),/特别推导|暂缓卡片/);
+});
+
+test("Ask about selected Wiki text only after an explicit click",async t=>{
+  const live=liveHost();
+  const {frame,button,ui,embedded}=await workspace(t,{...note(potential),revision:initialClock},live.action,
+    {host:{capabilities:{message:{}}}});
+  await frame.locator(".note-body h2").first().waitFor();
+  await embedded.evaluate(async ()=>{
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const el=document.querySelector(".note-body h2");
+    el.closest(".note-body").focus();
+    const selection=window.getSelection();
+    const range=document.createRange();
+    range.selectNodeContents(el);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await button("解释选段").waitFor();
+  assert(!ui.some(x=>x.method==="ui/message"));
+  await button("解释选段").click();
+  await frame.getByText("已发给当前对话",{exact:true}).waitFor();
+  await button("解释选段").waitFor({state:"hidden"});
+  const msg=ui.find(x=>x.method==="ui/message").params.content[0].text;
+  assert.match(msg,/定义/);
+  assert.match(msg,/wiki\/potential.md/);
+  assert.doesNotMatch(msg,/极限情形/);
+});
+
 test(
   "A resumed tab retries a failed initial read on its own bridge and accepts a late host result",
   { timeout: 15000 },
@@ -3955,7 +4006,7 @@ test("Obsidian callouts, display equations, table and footnotes stay in the same
 
 test("Account devices require preview and approval, remove individually, and distinguish release history", async (t) => {
   const live = liveHost();
-  const release = { version: "0.7.1", unseen: true, client: "0.6.9", updated: false };
+  const release = { version: "0.7.2", unseen: true, client: "0.6.9", updated: false };
   const devices = [
     { id: "one", platform: "Windows", current: true, version: "0.6.9", client: "Codex" },
     { id: "two", platform: "macOS", name: "MacBook", current: false },
@@ -3984,8 +4035,8 @@ test("Account devices require preview and approval, remove individually, and dis
     },
     { viewport: { width: 352, height: 635 }, colorScheme: "dark", host: { scriptOnly: true } },
   );
-  await frame.getByText("CoLib 看板已更新至 v0.7.1").waitFor();
-  for (const label of ["我的笔记", "发布前一起核对", "撤回和恢复"]) {
+  await frame.getByText("CoLib 看板已更新至 v0.7.2").waitFor();
+  for (const label of ["一句话初始化", "只处理变化", "交给 Agent 修改"]) {
     await frame.getByText(label, { exact: true }).waitFor();
   }
   await button("知道了").click();
@@ -4029,10 +4080,10 @@ test("Account devices require preview and approval, remove individually, and dis
   );
   await button("关闭账号窗口").click();
   assert.equal(actions.filter((a) => a.action === "seen").length, 1);
-  release.client = "0.7.1";
+  release.client = "0.7.2";
   release.updated = true;
   await wake();
-  await frame.getByText("本机插件已更新至 v0.7.1").waitFor();
+  await frame.getByText("本机插件已更新至 v0.7.2").waitFor();
   await button("知道了").click();
 });
 

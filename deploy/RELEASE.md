@@ -17,6 +17,8 @@ npm --prefix web run test:ui
 npm --prefix web run test:review
 cargo build --locked
 npm --prefix web run test:notebook
+python -B tests/workbench.py -v
+npm --prefix web run test:workbench
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
@@ -28,11 +30,13 @@ npm --prefix web run test:windows
 cargo build --release --locked
 ```
 
-升级到 v0.7.1 前，另存一份已验证的 v0.7.0 可执行文件。运行以下命令会在临时目录用旧程序创建测试账号、设备、邀请、笔记和修订。新程序检查旧回执和私有预览，测试撤回，再回退到旧程序新增一份投稿。最后切回新程序，检查草稿保留、恢复原稿、引用和新投稿。全部使用合成数据，无需复制线上文件。
+升级到 v0.7.2 前，另存一份已验证的 v0.7.1 可执行文件。运行以下命令会在临时目录用旧程序创建测试账号、设备、邀请、笔记和修订。新程序检查旧回执和私有预览，测试撤回，再回退到旧程序新增一份投稿。最后切回新程序，检查草稿保留、恢复原稿、引用和新投稿。全部使用合成数据，无需复制线上文件。
 
 ```powershell
-python -B tests/upgrade.py --previous C:\staging\colib-0.7.0.exe --current target\release\colib.exe
+python -B tests/upgrade.py --previous C:\staging\colib-0.7.1.exe --current target\release\colib.exe
 ```
+
+选稿测试使用虚构原文、回环服务和临时成员。默认跳过真实笔记验收。经笔记所有者授权后，可在本机设置 `COLIB_READONLY_PROFILE` 和 `COLIB_READONLY_REFERENCE` 指向本机映射和既有评审清单，仅运行 `node --test --test-name-pattern="Real workspace" web/tests/workbench.test.mjs`。这项测试按 76 篇样本校验，不从网络获取数据。它使用独立的本机状态和离线模式，逐篇比对原文与哈希，复用已有分组评审，核对日期线索、未勾选默认值和再次扫描的增量结果。不要把真实路径、截图或清单上传至 CI。
 
 Windows 演练和 CI 仅使用临时签名密钥。手动演练可双击 `scripts/Xavier-Lab.cmd`，它使用本地调试程序和系统 .NET Framework 编译器，启动回环服务、临时管理员看板和空白用户目录。演练版内置模拟旧版 v0.5.99，使用独立服务的签名包做真实升级。点「模拟下次登录」调用更新器。关闭安装器后点「结束并清理」，也可以在终端按 Ctrl+C。浏览器下载目录里的演练版 EXE 没有账号信息，结束后可删除。
 

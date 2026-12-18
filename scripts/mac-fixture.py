@@ -29,6 +29,8 @@ def assemble(version):
         "assets/colib-dark.svg": "web/src/colib-dark.svg",
         "scripts/review.py": "src/client/review.py",
         "scripts/inspect-notes.py": "src/client/inspect_notes.py",
+        "scripts/workbench.py": "src/client/workbench.py",
+        "assets/workbench.gz.b64": "web/dist/workbench.gz.b64",
     }
     for key, path in inputs.items():
         skill[key] = (ROOT / path).read_text(encoding="utf-8")

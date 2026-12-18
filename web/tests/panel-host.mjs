@@ -62,7 +62,7 @@ export async function workspace(t, initial, tool, options = {}) {
     if (url === origin + "panel")
       return route.fulfill({
         contentType: "text/html",
-        body: panel,
+        body: host.html ?? panel,
         headers: {
           "Content-Security-Policy":
             "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" +
@@ -85,7 +85,10 @@ export async function workspace(t, initial, tool, options = {}) {
         },
       });
     }
-    if (method === "ui/notifications/initialized") return initial ? notify(initial) : undefined;
+    if (method === "ui/notifications/initialized") {
+      if (host.toolResult) return send({method:"ui/notifications/tool-result",params:host.toolResult});
+      return initial ? notify(initial) : undefined;
+    }
     if (id !== undefined && method?.startsWith("ui/")) {
       ui.push({ method, params });
       return send({ id, result: host.respond?.(method, params) || {} });

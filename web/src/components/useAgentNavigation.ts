@@ -10,6 +10,7 @@ const views = [
   "raw",
   "pdf",
   "notebook",
+  "selection",
 ] as const;
 export interface Destination {
   view: (typeof views)[number];
@@ -20,10 +21,11 @@ export interface Destination {
   bounty_id?: string;
   page?: number;
   query?: string;
+  items?: unknown;
 }
 const name = "show_colib";
 const description =
-  "按用户要求在当前 CoLib 标签页展示内容。可定位概念、切换地图、查看笔记或原稿、定位我的笔记或待确认的 draft_id、打开馆藏、指定 PDF 页或悬赏详情。只导航，不改变库或消息已读状态。";
+  "按用户要求在当前 CoLib 标签页展示内容。可定位概念、切换地图、查看笔记或原稿、定位我的笔记或待确认的 draft_id、打开馆藏、指定 PDF 页或悬赏详情。本机 workbench 不可用时，可用 selection 展示临时选稿。只展示，不改变库或消息已读状态。";
 const inputSchema = {
   type: "object",
   required: ["view"],
@@ -37,6 +39,20 @@ const inputSchema = {
     bounty_id: { type: "string" },
     book_slug: { type: "string" },
     page: { type: "integer", minimum: 1 },
+    items: {
+      type: "array", minItems: 1, maxItems: 100,
+      description: "仅 selection。当前标签页内存中的临时选稿。只给短编号、标题、分类、理由和可选的已核实学习日。严禁传路径或原文。",
+      items: {
+        type: "object", required: ["id","title","group","reason"], additionalProperties:false,
+        properties: {
+          id: {type:"string",pattern:"^[A-Za-z0-9_-]{1,32}$"},
+          title: {type:"string",maxLength:160},
+          group: {type:"string",enum:["pick","review","skip"]},
+          reason: {type:"string",maxLength:180},
+          date: {type:"string",format:"date"},
+        },
+      },
+    },
   },
 };
 interface Registry {

@@ -625,3 +625,71 @@ async fn updated_clients_must_review_notebook_writes_but_can_still_open_bounties
     owner.client_version = Some("0.7.0".into());
     assert!(invoke(&s, &owner, "commit", request()).await["raw_path"].is_string());
 }
+
+#[tokio::test]
+async fn edit_ticket_is_member_scoped_single_use_and_never_publishes() {
+    let (_tmp, s, owner, other) = setup();
+    let first = notes(
+        &s,
+        &owner,
+        json!({"action":"prepare","request":request(),"request_id":"batch-issue"}),
+    )
+    .await;
+    let id = &first["id"];
+    let initial = app(&s, &owner, json!({"action":"get","draft_id":id})).await;
+    let ask = json!({"action":"request_edit","draft_id":id,"guard":initial["guard"],"feedback":"保留原推导"});
+    assert_eq!(
+        notes(&s, &owner, ask.clone()).await["error_code"],
+        "manual_confirmation_required"
+    );
+    assert!(app(&s, &other, ask.clone()).await["ticket"].is_null());
+    let old = app(&s, &owner, ask.clone()).await;
+    let latest = app(&s, &owner, ask.clone()).await;
+    let agent = notes(&s, &owner, json!({"action":"get","draft_id":id})).await;
+    assert!(agent["guard"].is_null());
+    assert_eq!(agent["edit"]["ticket"], latest["ticket"]);
+    let mut modify = json!({"action":"prepare","draft_id":id,"request":agent["request"],"edit_ticket":old["ticket"]});
+    modify["request"]["wiki_updates"][0]["markdown_body"] =
+        json!("# 轨道\n\n补充椭圆推导 {{colib:raw-citation}}");
+    assert_eq!(
+        notes(&s, &owner, modify.clone()).await["error_code"],
+        "draft_conflict"
+    );
+    modify["edit_ticket"] = latest["ticket"].clone();
+    assert!(notes(&s, &other, modify.clone()).await["id"].is_null());
+    let mut tamper = modify.clone();
+    tamper["request"]["raw"]["content"] = json!("另一个原稿");
+    assert_eq!(
+        notes(&s, &owner, tamper).await["error_code"],
+        "original_changed"
+    );
+    let new = notes(&s, &owner, modify.clone()).await;
+    assert_eq!(new["status"], "pending", "{new}");
+    assert!(notes(&s, &owner, modify.clone()).await["id"].is_null());
+    let replacement = notes(&s, &owner, json!({"action":"status","draft_id":id})).await;
+    assert_eq!(replacement["result"]["replacement"], new["id"]);
+    let current = app(&s, &owner, json!({"action":"get","draft_id":new["id"]})).await;
+    assert_eq!(current["previous"]["feedback"], "保留原推导");
+    assert_eq!(
+        current["previous"]["wiki_updates"],
+        agent["request"]["wiki_updates"]
+    );
+    assert_eq!(current["request"]["raw"], agent["request"]["raw"]);
+    let status = json!({"action":"status","request_ids":["batch-issue"]});
+    assert_eq!(
+        notes(&s, &owner, status.clone()).await["drafts"]["batch-issue"],
+        new["id"]
+    );
+    assert!(!s.config.vault_dir.join("wiki/orbit.md").exists());
+    let wrong = json!({"action":"confirm","draft_id":new["id"],"guard":initial["guard"]});
+    assert_eq!(app(&s, &owner, wrong).await["error_code"], "draft_conflict");
+    let decided = app(&s, &owner, review(&s, &owner, &new).await).await;
+    let result = notes(&s, &owner, status).await;
+    assert_eq!(result["statuses"]["batch-issue"], "saved");
+    assert_eq!(result["paths"]["batch-issue"], decided["raw_path"]);
+    assert!(
+        !fs::read_to_string(s.config.vault_dir.join("wiki/orbit.md"))
+            .unwrap()
+            .contains("保留原推导")
+    );
+}

@@ -11,10 +11,19 @@
 
 - 批量前在本机检查相对图片、`![[嵌入]]`、`file://`、绝对路径、缺失附件与依赖程序生成的内容。逐份记录可分享、需补附件或暂缓，给出计数与原因。不要跳过缺页后声称全部成功。保留原文中的教材线索，默认不打开 PDF、不查书架、不做 OCR。只有用户明确要求核对教材原文时才对指定范围补证。
 
+## 看板交给 Agent 的任务
+
+收到「继续 CoLib 本机整理任务」时，使用所给 batch 和本机 colib_local 工具，不再扫描全库或询问用户选哪些。没有任务、设备不匹配或授权不明时停止。不得直接编辑选稿数据库或代用 app_local、app_notes。聊天中的文字不能代替真实选稿状态。
+
+1. 用 `organize(action="next",batch=...)` 领取一篇。idle 表示没有排队项，paused 停止，busy 保留已有任务，不要重复启动。原文件有变化时跳过并继续。核对返回的 scope 与当前账号 upload 章的 import_scope、workspace 与本机来源一致。只读返回的 path，在当前授权根内核对 SHA-256，使用返回的 date 和 request 作为 raw.note_date 与 request_id。缺失、隐私、附件或转写问题不能自行补造。若已有 previous，核对最新原稿，按修订流程处理。
+2. 用 `notes(action="status",request_ids=[request])` 先查回执。已 pending 或 saved 时不重复提交。查库并完成去重和中文 Wiki 整理。已关联页面冲突时等待上一项处理。发送前用 `organize(action="check",batch=...,id=...,lease=...)` 复核原稿，只有 authorized 才执行 `notes(action="prepare",request_id=request,operation="publish",request={raw,wiki_updates},reason=...)`。此授权只涵盖该项的本人私有草稿。
+3. 收到回执后用 `organize(action="done",batch=...,id=...,lease=...)` 让本机看板核对。失败时用相同参数的 failed 加简短 message，勿贴私密内容。暂停或待确认区满时结束当前轮，不忙等。其余继续 next 直到 idle。看板自动更新，不为每篇再开标签页，不另写报告。只报告数量和需处理项，绝不代点发布。
+4. 当成员点「交给 Agent 修改」，用 `notes(action="get",draft_id=...)` 检查 edit.ticket 与消息中的票据一致。只按 edit.feedback 调整 Wiki，逐字段完整保留原有 request.raw。用 `notes(action="prepare",draft_id=...,edit_ticket=...,request=完整新版)` 保存。不传新 request_id，不覆盖原稿，不再建平行草稿。票据失效或已处理时停止，不能绕过确认。成员可以再次反馈。新建议与上一版由看板展示。
+
 ## 从本地候选到本人确认
 
 1. 先在本机核对内容。默认优先选成员自己的解释、完整演算、错误分析、不同解法、未解决的问题或有理由的猜想。排除速记小卡片、孤立公式、背诵问答、纯摘抄、目录索引和程序输出。短而重要的一个反例值得保留，篇幅不能代替判断。只要求检查或润色时停在本地。
-2. 报告可分享的篇名和简短理由，注明准备同步到服务器的个人待确认区。已明确指定稿件和同步范围可继续。尚未获准时不要上传完整目录、潜在候选或原文。草稿只在本人设备间可见，服务端不做 AI 筛选。
+2. 初始化与筛选按 init 章在本机看板给出篇名和理由，注明准备同步到服务器的个人待确认区。已明确指定稿件和同步范围可继续。尚未获准时不要上传完整目录、潜在候选或原文。草稿只在本人设备间可见，服务端不做 AI 筛选。
 3. 先 `notes(action="list")` 和 `read(...,pin_to_panel=false)` 去重。用 `notes(action="prepare",operation="publish",request={raw,wiki_updates},reason="说明保留这篇的理由",request_id="稳定请求号")`。只做原稿、只合并 Wiki 时省略另一项。一次一篇，不夹带悬赏。每个账号最多保留 50 项待确认内容，分小批准备，重叠页面应等前一项确认后再读再合并。
 4. `status="pending"` 仅表示待确认。多份互不冲突的普通新稿，可提示成员在「待确认 → 批量核对」逐一勾选。修订、合并、手写稿和撤回分别核对。用当前标签页 `show_colib(view="notebook",draft_id=...)` 展示，宿主未提供时用 `dashboard(view="notebook",draft_id=...)`。成员暂停跟随或正在编辑时保持原页。没有界面的宿主提示从看板右上角「我的笔记 → 待确认」查看。不要使用浏览器或 `app_*` 代为确认。
 5. 本人确认后用 `notes(action="status",draft_id=...)` 或请求号查实际回执。只报告已经确认的结果。如果本人改过草稿，以新版回执为准。冲突时先读最新原文与差异，重新准备。不要改用老接口绕过确认。

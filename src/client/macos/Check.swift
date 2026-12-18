@@ -115,6 +115,7 @@ enum Tests {
             let directory = base.appendingPathComponent("skills/colib-librarian")
             for path in ["assets/colib.svg", "assets/colib-dark.svg",
                          "assets/review.html", "scripts/review.py", "scripts/inspect-notes.py",
+                         "assets/workbench.gz.b64", "scripts/workbench.py",
                          "references/handwriting.md"] {
                 let content = try String(contentsOf: directory.appendingPathComponent(path), encoding: .utf8)
                 let expected = (bundle["skill"] as? [String: String])?[path]

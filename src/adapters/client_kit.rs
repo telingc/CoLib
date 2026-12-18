@@ -52,8 +52,8 @@ fn setup_files(base_url: &str, prompts: &PromptStore) -> Result<BTreeMap<&'stati
                         "brandColor":"#136e61",
                         "logo":"./skills/colib-librarian/assets/colib.svg",
                         "logoDark":"./skills/colib-librarian/assets/colib-dark.svg",
-                        "composerIcon":"./skills/colib-librarian/assets/colib.svg",
-                        "composerIconDark":"./skills/colib-librarian/assets/colib-dark.svg",
+                        "composerIcon":"./skills/colib-librarian/assets/tool-light.svg",
+                        "composerIconDark":"./skills/colib-librarian/assets/tool-dark.svg",
                         "defaultPrompt":[
                             "在标签页打开 CoLib 看板", "初始化 CoLib", "帮我查看 CoLib 未读通知"
                         ]

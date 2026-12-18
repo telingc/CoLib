@@ -49,9 +49,9 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     emptyOutDir: false,
-    outDir: "dist",
+    outDir: mode === "workbench" ? "../target/workbench" : "dist",
     rollupOptions: {
-      input: path.resolve(__dirname, mode === "review" ? "review.html" : "pages.html"),
+      input: path.resolve(__dirname, mode === "workbench" ? "workbench.html" : mode === "review" ? "review.html" : "pages.html"),
     },
   },
 }));

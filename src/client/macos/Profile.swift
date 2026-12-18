@@ -148,6 +148,15 @@ struct Profile {
             guard let data = bundle[name] as? Object else { throw SetupError("缺少插件清单。") }
             return try encoded(data)
         }
+        // Do not run Apple's unconfigured xcode-select Python shim. A system
+        // with no user-installed Python must keep the ordinary HTTP notebook.
+        let python = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3",
+                      "/Library/Frameworks/Python.framework/Versions/Current/bin/python3"]
+            .first { files.isExecutableFile(atPath: $0) }
+        func localArgs(_ base: URL) -> [String] {
+            ["-I", "-B", base.appendingPathComponent("skills/colib-librarian/scripts/workbench.py").path,
+             "stdio", "--state-dir", state.path]
+        }
         if client != "Antigravity" {
             let config = codex.appendingPathComponent("config.toml")
             guard var current = String(data: try read(config) ?? Data(), encoding: .utf8) else {
@@ -158,7 +167,20 @@ struct Profile {
             let oldSkill = files.fileExists(atPath: codex.appendingPathComponent("skills/colib-librarian/SKILL.md").path)
             plugin = oldPlugin || (cli != nil && !oldSkill)
             try check(!plugin || cli != nil && !oldSkill, "请检查 Codex 插件和独立 Skill，避免重复安装。")
-            changes[config] = Data(try mergeTOML(current, origin: server.origin, token: token, version: version).utf8)
+            var merged = try mergeTOML(current, origin: server.origin, token: token, version: version)
+            if let python = python, !merged.contains("colib_local"),
+               merged.range(of: #"(?ms)^\[mcp_servers\.colib\][^\[]*?(?:enabled\s*=\s*false|disabled_tools\s*=)"#,
+                            options: .regularExpression) == nil {
+                let base = plugin ? state.appendingPathComponent("marketplace/plugins/colib") : codex
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.withoutEscapingSlashes]
+                let command = String(decoding: try encoder.encode(python), as: UTF8.self)
+                let args = String(decoding: try encoder.encode(localArgs(base)), as: UTF8.self)
+                let eol = merged.contains("\r\n") ? "\r\n" : "\n"
+                merged += ["", "[mcp_servers.colib_local]", "command = " + command,
+                           "args = " + args, "tool_timeout_sec = 100", ""].joined(separator: eol)
+            }
+            changes[config] = Data(merged.utf8)
             if plugin {
                 let market = state.appendingPathComponent("marketplace")
                 let base = market.appendingPathComponent("plugins/colib")
@@ -177,7 +199,11 @@ struct Profile {
             changes[gemini.appendingPathComponent("plugin.json")] = try manifest("antigravity")
             changes[gemini.appendingPathComponent("assets/logo.svg")] = Data(logo.utf8)
             changes[gemini.appendingPathComponent("rules/AGENTS.md")] = Data(rules.utf8)
-            changes[gemini.appendingPathComponent("mcp_config.json")] = try encoded(["mcpServers": ["colib": auth]])
+            var servers: Object = ["colib": auth]
+            if let python = python {
+                servers["colib_local"] = ["command": python, "args": localArgs(gemini)] as Object
+            }
+            changes[gemini.appendingPathComponent("mcp_config.json")] = try encoded(["mcpServers": servers])
             try addSkill(gemini)
         }
         changes[install] = try encoded(["version": version, "client": client, "member_id": member,

@@ -27,11 +27,12 @@ import type { BoardSync } from "./useBoardSync";
 
 import { version as release } from "../../package.json";
 const highlights = [
-  [BookOpen, "我的笔记", "从看板右上角进入，上传 Markdown、查看引用或对照历史版本。"],
-  [PencilLine, "发布前一起核对", "你和 Agent 的建议都进入待确认区。检查原稿和 Wiki 改动后，再决定是否分享。"],
-  [MessagesSquare, "撤回和恢复", "先查看影响范围。共编页保留，已撤回的原稿可由本人恢复。"],
+  [BookOpen, "一句话初始化", "在笔记目录说「初始化 CoLib」，在本机看板勾选想整理的内容。"],
+  [PencilLine, "只处理变化", "再次初始化保留筛选偏好和进度。可核对学习日期，暂缓复习卡片。"],
+  [MessagesSquare, "交给 Agent 修改", "在待确认页直接提出意见，对照新版和上一版，再决定是否分享。"],
 ] as const;
 const history = [
+  ["0.7.1", "我的笔记支持手动投稿、版本对照、撤回和恢复。"],
   ["0.7.0", "悬赏支持多方案与持续讨论。支持手写稿核对和笔记修订。"],
   ["0.6.9", "支持多设备和 Apple Silicon Mac。悬赏题面可以直接输入，书架保留「更多书籍」。"],
   ["0.6.8", "悬赏支持 Markdown 题面与修订。探索地图复用道路，Windows 新增定时更新。"],

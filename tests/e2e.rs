@@ -584,9 +584,10 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .json()
         .await
         .unwrap();
-    let icons = &init_resp["result"]["serverInfo"]["icons"];
+    let icons = &batch_resp[2]["result"]["resources"][0]["icons"];
     assert_eq!(icons.as_array().unwrap().len(), 2);
-    assert_eq!(&batch_resp[2]["result"]["resources"][0]["icons"], icons);
+    let tools_art: Value =
+        serde_json::from_str(include_str!("../web/dist/tool-icons.json")).unwrap();
     for (idx, (theme, svg)) in [
         ("light", include_str!("../web/src/colib.svg")),
         ("dark", include_str!("../web/src/colib-dark.svg")),
@@ -607,10 +608,26 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         assert_eq!(bytes, svg.as_bytes());
     }
     for tool in batch_resp[1]["result"]["tools"].as_array().unwrap() {
-        if matches!(tool["name"].as_str(), Some("dashboard" | "explore")) {
-            assert_eq!(&tool["icons"], icons);
+        let name = tool["name"].as_str().unwrap();
+        if !name.starts_with("app_") {
+            for (index, theme) in ["light", "dark"].iter().enumerate() {
+                let icon = &tool["icons"][index];
+                assert_eq!(icon["theme"], *theme);
+                let svg = base64::engine::general_purpose::STANDARD
+                    .decode(
+                        icon["src"]
+                            .as_str()
+                            .unwrap()
+                            .strip_prefix("data:image/svg+xml;base64,")
+                            .unwrap(),
+                    )
+                    .unwrap();
+                assert_eq!(svg, tools_art[name][*theme].as_str().unwrap().as_bytes());
+                assert!(!String::from_utf8(svg).unwrap().contains("#FFFFFF"));
+            }
         }
     }
+    assert_ne!(init_resp["result"]["serverInfo"]["icons"], *icons);
     let xavier_tools: Vec<&str> = batch_resp[1]["result"]["tools"]
         .as_array()
         .unwrap()
@@ -2422,8 +2439,16 @@ fn test_universal_kit_is_separate_from_member_credentials_and_honors_prompt_over
         assert!(svg.contains(color));
         assert!(!svg.contains("@media"));
     }
-    assert_eq!(ui["logo"], ui["composerIcon"]);
-    assert_eq!(ui["logoDark"], ui["composerIconDark"]);
+    assert_ne!(ui["logo"], ui["composerIcon"]);
+    assert_ne!(ui["logoDark"], ui["composerIconDark"]);
+    assert!(data["skill"]["assets/tool-dark.svg"]
+        .as_str()
+        .unwrap()
+        .contains("lucide-book-open"));
+    assert!(data["skill"]["scripts/workbench.py"]
+        .as_str()
+        .unwrap()
+        .contains(colib::CLIENT_VERSION));
     assert!(data["logo"]
         .as_str()
         .unwrap()

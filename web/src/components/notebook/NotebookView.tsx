@@ -23,6 +23,7 @@ import {
   errorText,
   labels,
   notebookClient,
+  type Call,
   verbs,
   type Draft,
   type Filter,
@@ -38,7 +39,8 @@ import type { NotebookEntry } from "./types";
 type Selection = { kind: "draft" | "note"; key: string };
 
 interface Props {
-  app: App;
+  app?: App;
+  localReview?: Call;
   viewer: string;
   initial?: NotebookEntry;
   privateRev?: number;
@@ -63,6 +65,7 @@ function draftCaption(d: Draft) {
 
 export function NotebookView({
   app,
+  localReview,
   viewer,
   initial,
   privateRev,
@@ -74,9 +77,14 @@ export function NotebookView({
   ask,
   onPage,
 }: Props) {
-  const call = useMemo(() => notebookClient(app, viewer), [app, viewer]);
+  const call = useMemo(
+    () => localReview ?? notebookClient(app!, viewer),
+    [app, viewer, localReview],
+  );
   const [shelf, setShelf] = useState<Shelf>();
-  const [filter, setFilter] = useState<Filter>(initial?.draft_id ? "pending" : "published");
+  const [filter, setFilter] = useState<Filter>(
+    initial?.draft_id || initial?.pending ? "pending" : "published",
+  );
   const [selection, select] = useState<Selection | undefined>(
     initial?.draft_id
       ? { kind: "draft", key: initial.draft_id }
@@ -137,7 +145,23 @@ export function NotebookView({
     setError("");
     const load = async () => {
       if (kind === "draft") {
-        const data = await call<Review>({ action: "get", draft_id: key });
+        let data: Review;
+        try {
+          data = await call<Review>({ action: "get", draft_id: key });
+        } catch (err) {
+          if (!active || revision !== mutation.current) return;
+          const status = await call<{ status: string; result?: { replacement?: string } }>({
+            action: "status",
+            draft_id: key,
+          });
+          if (status.status !== "replaced" || !status.result?.replacement) throw err;
+          if (active && revision === mutation.current) {
+            setReview(undefined);
+            select({ kind, key: status.result.replacement });
+            retry();
+          }
+          return;
+        }
         if (!active || revision !== mutation.current) return;
         setReview(data);
       } else {
@@ -156,7 +180,7 @@ export function NotebookView({
     return () => {
       active = false;
     };
-  }, [call, selection, reload, editor]);
+  }, [call, selection, reload, editor, retry]);
 
   useEffect(() => {
     if (!toast) return;
@@ -251,6 +275,27 @@ export function NotebookView({
       retry();
     });
   }
+  function requestEdit(feedback: string) {
+    if (!review) return;
+    void run(async () => {
+      const id = review.draft.id;
+      const { ticket } = await call<{ ticket: string }>({
+        action: "request_edit",
+        draft_id: id,
+        guard: review.guard,
+        feedback,
+      });
+      setReview({ ...review, edit: { ticket, feedback } });
+      retry();
+      ask(
+        "请修改我的 CoLib 待确认稿 " +
+          id +
+          "。用 notes(get) 核对本次 edit.ticket 为 " +
+          ticket +
+          "，按 edit.feedback 修改 Wiki，完整保留 request.raw，用 notes(prepare, draft_id, edit_ticket, request) 更新建议。看板会自动刷新。无需另开标签，不要发布。",
+      );
+    });
+  }
   const rows =
     shelf?.[filter].filter((item) => {
       const q = query.trim().toLowerCase();
@@ -288,6 +333,21 @@ export function NotebookView({
         </Button>
         <h1>我的笔记</h1>
         <div className="flex-1" />
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={locked}
+          onClick={
+            localReview
+              ? goHome
+              : () =>
+                  ask(
+                    "请打开这台设备上 CoLib 本次整理的 workbench。若还没有本机选稿，请在当前笔记目录初始化 CoLib 并直接展示候选，不要发布。",
+                  )
+          }
+        >
+          本次整理
+        </Button>
         <Button
           variant="ghost"
           size="sm"
@@ -466,7 +526,7 @@ export function NotebookView({
               busy={busy}
               edit={() => review.request && setEditor(review.request)}
               decide={decide}
-              ask={ask}
+              requestEdit={requestEdit}
             />
           ) : note ? (
             <NoteDetailPane

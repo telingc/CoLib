@@ -53,7 +53,7 @@ STAMP = re.compile(r"(?<!\d)(\d{4})(?:[-._/年](\d{1,2})[-._/月](\d{1,2})日?|(
 FIELD = re.compile(r"^(note_date|date|created|created_at|笔记日期|学习日期|创建日期|日期)\s*[:：]\s*(.*)$", re.I)
 
 
-def note_day(rel, text, today):
+def note_day(rel, text, today, date_fields=()):
     found = {}
     invalid = False
 
@@ -82,6 +82,11 @@ def note_day(rel, text, today):
             if body_lines > 12 or line.lstrip().startswith(("```", "~~~")):
                 break
         field = FIELD.match(line)
+        if not field and front and isinstance(date_fields, list) and date_fields:
+            candidate = re.match(r"^([\w.-]{1,64})\s*[:：]\s*(.*)$", line)
+            if candidate and candidate[1] in date_fields and not re.search(
+                    r"updated|modified|review|verified|atlas_|修改|更新|复习|审核", candidate[1], re.I):
+                field = candidate
         if field:
             value = field[2].strip().lstrip("'\"")
             source = ("yaml." if front else "body.") + field[1].lower()
@@ -101,11 +106,56 @@ def note_day(rel, text, today):
         return {"date_issue": "future_date"}
     return {"note_date": day.isoformat(), "date_source": source}
 
+
+def creation_hint(text, today):
+    """Keep Quiet Atlas creation evidence distinct from a solution's study date.
+
+    Only parse the small, known subset of its front matter. In particular, a
+    replacement question's timestamp is never evidence for the original node.
+    """
+    front = re.match(r"\A---\r?\n(.*?)^(?:---|\.\.\.)[ \t]*\r?$", text[:32768], re.S | re.M)
+    if not front:
+        return {}
+    fields, history = {}, []
+    in_history = False
+    current = None
+    for line in front[1].splitlines():
+        field = re.fullmatch(r"(atlas_[a-z_]+):\s*(.*)", line)
+        if line and not line[0].isspace():
+            in_history = bool(field and field[1] == "atlas_question_history")
+            if field:
+                if field[1] in fields:
+                    return {}
+                fields[field[1]] = field[2].strip(" '\"")
+        elif in_history:
+            match = re.fullmatch(r"  - id:\s*(.*)", line)
+            if match:
+                current = match[1].strip(" '\"")
+            elif current and line.startswith("    created:"):
+                history.append((current, line[12:].strip(" '\"")))
+    values = set()
+    if fields.get("atlas_card_date"):
+        values.add(("建卡", fields["atlas_card_date"]))
+    if fields.get("atlas_id"):
+        original = "core-" + fields["atlas_id"]
+        history.append((fields.get("atlas_question_id"), fields.get("atlas_question_created")))
+        values.update(("建题", value) for key, value in history if key == original and value)
+    if len(values) != 1:
+        return {}
+    kind, value = values.pop()
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[-+]\d\d:\d\d)?)?", value):
+        return {}
+    try:
+        day = datetime.fromisoformat(value.replace("Z", "+00:00")).date()
+    except ValueError:
+        return {}
+    return {"date_hint": day.isoformat(), "hint_kind": kind} if day <= today else {}
+
 # Signals are hints for the local preview. Never resolve an attachment path
 # or copy a matched value into the inventory returned to the Agent.
 PREFLIGHT = {
     "attachment": re.compile(r"!\[\[|!\[[^\]\r\n]*\]\s*[\[(]|<img\b|\\includegraphics\b", re.I),
-    "local-path": re.compile(r"file://|(?<![a-z0-9])(?:[a-z]:[\\/]|/(?:Users|home)/|~/)", re.I),
+    "local-path": re.compile(r"file://|(?<![a-z0-9])(?:[a-z]:[\\/](?!(?:quad|qquad|frac|begin|left|right)(?=\s|[{}]|$))|/(?:Users|home)/|~/)", re.I),
     "unresolved_transcription": re.compile(r"⟦待核"),
     "unfinished": re.compile(r"(?im)^[ \t]*(?:[#>*-]+[ \t]*)?(?:TODO\b|TBD\b|待续|待补(?:证|全|充)?|未完|仅题号)"),
 }
@@ -114,7 +164,7 @@ PREFLIGHT = {
 # Suggestions for the member's local shortlist only. Never send excerpts, infer
 # quality from length alone, or turn the shortlist into a publication preset.
 CARD_PATH = re.compile(r"(?:速记|闪卡|记忆卡|小卡片|单词卡|(?:^|[/_. -])(?:flash[-_ ]?cards?|anki|quick[-_ ]?notes?)(?:[/_. -]|$))", re.I)
-CARD_BODY = re.compile(r"(?im)^(?:deck|anki|flashcard|card_type)\s*:|(?:^|\s)#(?:flashcard|anki|速记)\b|\{\{c\d+::|(?:^|\n)[^\n]{1,90}::[^\n]{1,160}$")
+CARD_BODY = re.compile(r"(?im)^(?:deck|anki|flashcard|card_type|atlas_card_date|atlas_card_summary)\s*:|(?:^|\s)#(?:flashcard|anki|速记)\b|\{\{c\d+::|(?:^|\n)[^\n]{1,90}::[^\n]{1,160}$")
 VOICE = re.compile(r"我(?:发现|认为|猜|想|觉得|原来|起初|试|还没|曾|不确定|理解|意识|的理解|的问题|的推导)|换个角度|直觉上|有没有可能|能否|为什么|是否可以|反例|猜想|I (?:think|wonder|noticed|suspect|realized|tried)\b", re.I)
 REASONING = re.compile(r"因此|所以|从而|代入|由此|假设|注意到|可得|这意味着|推导|于是|边界条件|证明|because|therefore|hence|suppose", re.I)
 
@@ -287,7 +337,9 @@ def inventory(root, profile, include_plan=False, focus=None):
                 flags.append("non_markdown")
             if matches(origin, metadata) or (sources and not matches(origin, sources)):
                 flags.append("unmapped")
-            day = note_day(origin, text, today)
+            day = note_day(origin, text, today, workflow.get("date_fields", ()))
+            if day.get("date_issue") == "missing_date" and "atlas_" in text[:32768]:
+                day.update(creation_hint(text, today))
             if "date_issue" in day:
                 flags.append(day["date_issue"])
             add("source_candidate", path=rel, format=suffix, syntax=hints, flags=flags, **day)

@@ -5,6 +5,7 @@ import { ArrowUpCircle, Moon, RotateCcw, Sun, X } from "lucide-react";
 import { Popover } from "radix-ui";
 import { BoardActions } from "@/components/BoardActions";
 import { NotebookView } from "@/components/notebook/NotebookView";
+import { TemporaryPicker, candidatesForDisplay } from "@/components/notebook/TemporaryPicker";
 import type { NotebookEntry } from "@/components/notebook/types";
 import type { Notice } from "@/components/useBoardSync";
 import { useBoardSync } from "@/components/useBoardSync";
@@ -602,6 +603,13 @@ export function PanelApp() {
     )
       return false;
     const { view, target, query, book_slug, page, bounty_id, focus_slug } = dest;
+    if (view === "selection") {
+      if (!activeData.viewer_id) return false;
+      const candidates = candidatesForDisplay(dest.items);
+      if (!candidates) return false;
+      openNotebook({candidates});
+      return true;
+    }
     const map = view === "global" || view === "pixel";
     const note = view === "note" || view === "raw";
     if ((note && !target) || (view === "pdf" && !book_slug && !query)) return false;
@@ -1048,6 +1056,7 @@ export function PanelApp() {
       layout={dashData ? layout : undefined}
       books={dashData?.books ?? []}
       onAttachContext={hostCaps.canUpdateModelContext ? attachModelContext : undefined}
+      onExplain={standalone ? undefined : sendUserAction}
       onNotebook={live && activeData.viewer_id && !activeBountyId ? openNotebook : undefined}
       allowGaps={allowGaps && !!dashData}
       viewerId={activeData.viewer_id}
@@ -1189,6 +1198,13 @@ export function PanelApp() {
       <PdfUpload show={() => setUploadFor(activeData.viewer_id!)} />
     ) : undefined;
   if (activeMode === "notebook" && appRef.current && activeData.viewer_id && !standalone) {
+    if (notebookEntry?.candidates) {
+      return <>
+        {feedback}
+        <TemporaryPicker key={viewSession} items={notebookEntry.candidates} back={handleBackToHome}
+          ask={(text) => {openNotebook({ pending: true }); void sendUserAction(text);}} />
+      </>;
+    }
     return (
       <>
         {feedback}

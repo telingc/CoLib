@@ -1,6 +1,6 @@
-"""Run a real v0.7.0 → v0.7.1 upgrade, rollback and re-upgrade against synthetic local data.
+"""Exercise the last two releases, rollback and re-upgrade against synthetic local data.
 
-    python tests/upgrade.py --previous path/to/0.7.0/colib --current target/release/colib
+    python tests/upgrade.py --previous path/to/0.7.1/colib --current target/release/colib
 
 The previous program only sees a disposable directory. The server is bound to
 loopback, auto-push is off and neither client installers nor GitHub are used.
@@ -60,6 +60,7 @@ class Upgrade(ServerCase):
 
     def notebook_upgrade(self):
         old = self.binary
+        previous = self.version()
         owner = self.add("owner", "--admin")
         win = self.add("writer")
         self.authorized(win, **{"X-CoLib-Platform":"Windows", "X-CoLib-Client":"Codex", "X-CoLib-Version":"0.7.0"})
@@ -82,7 +83,9 @@ class Upgrade(ServerCase):
         accepted = self.bounty(owner, bid, "accept", submission_id=sid)["bounty"]
         initial, initial_head = self.inventory(), self.head()
         self.start_server(self.current)
-        self.assertEqual(self.version(),"0.7.1")
+        self.assertIn(self.version(),("0.7.1","0.7.2"))
+        current = self.version()
+        self.assertNotEqual(current, previous)
         self.assertEqual(self.inventory(),initial)
         self.assertEqual(self.head(),initial_head)
         self.assertEqual(len(self.devices(win)["devices"]),2)
@@ -106,7 +109,7 @@ class Upgrade(ServerCase):
         # Binary-only rollback must keep the live database, drafts, current
         # head, active devices and personal archives intact.
         self.start_server(old)
-        self.assertEqual(self.version(),"0.7.0")
+        self.assertEqual(self.version(),previous)
         self.assertEqual(self.inventory(),after)
         self.assertEqual(self.head(),after_head)
         self.assertEqual(self.mcp(win,"locate")["entries"],[])
@@ -116,6 +119,7 @@ class Upgrade(ServerCase):
         # A brand-new, independent note written during a rollback must survive.
         other = self.mcp(owner,"commit",raw={"title":"Late","content":"# 迟到的新稿\n\n由另一位作者发布。"})
         self.start_server(self.current)
+        self.assertEqual(self.version(),current)
         self.assertEqual(self.current_app(mac,"list")["pending"][0]["id"],private["id"])
         restored=self.mcp(mac,"notes",action="prepare",operation="restore",target=first["raw_path"])
         self.assertEqual(self.approve(win,restored)["operation"],"restore")
@@ -134,7 +138,7 @@ class Upgrade(ServerCase):
         db.close()
 
     def test_devices_originals_receipts_and_bounty_decisions_survive_upgrade(self):
-        if self.version()=="0.7.0":
+        if self.version() in ("0.7.0","0.7.1"):
             return self.notebook_upgrade()
         self.assertEqual(self.version(), "0.6.9")
         owner = self.add("owner", "--admin")
@@ -178,7 +182,7 @@ class Upgrade(ServerCase):
         pending, old_review, body = reviewed("只完成了评阅的问题")
         before, initial_head = self.inventory(), self.head()
         self.start_server(self.current)
-        self.assertIn(self.version(), ("0.7.0","0.7.1"))
+        self.assertIn(self.version(), ("0.7.0","0.7.1","0.7.2"))
         for device in [win, mac]:
             self.authorized(device)
             devices = self.devices(device)

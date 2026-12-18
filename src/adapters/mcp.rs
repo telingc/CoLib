@@ -20,7 +20,7 @@ const LEGACY_PANEL_URI: &str = "ui://colib/panel.html";
 // Discovery always advertises PANEL_URI, never these compatibility aliases.
 const PANEL_RELEASES: &[&str] = &[
     "0.5.0", "0.5.1", "0.6.0", "0.6.1", "0.6.2", "0.6.3", "0.6.4", "0.6.5", "0.6.6", "0.6.7",
-    "0.6.8", "0.6.9", "0.7.0", "0.7.1",
+    "0.6.8", "0.6.9", "0.7.0", "0.7.1", "0.7.2",
 ];
 
 // Source the app entry points and server identity from the same offline
@@ -43,6 +43,27 @@ fn panel_icons() -> &'static Value {
                 .collect(),
         )
     })
+}
+
+fn tool_icons(name: &str) -> &'static Value {
+    static TOOLS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    let icons = TOOLS.get_or_init(|| {
+        let mut map = json!({});
+        for (key, svg) in super::client_pack::tool_art().as_object().unwrap() {
+            map[key] = Value::Array(
+                ["light", "dark"]
+                    .map(|theme| {
+                        let data = base64::engine::general_purpose::STANDARD
+                            .encode(svg[theme].as_str().unwrap());
+                        json!({"theme":theme, "sizes":["any"], "mimeType":"image/svg+xml",
+                    "src":format!("data:image/svg+xml;base64,{data}")})
+                    })
+                    .into(),
+            );
+        }
+        map
+    });
+    icons.get(name).unwrap_or(&icons["server"])
 }
 
 fn supports_panel(uri: &str) -> bool {
@@ -237,7 +258,7 @@ async fn dispatch_method(
                 },
                 "serverInfo": {
                     "name": "colib",
-                    "icons": panel_icons(),
+                    "icons": tool_icons("server"),
                     "version": env!("CARGO_PKG_VERSION")
                 },
                 "instructions": instructions
@@ -656,6 +677,7 @@ fn list_tools(member: &MemberRecord) -> Vec<Value> {
         "action":{"type":"string","enum":["list","get","prepare","status"]},
         "target":{"type":"string","description":"An exact raw path owned by this member, including any revision."},
         "draft_id":{"type":"string","description":"Private pending item returned by prepare. Never confirm it for the user."},
+        "edit_ticket":{"type":"string","description":"For prepare only. After a member requests changes, use exactly the matching get.edit.ticket and draft_id. Preserve raw unchanged. Replaces only that private suggestion."},
         "operation":{"type":"string","enum":["publish","withdraw","restore"],"default":"publish"},
         "reason":{"type":"string","maxLength":400,"description":"Private rationale for the user, e.g. the original derivation or uncertainty worth sharing."},
         "request_id":{"type":"string","maxLength":128,"description":"Stable identifier from the local import plan. Supply only to prepare a publication. Reuse for a retry."},
@@ -664,8 +686,17 @@ fn list_tools(member: &MemberRecord) -> Vec<Value> {
             "properties":{"raw":schema["raw"],"wiki_updates":schema["wiki_updates"]}}
     }});
     let mut app_input = input.clone();
-    app_input["properties"]["action"]["enum"] =
-        json!(["list", "get", "prepare", "status", "confirm", "discard"]);
+    app_input["properties"]["action"]["enum"] = json!([
+        "clock",
+        "list",
+        "get",
+        "prepare",
+        "status",
+        "confirm",
+        "discard",
+        "request_edit"
+    ]);
+    app_input["properties"]["feedback"] = json!({"type":"string","maxLength":800});
     app_input["properties"]["viewer_id"] = json!({"type":"string"});
     app_input["properties"]["guard"] = json!({"type":"string"});
     tools.push(json!({"name":"notes",
@@ -716,6 +747,14 @@ fn list_tools(member: &MemberRecord) -> Vec<Value> {
         }));
     }
 
+    for tool in &mut tools {
+        if let Some(name) = tool["name"]
+            .as_str()
+            .filter(|name| !name.starts_with("app_"))
+        {
+            tool["icons"] = tool_icons(name).clone();
+        }
+    }
     tools
 }
 
@@ -765,7 +804,11 @@ async fn call_tool(
             if args["viewer_id"].as_str().is_some_and(|id| id != member.id) {
                 anyhow::bail!("账号已变化，请重新打开看板。");
             }
-            let mut data = service.notebook(member, args, true).await?;
+            let mut data = if args["action"] == "clock" {
+                service.db.notebook_clock(&member.id)?
+            } else {
+                service.notebook(member, args, true).await?
+            };
             data["viewer_id"] = json!(member.id);
             Ok(json!({"content":[],"_meta":data}))
         }
@@ -807,7 +850,7 @@ async fn call_tool(
                         _ => return Err(anyhow!("未知手册章节")),
                     };
                     let mut info = json!({"view":"guide","section":section,"version":env!("CARGO_PKG_VERSION")});
-                    if section == "upload" {
+                    if matches!(section, "upload" | "init") {
                         // Local progress is private to this server and account, independent
                         // of which device credential made the request.
                         let site = crate::core::vault::content_sha256(&format!(

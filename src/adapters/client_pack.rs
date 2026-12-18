@@ -15,6 +15,14 @@ pub struct LocalStdioSpec {
 pub(super) const LIGHT_ICON: &str = include_str!("../../web/src/colib.svg");
 pub(super) const DARK_ICON: &str = include_str!("../../web/src/colib-dark.svg");
 
+pub(super) fn tool_art() -> &'static serde_json::Value {
+    static ICONS: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    ICONS.get_or_init(|| {
+        serde_json::from_str(include_str!("../../web/dist/tool-icons.json"))
+            .expect("bundled Lucide SVGs")
+    })
+}
+
 // Hosts with a single logo slot can still follow the browser's color scheme.
 pub(super) fn adaptive_logo() -> String {
     LIGHT_ICON.replace(
@@ -242,6 +250,23 @@ pub(super) fn skill_files(
         // top-level logo. Keep both Codex variants available on old installs.
         ("assets/colib.svg", LIGHT_ICON.into()),
         ("assets/colib-dark.svg", DARK_ICON.into()),
+        (
+            "assets/tool-light.svg",
+            tool_art()["server"]["light"].as_str().unwrap().into(),
+        ),
+        (
+            "assets/tool-dark.svg",
+            tool_art()["server"]["dark"].as_str().unwrap().into(),
+        ),
+        (
+            "assets/workbench.gz.b64",
+            include_str!("../../web/dist/workbench.gz.b64").into(),
+        ),
+        (
+            "scripts/workbench.py",
+            include_str!("../client/workbench.py")
+                .replace("__WORKBENCH_VERSION__", crate::CLIENT_VERSION),
+        ),
         (
             "scripts/inspect-notes.py",
             include_str!("../client/inspect_notes.py").into(),

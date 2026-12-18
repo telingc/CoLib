@@ -17,6 +17,8 @@ jobs:
           test -s web/dist/pages.html
           test -s web/dist/join.html
           test -s web/dist/review.html
+          test -s web/dist/workbench.gz.b64
+          test -s web/dist/tool-icons.json
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-gnu
@@ -29,6 +31,7 @@ jobs:
         run: |
           python3 tests/bootstrap.py -v
           python3 tests/client_setup.py -v
+          python3 -B tests/workbench.py -v
           python3 tests/invitations.py -v
       - uses: actions/upload-artifact@v4
         with:
