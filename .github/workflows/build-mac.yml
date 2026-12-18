@@ -1,0 +1,39 @@
+name: Build Mac installer
+on:
+  push:
+    branches: ['codex/mac-setup-*']
+    paths: ['src/client/macos/**', 'scripts/build-mac.sh', '.github/workflows/build-mac.yml']
+  pull_request:
+    paths: ['src/client/macos/**', 'scripts/build-mac.sh', '.github/workflows/build-mac.yml']
+  workflow_dispatch:
+    inputs:
+      origin:
+        description: 'HTTPS origin to pin, without trailing slash'
+        required: true
+        type: string
+      public_key:
+        description: 'Base64 PKCS#1 public key of the site update publisher (public only)'
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test native client and verify Apple Silicon installer
+        env:
+          COLIB_PUBLIC_URL: ${{ inputs.origin }}
+          COLIB_PUBLIC_KEY: ${{ inputs.public_key }}
+        run: bash scripts/build-mac.sh
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: colib-macos-arm64
+          path: target/mac-release/
+          if-no-files-found: error
+          retention-days: 7
