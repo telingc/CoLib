@@ -84,6 +84,18 @@ async function capture(page, name) {
   if (process.env.COLIB_REVIEW_SHOTS)
     await page.screenshot({ path: join(process.env.COLIB_REVIEW_SHOTS, name + ".png") });
 }
+async function assertProofMarkSelected(page, editor) {
+  // nextDoubt selects after the preview has switched back to edit mode on
+  // the next animation frame. A completed Playwright click can precede it.
+  await page.waitForFunction(() => {
+    const el = document.activeElement;
+    return el instanceof HTMLTextAreaElement && el.selectionEnd > el.selectionStart;
+  });
+  assert.equal(
+    await editor.evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd)),
+    mark,
+  );
+}
 async function download(page, name) {
   const [item] = await Promise.all([
     page.waitForEvent("download"),
@@ -102,10 +114,7 @@ test("Local seeded review jumps to the right photo, safely previews math, and sa
   await page.locator("math").first().waitFor();
   assert.equal(await page.locator("a").count(), 0);
   await page.getByRole("button", { name: /待核 1 处/ }).click();
-  assert.equal(
-    await editor.evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd)),
-    mark,
-  );
+  await assertProofMarkSelected(page, editor);
   const image = page.getByRole("img", { name: "第 2 页.png" });
   await image.waitFor();
   await page.waitForFunction(() => document.querySelector("img")?.naturalWidth > 0);
@@ -187,10 +196,7 @@ test("PDFs stay local and proof marks move the visible canvas without resetting 
     const select = page.getByRole("button", { name: /待核 1 处/ });
     await select.click();
     await current(2);
-    assert.equal(
-      await editor.evaluate((e) => e.value.slice(e.selectionStart, e.selectionEnd)),
-      mark,
-    );
+    await assertProofMarkSelected(page, editor);
     assert.equal(await page.getByLabel("页码", { exact: true }).inputValue(), "2");
     await capture(page, includes_pdf ? "review-embedded" : "review-manual");
     await page.getByRole("button", { name: "放大", exact: true }).click();
