@@ -2391,6 +2391,10 @@ fn test_universal_kit_is_separate_from_member_credentials_and_honors_prompt_over
         1
     );
     assert!(contents.len() < 8 * 1024 * 1024, "native installer limit");
+    assert!(
+        contents.encode_utf16().count() <= 2_097_152,
+        "installed Windows updaters must parse the signed client.json before self-update"
+    );
     assert!(data["skill"]["scripts/connection.sh"].is_string());
     assert!(data["skill"]["SKILL.md"]
         .as_str()

@@ -286,6 +286,23 @@ test("Bad PDF input leaves the draft untouched and local copies require explicit
   assert.equal(JSON.parse(script("--source", huge)).includes_pdf, false);
 });
 
+test("Browsers without local decompression get a readable fallback and no remote requests", async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const issues = [];
+  page.on("request", (r) => {
+    if (/^https?:/.test(r.url())) issues.push(r.url());
+  });
+  page.on("pageerror", (e) => issues.push(e.message));
+  await page.addInitScript(() => {
+    window.DecompressionStream = undefined;
+  });
+  await page.goto(pathToFileURL(seeded).href);
+  await page.getByText(/无法展开本机核对页/).waitFor({ timeout: 4200 });
+  assert.equal(await page.locator("img, canvas, textarea").count(), 0);
+  assert.deepEqual(issues, []);
+});
+
 test("Invalid seeds, remote image paths, and unintended input types cannot be used", async (t) => {
   for (const location of [
     "https://blocked.example/n.png",

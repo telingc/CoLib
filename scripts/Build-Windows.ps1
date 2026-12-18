@@ -65,6 +65,9 @@ try {
         $reader = [IO.StreamReader]::new($zip.GetEntry("install.ps1").Open(),$utf8)
         try { $ps = $reader.ReadToEnd() } finally { $reader.Dispose() }
     } finally { $zip.Dispose() }
+    # Updaters deployed through v0.6.9 must read the signed JSON before they
+    # can update themselves. Check the real site and release bundle pre-sign.
+    if ($bundle.Length -gt 2097152) { throw "client.json exceeds the legacy Windows installer limit." }
     $model = $bundle | ConvertFrom-Json
     $version = [string]$model.version
     if ($model.url -cne $Url -or $version -cnotmatch '^\d+\.\d+\.\d+$') { throw "Unexpected bundle origin/version." }

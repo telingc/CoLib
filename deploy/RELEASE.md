@@ -45,6 +45,8 @@ powershell.exe -NoProfile -File scripts\Build-Windows.ps1 -Url https://colib.exa
 - 发布脚本将站点和公钥编进 EXE，用 RSA/SHA-256 签署站点、版本、组件包与程序摘要。客户端只从固定站点下载，拒绝重定向、无效签名、旧版和文件摘要不匹配。签名验证用于组件更新。EXE 本身没有 Windows Authenticode 证书，系统可能提示未知发布者。首次运行前核对站点与通过可信渠道取得的文件摘要。
 - 只上传 `CoLib-Setup.exe`、`client.zip`、`release.json` 三个公开文件。禁止上传 `.colib`、个人导出目录、密钥或演练产物。
 
+旧版 Windows 更新器会在替换自身之前先读取 `client.json`，上限是 2,097,152 个 UTF-16 代码单元。构建脚本会在签名前检查这个限制。手写核对页的静态模块在前端构建时用 gzip 压缩，浏览器在本机解压。手稿和原件不进入构建流程。改动阅读器后请同时执行 `npm --prefix web run test:review` 和 `npm --prefix web run test:windows`，确认旧设备可以直接升级。
+
 ## Apple Silicon 安装包
 
 可先在有 Git Bash、Python 和 OpenSSL 的 Windows 终端运行 `PYTHON=python bash scripts/build-mac.sh --check-inputs`（Git Bash），或在 Linux 运行 `bash scripts/build-mac.sh --check-inputs`。这步在临时目录验证组件、手写核对页和一次性签名。Swift 编译、配对和 PKG 验证仍在 macOS 上执行。
