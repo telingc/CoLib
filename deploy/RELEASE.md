@@ -1,6 +1,6 @@
 # 发布 CoLib
 
-服务版本使用 Cargo 和前端 package 版本。Windows 本地组件版本在 `src/client/VERSION`。只改服务、看板、在线宪章和工作流时，沿用现有签名包。确实需要升级本机 Skill、插件、传输脚本或安装逻辑时，递增组件版本并发布新包。
+服务版本使用 Cargo 和前端 package 版本。Windows 和 Mac 的本地组件版本在 `src/client/VERSION`。只改服务、看板、在线宪章和工作流时，沿用现有签名包。确实需要升级本机 Skill、插件、传输脚本或安装逻辑时，递增组件版本并发布新包。
 
 ## Windows 发布电脑
 
@@ -23,6 +23,12 @@ python tests/invitations.py -v
 python tests/client_setup.py -v
 npm --prefix web run test:windows
 cargo build --release --locked
+```
+
+升级到 v0.7.0 前，另存一份已验证的 v0.6.9 可执行文件。运行以下命令会在临时目录用旧程序创建测试账号、两台设备、邀请、原稿和两条悬赏，再用新程序启动两次，核对历史内容、登录、旧回执以及采纳通知。全部数据由脚本生成，无需复制线上文件。
+
+```powershell
+python -B tests/upgrade.py --previous C:\staging\colib-0.6.9.exe --current target\release\colib.exe
 ```
 
 Windows 演练和 CI 仅使用临时签名密钥。手动演练可双击 `scripts/Xavier-Lab.cmd`，它使用本地调试程序和系统 .NET Framework 编译器，启动回环服务、临时管理员看板和空白用户目录。演练版内置模拟旧版 v0.5.99，使用独立服务的签名包做真实升级。点「模拟下次登录」调用更新器。关闭安装器后点「结束并清理」，也可以在终端按 Ctrl+C。浏览器下载目录里的演练版 EXE 没有账号信息，结束后可删除。

@@ -28,7 +28,10 @@ def digest(value):
     return sha256(value.encode()).hexdigest()
 
 
-class Invitations(unittest.TestCase):
+class ServerCase(unittest.TestCase):
+    binary = BIN
+    server = None
+
     @classmethod
     def setUpClass(cls):
         temp = TemporaryDirectory()
@@ -47,10 +50,24 @@ class Invitations(unittest.TestCase):
                        COLIB_GIT_AUTO_PUSH="false", PYTHONUTF8="1", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
         if os.name == "nt":
             cls.env["PSModulePath"] = os.path.join(os.environ["SystemRoot"], r"System32\WindowsPowerShell\v1.0\Modules")
-        server = subprocess.Popen([BIN, "serve"], cwd=cls.base, env=cls.env,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        cls.addClassCleanup(server.wait, 8)
-        cls.addClassCleanup(server.terminate)
+        cls.addClassCleanup(cls.stop_server)
+        cls.start_server(cls.binary)
+
+    @classmethod
+    def stop_server(cls):
+        if cls.server is not None:
+            cls.server.terminate()
+            cls.server.wait(timeout=8)
+            cls.server = None
+
+    @classmethod
+    def start_server(cls, binary):
+        cls.stop_server()
+        cls.binary = binary
+        cls.server = server = subprocess.Popen(
+            [binary, "serve"], cwd=cls.base, env=cls.env,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
         for _ in range(100):
             if server.poll() is not None:
                 raise RuntimeError("test server stopped")
@@ -64,7 +81,7 @@ class Invitations(unittest.TestCase):
             raise RuntimeError("test server did not start")
 
     def cli(self, *args, success=True):
-        proc = subprocess.run([BIN, "member", *args], cwd=self.base, env=self.env, capture_output=True, timeout=8)
+        proc = subprocess.run([self.binary, "member", *args], cwd=self.base, env=self.env, capture_output=True, timeout=8)
         self.assertEqual(proc.returncode == 0, success, proc.stderr.decode(errors="replace"))
         return proc.stdout.decode("utf-8")
 
@@ -84,6 +101,67 @@ class Invitations(unittest.TestCase):
         self.assertTrue(link.startswith(self.url + "/join#clj_" + name + "_"))
         return link.split("#")[1]
 
+    def rpc(self, token, action, member=None, **extra):
+        args = {"action": action, **extra}
+        if member:
+            args["member_id"] = member
+        reply, _ = self.call("/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": {"name": "app_invite", "arguments": args}},
+                              Authorization="Bearer " + token)
+        return json.loads(reply)["result"]
+
+    def add(self, member, *flags):
+        return self.cli("add", member, *flags).split("bearer_token : ")[1].split()[0]
+
+    def authorized(self, token, status=200, **headers):
+        return self.call("/mcp", {"jsonrpc":"2.0", "id":1, "method":"tools/list"},
+                         status, Authorization="Bearer " + token, **headers)
+
+    def devices(self, token, action="list", ok=True, **fields):
+        args = {"action": action, **fields}
+        result, _ = self.call("/mcp", {
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": {"name": "app_devices", "arguments": args},
+        }, Authorization="Bearer " + token)
+        receipt = json.loads(result)["result"]
+        self.assertEqual(not receipt.get("isError", False), ok, receipt.get("content"))
+        if ok:
+            self.assertNotIn("structuredContent", receipt)
+        self.assertNotIn(digest(token), str(receipt))
+        self.assertNotIn("clb_", str(receipt))
+        if ok:
+            self.assertEqual(receipt["content"], [])
+            return receipt["_meta"]
+
+    def request_device(self, token, member, approve=True):
+        proof = secrets.token_hex(24)
+        challenge = digest("device:" + proof)
+        register = {"action": "register_device", "platform": "macOS", "challenge": challenge}
+        reply, headers = self.call("/api/pair", register)
+        self.assertIn("no-store", headers["Cache-Control"])
+        code = json.loads(reply)["code"]
+        self.assertRegex(code, r"^[A-F0-9]{10}$")
+        poll = {"action": "check_device", "proof": proof}
+        self.call("/api/pair", poll, 202)
+        self.call("/api/pair", {"action": "claim", "proof": proof}, 202)
+        ticket = "cld_" + member + "_" + proof
+        self.call("/api/join", {"invite": ticket}, 410)
+        inspected = self.devices(token, "inspect", code=code.lower()[:5]+" "+code[5:])["request"]
+        self.assertEqual(inspected["platform"], "macOS")
+        self.assertEqual(inspected["challenge"], challenge)
+        self.devices(token, "approve", code=code, challenge="0"*64, ok=False)
+        if approve:
+            self.devices(token, "approve", code=code, challenge=challenge)
+            self.devices(token, "approve", code=code, challenge=challenge, ok=False)
+            self.devices(token, "inspect", code=code, ok=False)
+            approved, _ = self.call("/api/pair", poll)
+            self.assertEqual(json.loads(approved), {"kind": "device", "member_id": member})
+            self.call("/api/join", {"invite": "cld_not_this_user_" + proof}, 410)
+            self.call("/api/join", {"invite": ticket})
+        return ticket, code
+
+
+class Invitations(ServerCase):
     def test_links_and_zip_privacy(self):
         code = self.invite("download")
         html, headers = self.call("/join")
@@ -145,65 +223,6 @@ class Invitations(unittest.TestCase):
         self.assertTrue(rpc(ordinary, "cancel", second["cancel_id"])["isError"])
         self.assertTrue(rpc(admin, "cancel", second["cancel_id"])["structuredContent"]["cancelled"])
         self.call("/api/join", {"invite": code}, 410)
-
-    def rpc(self, token, action, member=None, **extra):
-        args = {"action": action, **extra}
-        if member:
-            args["member_id"] = member
-        reply, _ = self.call("/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                              "params": {"name": "app_invite", "arguments": args}},
-                              Authorization="Bearer " + token)
-        return json.loads(reply)["result"]
-
-    def add(self, member, *flags):
-        return self.cli("add", member, *flags).split("bearer_token : ")[1].split()[0]
-
-    def authorized(self, token, status=200, **headers):
-        return self.call("/mcp", {"jsonrpc":"2.0", "id":1, "method":"tools/list"},
-                         status, Authorization="Bearer " + token, **headers)
-
-    def devices(self, token, action="list", ok=True, **fields):
-        args = {"action": action, **fields}
-        result, _ = self.call("/mcp", {
-            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
-            "params": {"name": "app_devices", "arguments": args},
-        }, Authorization="Bearer " + token)
-        receipt = json.loads(result)["result"]
-        self.assertEqual(not receipt.get("isError", False), ok, receipt.get("content"))
-        if ok:
-            self.assertNotIn("structuredContent", receipt)
-        self.assertNotIn(digest(token), str(receipt))
-        self.assertNotIn("clb_", str(receipt))
-        if ok:
-            self.assertEqual(receipt["content"], [])
-            return receipt["_meta"]
-
-    def request_device(self, token, member, approve=True):
-        proof = secrets.token_hex(24)
-        challenge = digest("device:" + proof)
-        register = {"action": "register_device", "platform": "macOS", "challenge": challenge}
-        reply, headers = self.call("/api/pair", register)
-        self.assertIn("no-store", headers["Cache-Control"])
-        code = json.loads(reply)["code"]
-        self.assertRegex(code, r"^[A-F0-9]{10}$")
-        poll = {"action": "check_device", "proof": proof}
-        self.call("/api/pair", poll, 202)
-        self.call("/api/pair", {"action": "claim", "proof": proof}, 202)
-        ticket = "cld_" + member + "_" + proof
-        self.call("/api/join", {"invite": ticket}, 410)
-        inspected = self.devices(token, "inspect", code=code.lower()[:5]+" "+code[5:])["request"]
-        self.assertEqual(inspected["platform"], "macOS")
-        self.assertEqual(inspected["challenge"], challenge)
-        self.devices(token, "approve", code=code, challenge="0"*64, ok=False)
-        if approve:
-            self.devices(token, "approve", code=code, challenge=challenge)
-            self.devices(token, "approve", code=code, challenge=challenge, ok=False)
-            self.devices(token, "inspect", code=code, ok=False)
-            approved, _ = self.call("/api/pair", poll)
-            self.assertEqual(json.loads(approved), {"kind": "device", "member_id": member})
-            self.call("/api/join", {"invite": "cld_not_this_user_" + proof}, 410)
-            self.call("/api/join", {"invite": ticket})
-        return ticket, code
 
     def test_device_link_remove_and_legacy_restart(self):
         member = "multi_device"
