@@ -77,6 +77,9 @@ struct Server {
         self.minimum = minimum
         self.publicKey = der
         let config = URLSessionConfiguration.ephemeral
+        #if SETUP_CHECK
+        config.protocolClasses = [InstallerFixture.self]
+        #endif
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 40
         config.httpShouldSetCookies = false

@@ -31,7 +31,7 @@ with open("fixture.json","w") as out:
     json.dump(dict(version=v,url=url,sha256=digest,setup_sha256=digest,
               signature=base64.b64encode(signature).decode()),out)
 PY
-"${compiler[@]}" "${core[@]}" "$src/Check.swift" -o check
+"${compiler[@]}" -D SETUP_CHECK "${core[@]}" "$src/Check.swift" -o check
 env -u CODEX_HOME ./check "$work" "$fixture"
 
 if [[ -z "${COLIB_PUBLIC_URL:-}" && -z "${COLIB_PUBLIC_KEY:-}" ]]; then
