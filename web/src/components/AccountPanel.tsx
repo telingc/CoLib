@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
+import { FieldAction } from "./FieldAction";
 import { OnlineTime, type OnlineStats } from "./OnlineTime";
 import type { BoardSync } from "./useBoardSync";
 
@@ -420,12 +421,12 @@ export function AccountPanel({
               </>
             )}
             {view === "pair" && (
-              <form
+              <FieldAction
                 className="space-y-4"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!busy && code.length === 10) void run("inspect", { code });
-                }}
+                label="核对设备"
+                icon={<ArrowRight />}
+                disabled={busy || code.length !== 10}
+                onConfirm={() => void run("inspect", { code })}
               >
                 <p className="text-sm leading-relaxed">
                   在新电脑打开 CoLib 安装器，选择「已有账号」，再把那台电脑上的配对码填在这里。
@@ -450,11 +451,7 @@ export function AccountPanel({
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   配对码 5 分钟内有效。仅输入本人新设备上的号码。
                 </p>
-                <Button type="submit" className="w-full" disabled={busy || code.length !== 10}>
-                  核对设备
-                  <ArrowRight />
-                </Button>
-              </form>
+              </FieldAction>
             )}
             {view === "confirm" && request && (
               <>
@@ -483,13 +480,13 @@ export function AccountPanel({
               </>
             )}
             {view === "rename" && target && (
-              <form
+              <FieldAction
                 className="space-y-4"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!busy && value.trim())
-                    void run("rename", { id: target.id, name: value.trim() }, "已保存设备名称。");
-                }}
+                label="保存名称"
+                disabled={busy || !value.trim()}
+                onConfirm={() =>
+                  void run("rename", { id: target.id, name: value.trim() }, "已保存设备名称。")
+                }
               >
                 <input
                   className={field}
@@ -498,10 +495,7 @@ export function AccountPanel({
                   maxLength={32}
                   onChange={(e) => setValue(e.target.value)}
                 />
-                <Button type="submit" disabled={busy || !value.trim()} className="w-full">
-                  保存名称
-                </Button>
-              </form>
+              </FieldAction>
             )}
             {view === "remove" && target && (
               <>

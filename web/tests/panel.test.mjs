@@ -132,7 +132,7 @@ async function workspace(t, initial, tool, options = {}) {
     if (url === origin)
       return route.fulfill({
         contentType: "text/html",
-        body: '<style>body{margin:0}iframe{border:0;width:100%;height:100%}</style><script>onmessage=e=>window.host(e.data)</script><iframe src="/panel"></iframe>',
+        body: `<style>body{margin:0}iframe{border:0;width:100%;height:100%}</style><script>onmessage=e=>window.host(e.data)</script><iframe ${host.scriptOnly ? 'sandbox="allow-scripts"' : ""} src="/panel"></iframe>`,
       });
     if (url === origin + "panel")
       return route.fulfill({
@@ -386,6 +386,7 @@ test("Small sidebar can open later books and reuse PDF slices after zooming", as
       if (name === "app_pdf_page")
         return { page: args.page, pdf_base64: args.page === 2 ? longPdf : pdf };
     },
+    { host: { scriptOnly: true } },
   );
   const sheet = await browser.newPage();
   await sheet.setContent("<h1>CoLib</h1>");
@@ -2037,7 +2038,7 @@ test("Many archived bounties paginate locally, filter participants, and search t
     t,
     { ...data, bounties },
     () => undefined,
-    { viewport: { width: 340, height: 720 } },
+    { viewport: { width: 340, height: 720 }, host: { scriptOnly: true } },
   );
   await button("更多悬赏").click();
   await frame.getByText("161 条悬赏").waitFor();
@@ -2045,6 +2046,9 @@ test("Many archived bounties paginate locally, filter participants, and search t
   assert.equal(await tiles.count(), 12);
   await button("第 1 / 14 页").click();
   const jump = frame.getByLabel("输入页码");
+  await jump.fill("15");
+  await jump.press("Enter");
+  assert.ok(await jump.isVisible(), "out-of-range pages must remain editable");
   await jump.fill("14");
   await jump.press("Enter");
   await button("第 14 / 14 页").waitFor();
@@ -2975,7 +2979,11 @@ test("An admin invites privately and cancels only this link, ordinary members se
     },
     {
       viewport: { width: 338, height: 710 },
-      host: { name: "Codex", capabilities: { message: {}, updateModelContext: { text: {} } } },
+      host: {
+        scriptOnly: true,
+        name: "Codex",
+        capabilities: { message: {}, updateModelContext: { text: {} } },
+      },
     },
   );
   await button("成员管理").click();
@@ -3974,7 +3982,7 @@ test("Account devices require preview and approval, remove individually, and dis
       if (args.action === "rename") devices[1].name = args.name;
       return { content: [], _meta: { viewer_id: live.data.viewer_id, devices } };
     },
-    { viewport: { width: 352, height: 635 }, colorScheme: "dark" },
+    { viewport: { width: 352, height: 635 }, colorScheme: "dark", host: { scriptOnly: true } },
   );
   await frame.getByText("CoLib 看板已更新至 v0.7.0").waitFor();
   for (const label of ["一道题，多种解法", "手写稿先核对", "笔记可以反复打磨"]) {
@@ -3986,8 +3994,13 @@ test("Account devices require preview and approval, remove individually, and dis
   await frame.getByText("MacBook", { exact: true }).waitFor();
   assert.equal(await button("移除 Windows 电脑").count(), 0);
   await button("重命名 MacBook").click();
-  await frame.getByLabel("设备名称").fill("笔记本");
-  await button("保存名称").click();
+  const rename = frame.getByLabel("设备名称");
+  await rename.fill("笔记本");
+  await rename.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  assert.equal(actions.filter((a) => a.action === "rename").length, 0);
+  await rename.press("Enter");
+  await frame.getByText("已保存设备名称。").waitFor();
+  assert.equal(actions.filter((a) => a.action === "rename").length, 1);
   await button("移除 笔记本").click();
   assert.ok(!actions.some((a) => a.action === "remove"));
   await button("确认移除").click();

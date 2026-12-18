@@ -3,6 +3,7 @@ import type { App } from "@modelcontextprotocol/ext-apps";
 import { ArrowLeft, Check, Copy, Ellipsis, RefreshCw, UserRoundPlus, Users, X } from "lucide-react";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
+import { FieldAction } from "./FieldAction";
 
 interface Member {
   id: string;
@@ -429,12 +430,11 @@ function DirectoryDialog({ app, close }: { app: App; close: () => void }) {
         </div>
       )}
       {step === "issue" && (
-        <form
+        <FieldAction
           className="space-y-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void submit("issue");
-          }}
+          label="生成邀请链接"
+          disabled={busy || !id}
+          onConfirm={() => void submit("issue")}
         >
           <label className="block text-sm font-medium">
             新成员 ID
@@ -457,10 +457,7 @@ function DirectoryDialog({ app, close }: { app: App; close: () => void }) {
           <p className="text-xs leading-relaxed text-muted-foreground">
             {selected?.pending ? "重新生成将使旧邀请失效。" : "链接有效期 24 小时，仅能激活一次。"}
           </p>
-          <Button type="submit" className="w-full" disabled={busy || !id}>
-            生成邀请链接
-          </Button>
-        </form>
+        </FieldAction>
       )}
       {step === "link" && link && (
         <>

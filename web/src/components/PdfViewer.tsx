@@ -198,16 +198,7 @@ export function BookReader({
             >
               <ChevronLeft />
             </Button>
-            <form
-              className="flex items-center gap-1 text-xs tabular-nums"
-              title={turnTitle}
-              onSubmit={(ev) => {
-                ev.preventDefault();
-                commit();
-                cancel.current = true;
-                viewport.current?.focus({ preventScroll: true });
-              }}
-            >
+            <div className="flex items-center gap-1 text-xs tabular-nums" title={turnTitle}>
               <input
                 type="text"
                 inputMode="numeric"
@@ -223,7 +214,13 @@ export function BookReader({
                 }}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing) return;
-                  if (e.key === "Escape") {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    commit();
+                    cancel.current = true;
+                    viewport.current?.focus({ preventScroll: true });
+                  } else if (e.key === "Escape") {
                     e.preventDefault();
                     e.stopPropagation();
                     cancel.current = true;
@@ -237,7 +234,7 @@ export function BookReader({
                 }}
               />
               <span>/ {total}</span>
-            </form>
+            </div>
             <Button
               variant="ghost"
               size="icon-sm"

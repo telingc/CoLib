@@ -51,34 +51,31 @@ export function CollectionPager({
       </Button>
       <div aria-live="polite" className="min-w-0 text-center text-muted-foreground">
         {editing ? (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const input = e.currentTarget.elements.namedItem("page") as HTMLInputElement;
-              setEditing(false);
-              move(input.valueAsNumber - 1);
+          <input
+            type="number"
+            required
+            min={1}
+            max={pages}
+            defaultValue={current + 1}
+            className="w-14 rounded border bg-background py-1 text-center text-foreground"
+            aria-label="输入页码"
+            autoFocus
+            onFocus={(e) => e.currentTarget.select()}
+            onBlur={() => setEditing(false)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Enter") {
+                e.preventDefault();
+                if (!e.currentTarget.reportValidity()) return;
+                const next = e.currentTarget.valueAsNumber - 1;
+                setEditing(false);
+                move(next);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setEditing(false);
+              }
             }}
-          >
-            <input
-              type="number"
-              name="page"
-              required
-              min={1}
-              max={pages}
-              defaultValue={current + 1}
-              className="w-14 rounded border bg-background py-1 text-center text-foreground"
-              aria-label="输入页码"
-              autoFocus
-              onFocus={(e) => e.currentTarget.select()}
-              onBlur={() => setEditing(false)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  setEditing(false);
-                }
-              }}
-            />
-          </form>
+          />
         ) : pages <= 4 ? (
           label
         ) : (
