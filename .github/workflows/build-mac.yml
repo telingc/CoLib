@@ -2,9 +2,9 @@ name: Build Mac installer
 on:
   push:
     branches: ['codex/mac-setup-*']
-    paths: ['src/client/macos/**', 'scripts/build-mac.sh', '.github/workflows/build-mac.yml']
+    paths: ['src/client/macos/**', 'scripts/build-mac.sh', 'scripts/mac-fixture.py', 'src/client/VERSION', 'web/dist/review.html', '.github/workflows/build-mac.yml']
   pull_request:
-    paths: ['src/client/macos/**', 'scripts/build-mac.sh', '.github/workflows/build-mac.yml']
+    paths: ['src/client/macos/**', 'scripts/build-mac.sh', 'scripts/mac-fixture.py', 'src/client/VERSION', 'web/dist/review.html', '.github/workflows/build-mac.yml']
   workflow_dispatch:
     inputs:
       origin:

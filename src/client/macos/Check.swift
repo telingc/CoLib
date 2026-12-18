@@ -112,9 +112,14 @@ enum Tests {
                                encoding: .utf8)
         precondition(skill == "hello fixture")
         for base in [profile.codex, profile.gemini] {
-            let review = try String(contentsOf: base.appendingPathComponent("skills/colib-librarian/assets/review.html"),
-                                    encoding: .utf8)
-            precondition(review.contains("__COLIB_REVIEW__"))
+            let directory = base.appendingPathComponent("skills/colib-librarian")
+            for path in ["assets/review.html", "scripts/review.py", "scripts/inspect-notes.py",
+                         "references/handwriting.md"] {
+                let content = try String(contentsOf: directory.appendingPathComponent(path), encoding: .utf8)
+                let expected = (bundle["skill"] as? [String: String])?[path]
+                precondition(!content.isEmpty && content == expected?.replacingOccurrences(
+                    of: "{{member_id}}", with: "fixture"))
+            }
         }
         let special = "[mcp_servers.colib]\ncommand = \"custom\"\n"
         precondition((try? mergeTOML(special, origin: server.origin, token: "test", version: release.version)) == nil)

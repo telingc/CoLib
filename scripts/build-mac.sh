@@ -3,35 +3,21 @@
 set -eu -o pipefail
 umask 022
 cd "$(dirname "$0")/.."
+if [[ "${1:-}" = "--check-inputs" ]]; then
+    exec "${PYTHON:-python3}" -B scripts/mac-fixture.py --check
+fi
 out="${1:-target/mac-release}"
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/colib.XXXXXXXX")
 version=$(tr -d '\r\n ' < src/client/VERSION)
 src="$PWD/src/client/macos"
+fixture_tool="$PWD/scripts/mac-fixture.py"
 cd "$work"
 core=("$src/Release.swift" "$src/Profile.swift" "$src/Install.swift")
 compiler=(xcrun swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx13.0)
-# This key only signs the throwaway local test. It cannot sign a production update.
-openssl genrsa -out fixture.key 2048 2>/dev/null
-fixture=$(openssl rsa -in fixture.key -RSAPublicKey_out -outform DER 2>/dev/null | openssl base64 -A)
-python3 - "$version" "$src/../../web/dist/review.html" <<'PY'
-import base64, hashlib, json, pathlib, subprocess, sys, zipfile
-url = "https://colib.invalid"
-v = sys.argv[1]
-review = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
-bundle = dict(url=url, version=v, format=1, logo="svg", antigravity={}, skill={
-    "SKILL.md":"hello {{member_id}}", "references/constitution.md":"rules", "assets/review.html":review})
-with zipfile.ZipFile("client.zip", "w") as z:
-    z.writestr("client.json", json.dumps(bundle))
-with open("client.zip","rb") as stream:
-    digest = hashlib.sha256(stream.read()).hexdigest()
-message = "\n".join(["CoLib-release-v1",url,v,digest,digest]).encode()
-signature = subprocess.check_output(["openssl","dgst","-sha256","-sign","fixture.key"], input=message)
-with open("fixture.json","w") as out:
-    json.dump(dict(version=v,url=url,sha256=digest,setup_sha256=digest,
-              signature=base64.b64encode(signature).decode()),out)
-PY
+# Keep the disposable signing key out of the build directory.
+fixture=$(python3 -B "$fixture_tool" --write "$work")
 "${compiler[@]}" -D SETUP_CHECK "${core[@]}" "$src/Check.swift" -o check
 env -u CODEX_HOME ./check "$work" "$fixture" "$version"
 

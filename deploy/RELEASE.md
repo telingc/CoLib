@@ -47,6 +47,8 @@ powershell.exe -NoProfile -File scripts\Build-Windows.ps1 -Url https://colib.exa
 
 ## Apple Silicon 安装包
 
+可先在有 Git Bash、Python 和 OpenSSL 的 Windows 终端运行 `PYTHON=python bash scripts/build-mac.sh --check-inputs`（Git Bash），或在 Linux 运行 `bash scripts/build-mac.sh --check-inputs`。这步在临时目录验证组件、手写核对页和一次性签名。Swift 编译、配对和 PKG 验证仍在 macOS 上执行。
+
 Mac 安装器和 Windows 使用同一份已签名的 `client.zip` 和 `release.json`。Mac 包按站点构建，支持 macOS 13 及以上的 Apple Silicon 设备。
 
 1. 先在可信 Windows 发布电脑上按上文生成正式三件套。运行 `python scripts/mac-public-key.py target/client-release/CoLib-Setup.exe`，只会输出该安装器内嵌的 PKCS#1 公钥。
