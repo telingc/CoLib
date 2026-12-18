@@ -16,7 +16,7 @@ use crate::core::vault::{
     rebuild_derived_files, refresh_activity_snapshot, refresh_book_snapshot, render_wiki_markdown,
     resolve_github_blob_url, resolve_wiki_file_path, safe_vault_path, slugify, validate_book_slug,
     validate_wiki_slug, write_book_catalog, BookSummary, BountyEntry, DashboardData,
-    DocFrontmatter, InspectPayload, PdfViewPayload, RawNoteView,
+    DocFrontmatter, InspectPayload, PdfViewPayload, RawNoteView, RawRevision,
 };
 use crate::prompts::PromptStore;
 use anyhow::{anyhow, bail, Context, Result};
@@ -38,6 +38,8 @@ pub struct LocateWikiResult {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ReadSourceRef {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<RawRevision>,
     pub path: String,
     pub member_id: String,
     pub title: String,
@@ -49,6 +51,10 @@ pub struct ReadSourceRef {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ReadTargetItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_revision: Option<RawRevision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_raw: Option<String>,
     pub kind: String,
     pub slug: String,
     pub path: String,
@@ -66,8 +72,12 @@ pub struct ReadTargetItem {
     pub sources: Vec<ReadSourceRef>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct CommitRawInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcription_confirmed: Option<bool>,
     pub title: String,
     pub content: String,
     #[serde(default)]
@@ -118,6 +128,8 @@ pub struct CommittedWikiPage {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommitKnowledgeResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_revision: Option<RawRevision>,
     #[serde(default)]
     pub raw_reused: bool,
     pub commit_hash: Option<String>,
@@ -137,6 +149,7 @@ pub struct CommitKnowledgeResult {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ArchiveRawResult {
+    pub raw_revision: Option<RawRevision>,
     pub raw_reused: bool,
     pub raw_path: String,
     pub note_date: String,
@@ -376,6 +389,8 @@ impl CoreService {
                 let (fm, body) = parse_frontmatter(&raw_text);
                 let title = extract_title(&fm, body, &norm);
                 items.push(ReadTargetItem {
+                    raw_revision: None,
+                    latest_raw: None,
                     kind: "meta".to_string(),
                     slug: Path::new(&norm)
                         .file_stem()
@@ -421,6 +436,12 @@ impl CoreService {
                     }
                 }
                 items.push(ReadTargetItem {
+                    latest_raw: super::revisions::latest_path(
+                        &self.config.vault_dir,
+                        &norm,
+                        fm.colib_revision.as_ref(),
+                    ),
+                    raw_revision: fm.colib_revision,
                     kind: "raw".to_string(),
                     slug: Path::new(&norm)
                         .file_stem()
@@ -463,6 +484,7 @@ impl CoreService {
                 if with_sources {
                     if let Ok(note) = self.read_raw_note_on_demand(src_rel) {
                         sources.push(ReadSourceRef {
+                            revision: note.revision,
                             path: note.path,
                             member_id: note.member_id,
                             title: note.title,
@@ -479,6 +501,7 @@ impl CoreService {
                     &self.config.git_branch,
                 );
                 sources.push(ReadSourceRef {
+                    revision: meta.revision,
                     path: meta.path,
                     member_id: meta.member_id,
                     title: meta.title,
@@ -492,6 +515,8 @@ impl CoreService {
             }
 
             items.push(ReadTargetItem {
+                raw_revision: None,
+                latest_raw: None,
                 kind: "wiki".to_string(),
                 slug,
                 base_sha,
@@ -682,15 +707,16 @@ impl CoreService {
         let note_date = prepared_raw.as_ref().map(|raw| raw.day.clone());
         // A historical import dates the knowledge, not the actual write.
         // Ordinary edits (including Wiki-only edits) still count as today.
-        let wiki_day = req
-            .raw
-            .as_ref()
-            .and_then(|raw| raw.note_date.as_deref())
+        let revision = prepared_raw.as_ref().and_then(|r| r.revision.as_ref());
+        let wiki_day = revision
+            .map(|v| v.revised_on.as_str())
+            .or_else(|| req.raw.as_ref().and_then(|raw| raw.note_date.as_deref()))
             .unwrap_or(&today);
         let raw_reused = prepared_raw.as_ref().is_some_and(|raw| raw.reused);
         if req.wiki_updates.is_empty() && req.bounty.is_none() {
             if let Some(raw) = prepared_raw.as_ref().filter(|raw| raw.reused) {
                 return Ok(CommitKnowledgeResult {
+                    raw_revision: revision.cloned(),
                     raw_reused: true,
                     commit_hash: raw.previous.clone(),
                     raw_path: staged_raw_rel,
@@ -759,6 +785,7 @@ impl CoreService {
             };
 
             let mut updated = wiki_day.to_owned();
+            let mut prior_sources = Vec::new();
             if let Some((ref existing_rel, ref existing_full)) = existing_opt {
                 let existing_raw = fs::read_to_string(existing_full)?;
                 let current_sha = content_sha256(&existing_raw);
@@ -772,6 +799,9 @@ impl CoreService {
                 }
 
                 let (old_fm, old_body) = parse_frontmatter(&existing_raw);
+                if revision.is_some() {
+                    prior_sources = old_fm.sources;
+                }
                 // Backfilling an earlier derivation must not send a newer
                 // concept (or any gap linked by it) backwards on the map.
                 let previous = old_fm.updated.trim();
@@ -825,7 +855,7 @@ impl CoreService {
                 ));
             }
             let mut sources = Vec::new();
-            for path in &upd.sources {
+            for path in upd.sources.iter().chain(&prior_sources) {
                 let path = path.trim().replace('\\', "/");
                 if path.is_empty() {
                     continue;
@@ -843,7 +873,21 @@ impl CoreService {
                 }
             }
             if let Some(ref raw_rel) = staged_raw_rel {
-                if !sources.iter().any(|s| s == raw_rel) {
+                if let Some(version) = revision {
+                    // Keep earlier citations and other members' sources. Put
+                    // this version first within its family for the reader.
+                    for source in [&version.root, &version.previous] {
+                        if !sources.contains(source) {
+                            sources.push(source.clone());
+                        }
+                    }
+                    sources.retain(|path| path != raw_rel);
+                    let first = sources
+                        .iter()
+                        .position(|path| path == &version.root || path == &version.previous)
+                        .unwrap_or(sources.len());
+                    sources.insert(first, raw_rel.clone());
+                } else if !sources.iter().any(|s| s == raw_rel) {
                     sources.push(raw_rel.clone());
                 }
             }
@@ -1105,6 +1149,7 @@ impl CoreService {
             receipt_us=committed.elapsed().as_micros() as u64,
             "commit_done");
         Ok(CommitKnowledgeResult {
+            raw_revision: revision.cloned(),
             raw_reused,
             commit_hash,
             raw_path: staged_raw_rel,
@@ -1131,7 +1176,7 @@ impl CoreService {
                 title,
                 content,
                 kind,
-                note_date: None,
+                ..Default::default()
             },
         )
         .await
@@ -1155,6 +1200,7 @@ impl CoreService {
             )
             .await?;
         Ok(ArchiveRawResult {
+            raw_revision: res.raw_revision,
             raw_reused: res.raw_reused,
             raw_path: res.raw_path.unwrap_or_default(),
             note_date: res.note_date.context("missing archive date")?,

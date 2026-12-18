@@ -382,7 +382,9 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
                             "title": { "type": "string" },
                             "content": { "type": "string" },
                             "note_date": { "type": "string", "format":"date", "description": "Original study date (YYYY-MM-DD, no later than UTC today). For historical imports, supply the verified source date and submit oldest first. Omit for normal posts. Never use file modification time." },
-                            "kind": { "type": "string", "enum": ["note", "question", "insight"], "default": "note" }
+                            "kind": { "type": "string", "enum": ["note", "question", "insight", "handwritten"], "description":"Default note for a first draft. Revisions inherit the previous kind when omitted." },
+                            "revision_of":{"type":"string","description":"Exact current raw/<member>/...md path for a revision. Same author, immutable prior text and original study date. Read latest_raw before merging."},
+                            "transcription_confirmed":{"type":"boolean","description":"For handwritten transcripts only, true after the author has checked the complete local draft and all uncertain symbols."}
                         },
                         "required": ["title", "content"]
                     },
@@ -1020,6 +1022,17 @@ async fn call_tool(
                         it.backlinks.join(", ")
                     }
                 ));
+                if let Some(revision) = &it.raw_revision {
+                    out.push_str(&format!(
+                        "- 原稿第 {} 版 · 修订于 {} · 前一版 `{}`\n",
+                        revision.number, revision.revised_on, revision.previous
+                    ));
+                }
+                if let Some(latest) = &it.latest_raw {
+                    out.push_str(&format!(
+                        "- 已有后续版本 `{latest}`，本次仍返回指定的历史原稿。\n"
+                    ));
+                }
                 if !it.citations.is_empty() {
                     out.push_str(&format!("- citations: {}\n", it.citations.join("；")));
                 }
@@ -1062,6 +1075,25 @@ async fn call_tool(
             }))
         }
         "commit" => {
+            for key in ["revision_of", "transcription_confirmed"] {
+                if args.get(key).is_some()
+                    || args["wiki_updates"]
+                        .as_array()
+                        .is_some_and(|pages| pages.iter().any(|p| p.get(key).is_some()))
+                    || args["raw"].get(key).is_some_and(|v| {
+                        if key == "revision_of" {
+                            !v.is_string()
+                        } else {
+                            !v.is_boolean()
+                        }
+                    })
+                {
+                    return Err(crate::core::reject(
+                        "invalid_raw_metadata",
+                        format!("请把 {key} 写在 raw 内，并核对字段类型"),
+                    ));
+                }
+            }
             if args.get("note_date").is_some()
                 || args["wiki_updates"]
                     .as_array()
@@ -1109,6 +1141,12 @@ async fn call_tool(
                 out.push_str(&format!(
                     "- Wiki 页面：`{}` (base_sha `{}`){}\n",
                     w.path, w.base_sha, url_note
+                ));
+            }
+            if let Some(revision) = &res.raw_revision {
+                out.push_str(&format!(
+                    "- 原稿第 {} 版，保留首稿学习日期，前一版 `{}`\n",
+                    revision.number, revision.previous
                 ));
             }
             if let Some(ref bid) = res.bounty_id {

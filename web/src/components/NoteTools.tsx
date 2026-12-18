@@ -30,16 +30,33 @@ export function SourceChoice({
 }) {
   const name = (s: RawSourceMeta) => members.get(s.member_id)?.display_name || s.member_id;
   const multiple = sources.length > 1;
+  const roots = new Set(sources.map((s) => s.revision?.root).filter(Boolean));
+  const version = (s: RawSourceMeta) =>
+    s.revision ? "第 " + s.revision.number + " 版" : roots.has(s.path) ? "首稿" : "";
+  const versionLabel = version(active);
   const repeat = sources.some((s) => s.path !== active.path && s.member_id === active.member_id);
   return (
-    <label className="note-picker ml-auto" title={active.title || active.path}>
+    <label
+      className="note-picker ml-auto"
+      title={[
+        active.title || active.path,
+        versionLabel,
+        active.revision?.revised_on && "修订于 " + active.revision.revised_on,
+      ]
+        .filter(Boolean)
+        .join(" · ")}
+    >
       <span
         className="size-2 shrink-0 rounded-full"
         style={{ background: memberInk(members.get(active.member_id), dark) }}
       />
       <span className="truncate">
         {name(active)}
-        {repeat && active.updated ? " · " + active.updated : ""}
+        {versionLabel
+          ? " · " + versionLabel
+          : repeat && active.updated
+            ? " · " + active.updated
+            : ""}
       </span>
       {multiple && (
         <>
@@ -51,7 +68,8 @@ export function SourceChoice({
           >
             {sources.map((source, i) => (
               <option key={source.path} value={source.path}>
-                {i + 1}. {name(source)} · {source.updated} {source.title || source.path}
+                {i + 1}. {name(source)} · {version(source) && version(source) + " · "}
+                {source.revision?.revised_on ?? source.updated} {source.title || source.path}
               </option>
             ))}
           </select>

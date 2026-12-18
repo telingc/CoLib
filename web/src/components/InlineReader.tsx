@@ -44,6 +44,11 @@ function visit(target: ReaderTarget, section?: string) {
     section: section ?? (target.view === "note" ? target.section : undefined),
     offsets: new Map(),
   };
+  // Direct links from the activity list must reopen the exact cited edition.
+  if (target.view === "note" && target.path.startsWith("raw/")) {
+    place.side = "raw";
+    place.source = target.path;
+  }
   return { target, place };
 }
 

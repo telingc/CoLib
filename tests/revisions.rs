@@ -1,0 +1,272 @@
+use colib::adapters::mcp_stdio::process_stdio_line;
+use colib::core::{
+    auth::create_member,
+    config::AppConfig,
+    db::{Db, MemberRecord},
+    git,
+    service::CoreService,
+    vault::{init_vault, rebuild_derived_files},
+};
+use colib::prompts::PromptStore;
+use serde_json::{json, Value};
+use std::{fs, sync::Arc};
+use tempfile::TempDir;
+
+fn setup() -> (TempDir, CoreService, MemberRecord, MemberRecord) {
+    let temp = TempDir::new().unwrap();
+    let cfg = Arc::new(AppConfig::for_test(temp.path().join("data")));
+    init_vault(&cfg.vault_dir).unwrap();
+    git::ensure_repo(&cfg.vault_dir, &cfg.git_branch, None).unwrap();
+    let db = Db::open(&cfg.db_path).unwrap();
+    let (owner, _) = create_member(&db, "yukawa", "Yukawa", false, None).unwrap();
+    let (admin, _) = create_member(&db, "conway", "Conway", true, None).unwrap();
+    let s = CoreService::new(cfg, db, Arc::new(PromptStore::embedded()));
+    (temp, s, owner, admin)
+}
+async fn call(service: &CoreService, who: &MemberRecord, name: &str, args: Value) -> Value {
+    let input = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":name,"arguments":args}});
+    let res = process_stdio_line(service, who, &input.to_string())
+        .await
+        .unwrap();
+    assert!(res["result"]["structuredContent"].is_object(), "{res}");
+    res["result"]["structuredContent"].clone()
+}
+fn page(body: &str) -> Value {
+    json!({"slug":"orbit","tags":["轨道","orbit","周期","力场"],"markdown_body":body})
+}
+const DAY: &str = "2020-02-29";
+
+#[tokio::test]
+async fn revisions_keep_original_study_day_and_citations_across_restart() {
+    let (_temp, s, owner, admin) = setup();
+    let vault = &s.config.vault_dir;
+    let original = "# 轨道\r\n\r\n  v1  \r\n";
+    let mut update = page("# 轨道\n\n原推导 {{colib:raw-citation}}");
+    let peer = call(
+        &s,
+        &admin,
+        "commit",
+        json!({"raw":{"title":"另一条推导","content":"对照推导","note_date":DAY}}),
+    )
+    .await;
+    update["sources"] = json!([peer["raw_path"]]);
+    let saved = call(
+        &s,
+        &owner,
+        "commit",
+        json!({"raw":{"title":"orbit","content":original,"note_date":DAY},"wiki_updates":[update]}),
+    )
+    .await;
+    let root = saved["raw_path"].as_str().unwrap();
+    assert_eq!(root, "raw/yukawa/2020/2020-02-29-orbit.md");
+    let first_bytes = fs::read(vault.join(root)).unwrap();
+    let mut wiki = page("# 轨道\n\n考虑椭圆轨道 {{colib:raw-citation}}");
+    wiki["base_sha"] = saved["wiki_pages"][0]["base_sha"].clone();
+    let req = json!({"request_id":"edit-orbit","raw":{"title":"orbit","revision_of":root,"content":"# 轨道\n\n  v2  \n"},"wiki_updates":[wiki]});
+    let second = call(&s, &owner, "commit", req.clone()).await;
+    let path = "raw/yukawa/2020/2020-02-29-orbit--v2.md";
+    assert_eq!(second["raw_path"], path, "{second}");
+    assert_eq!(second["raw_revision"]["number"], 2);
+    assert_eq!(second["raw_revision"]["root"], root);
+    assert_eq!(second["raw_revision"]["previous"], root);
+    assert_eq!(second["note_date"], DAY);
+    let today = chrono::Utc::now().date_naive().to_string();
+    assert_eq!(second["raw_revision"]["revised_on"], today);
+    let another = CoreService::new(
+        s.config.clone(),
+        Db::open(&s.config.db_path).unwrap(),
+        Arc::new(PromptStore::embedded()),
+    );
+    assert_eq!(call(&another, &owner, "commit", req.clone()).await, second);
+    let replay = call(&another, &owner, "commit", json!({"raw":req["raw"]})).await;
+    assert_eq!(replay["raw_reused"], true, "{replay}");
+    assert_eq!(replay["raw_path"], path);
+    assert_eq!(replay["commit_hash"], second["commit_hash"]);
+    let same = call(
+        &another,
+        &owner,
+        "commit",
+        json!({"raw":{"title":"orbit","revision_of":path,"content":"# 轨道\n\n  v2  \n"}}),
+    )
+    .await;
+    assert_eq!(same["raw_path"], path);
+    assert_eq!(same["raw_reused"], true);
+    let second_bytes = fs::read(vault.join(path)).unwrap();
+    let mut update = page("# 轨道\n\n三次校订 {{colib:raw-citation}}");
+    update["base_sha"] = second["wiki_pages"][0]["base_sha"].clone();
+    let third=call(&another,&owner,"commit",json!({"raw":{"title":"换名","content":"# 三稿\n\nv3","revision_of":path},"wiki_updates":[update]})).await;
+    let newest = "raw/yukawa/2020/2020-02-29-orbit--v3.md";
+    assert_eq!(third["raw_path"], newest, "{third}");
+    assert_eq!(third["raw_revision"]["previous"], path);
+    assert_eq!(third["raw_revision"]["root"], root);
+    assert_eq!(third["raw_revision"]["number"], 3);
+    assert_eq!(fs::read(vault.join(root)).unwrap(), first_bytes);
+    assert_eq!(fs::read(vault.join(path)).unwrap(), second_bytes);
+    let result = call(
+        &another,
+        &admin,
+        "read",
+        json!({"targets":[root,path,newest,"orbit"],"with_sources":true}),
+    )
+    .await;
+    let items = &result["items"];
+    assert_eq!(items[0]["markdown"], original, "{result}");
+    assert_eq!(items[0]["latest_raw"], newest);
+    assert_eq!(items[1]["raw_revision"]["number"], 2);
+    assert_eq!(items[1]["latest_raw"], newest);
+    assert_eq!(items[2]["latest_raw"], Value::Null);
+    assert_eq!(items[3]["updated"], today);
+    let refs = items[3]["sources"].as_array().unwrap();
+    assert_eq!(refs.len(), 4);
+    assert_eq!(
+        refs.iter().filter(|it| it["member_id"] == "conway").count(),
+        1
+    );
+    let own: Vec<_> = refs
+        .iter()
+        .filter(|it| it["member_id"] == "yukawa")
+        .map(|it| it["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(own, vec![newest, path, root]);
+    assert!(items[3]["markdown"]
+        .as_str()
+        .unwrap()
+        .contains(&format!("[@yukawa, {DAY} · {newest}]")));
+    assert!(!fs::read_to_string(vault.join("wiki/orbit.md"))
+        .unwrap()
+        .contains("colib_revision:"));
+    let check = |dashboard: colib::core::vault::DashboardData| {
+        let activities = dashboard
+            .earlier_days
+            .iter()
+            .find(|d| d.date == DAY)
+            .unwrap();
+        assert_eq!(
+            activities
+                .entries
+                .iter()
+                .filter(|it| it.member_id == "yukawa")
+                .count(),
+            1
+        );
+        assert_eq!(
+            dashboard
+                .activities
+                .iter()
+                .filter(|item| item.member_id == "yukawa")
+                .count(),
+            1
+        );
+        assert_eq!(dashboard.graph.nodes.len(), 1);
+    };
+    check(another.dashboard_overview().unwrap());
+    check(rebuild_derived_files(vault, &another.db).unwrap());
+    let stale = call(&another, &owner, "commit", json!({"raw":req["raw"]})).await;
+    assert_eq!(stale["error_code"], "raw_revision_conflict");
+    // A truly new note with the same title is not an implicit revision.
+    let separate = call(
+        &another,
+        &owner,
+        "commit",
+        json!({"raw":{"title":"orbit","content":"独立的新推导","note_date":DAY}}),
+    )
+    .await;
+    assert_eq!(
+        separate["raw_path"],
+        "raw/yukawa/2020/2020-02-29-orbit-2.md"
+    );
+    assert_eq!(separate["raw_revision"], Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_devices_get_one_successor_only_and_other_members_cannot_revise() {
+    let (_temp, s, owner, admin) = setup();
+    let base = call(
+        &s,
+        &owner,
+        "commit",
+        json!({"raw":{"title":"field","content":"第一版","note_date":DAY}}),
+    )
+    .await;
+    let root = base["raw_path"].as_str().unwrap();
+    let revision =
+        |content: &str| json!({"raw":{"title":"field","revision_of":root,"content":content}});
+    let start = s.db.revisions().unwrap();
+    let denied = call(&s, &admin, "commit", revision("别人的原稿")).await;
+    assert_eq!(denied["error_code"], "permission_denied");
+    for invalid in [
+        json!({"raw":{"title":"field","content":"另一份","revision_of":"raw/yukawa/2020/../../../.git/config"}}),
+        json!({"raw":{"title":"field","content":"另一份","revision_of":"raw/yukawa/2020/2020-01-01-gone.md"}}),
+        json!({"raw":{"title":"field","content":"另一份","revision_of":root,"note_date":"2021-02-28"}}),
+        json!({"raw":{"title":"field","content":"另一份"},"revision_of":root}),
+        json!({"raw":{"title":"field","content":"另一份","revision_of":null}}),
+    ] {
+        let res = call(&s, &owner, "commit", invalid).await;
+        assert!(res["error_code"].is_string(), "{res}");
+    }
+    assert_eq!(s.db.revisions().unwrap(), start);
+    let (a, b) = tokio::join!(
+        call(&s, &owner, "commit", revision("Mac 稿")),
+        call(&s, &owner, "commit", revision("Windows 稿"))
+    );
+    let results = [a, b];
+    assert_eq!(
+        results.iter().filter(|v| v["raw_path"].is_string()).count(),
+        1,
+        "{results:?}"
+    );
+    assert_eq!(
+        results
+            .iter()
+            .filter(|v| v["error_code"] == "raw_revision_conflict")
+            .count(),
+        1
+    );
+    let reader = s
+        .inspect_note_on_demand(&owner, Some(root), None, false)
+        .unwrap();
+    assert!(reader.polished.is_none());
+    assert_eq!(reader.raw_sources.len(), 2);
+    assert_eq!(reader.raw_sources[0].revision.as_ref().unwrap().number, 2);
+    assert_eq!(reader.raw_sources[1].path, root);
+    let dash = s.dashboard_overview().unwrap();
+    assert_eq!(dash.activities.len(), 1);
+    assert_eq!(dash.activities[0].date, DAY);
+}
+
+#[tokio::test]
+async fn handwriting_requires_human_confirmation_and_no_unresolved_marks() {
+    let (_temp, s, owner, _) = setup();
+    let before = s.db.revisions().unwrap();
+    let mut request = json!({"raw":{"kind":"handwritten","title":"手写电势","content":"$V=⟦待核：正负号⟧ q/r$","note_date":DAY},
+        "wiki_updates":[page("# 电势\n\n已核对推导 {{colib:raw-citation}}")]});
+    let denied = call(&s, &owner, "commit", request.clone()).await;
+    assert_eq!(denied["error_code"], "transcription_unconfirmed");
+    request["raw"]["transcription_confirmed"] = json!(true);
+    let pending = call(&s, &owner, "commit", request.clone()).await;
+    assert_eq!(pending["error_code"], "transcription_unresolved");
+    assert_eq!(before, s.db.revisions().unwrap());
+    assert!(!s.config.vault_dir.join("wiki/orbit.md").exists());
+    request["raw"]["content"] = json!("# 电势\n\n$V=-q/r$");
+    let ok = call(&s, &owner, "commit", request).await;
+    let path = ok["raw_path"].as_str().unwrap();
+    let note = call(&s, &owner, "read", json!({"targets":[path]})).await;
+    assert_eq!(note["items"][0]["tags"], json!(["handwritten"]));
+    assert_eq!(note["items"][0]["markdown"], "# 电势\n\n$V=-q/r$");
+    let revise = json!({"raw":{"title":"手写电势","content":"第二次转写","revision_of":path}});
+    assert_eq!(
+        call(&s, &owner, "commit", revise.clone()).await["error_code"],
+        "transcription_unconfirmed"
+    );
+    let mut revised = revise;
+    revised["raw"]["kind"] = json!("note");
+    assert_eq!(
+        call(&s, &owner, "commit", revised.clone()).await["error_code"],
+        "transcription_unconfirmed"
+    );
+    revised["raw"]["transcription_confirmed"] = json!(true);
+    let saved = call(&s, &owner, "commit", revised).await;
+    let result = call(&s, &owner, "read", json!({"targets":[saved["raw_path"]]})).await;
+    assert_eq!(result["items"][0]["tags"], json!(["handwritten"]));
+    assert_eq!(result["items"][0]["raw_revision"]["number"], 2);
+}

@@ -203,7 +203,15 @@ export interface PolishedNoteView {
   markdown: string;
 }
 
+export interface RawRevision {
+  root: string;
+  previous: string;
+  number: number;
+  revised_on: string;
+}
+
 export interface RawSourceMeta {
+  revision?: RawRevision;
   path: string;
   member_id: string;
   title: string;
@@ -211,12 +219,7 @@ export interface RawSourceMeta {
   url?: string | null;
 }
 
-export interface RawNoteView {
-  path: string;
-  member_id: string;
-  title: string;
-  updated: string;
-  url?: string | null;
+export interface RawNoteView extends RawSourceMeta {
   markdown: string;
 }
 

@@ -2281,6 +2281,41 @@ async function swipe(page, target, dx, dy = 0) {
   }
 }
 
+test("Note versions show study and revision dates, keep the requested original and fetch only selected editions", async (t) => {
+  const initial = sources[0];
+  const edited = {
+    ...initial,
+    path: initial.path.replace(".md", "--v2.md"),
+    revision: { previous: initial.path, root: initial.path, number: 2, revised_on: "2026-12-17" },
+  };
+  const payload = { ...note(potential), raw_sources: [edited, initial, sources[1]] };
+  const { frame, calls, button } = await workspace(t, data, async (name, args) => {
+    if (name === "dashboard") return payload;
+    if (name === "app_raw_note") {
+      const source = payload.raw_sources.find((s) => s.path === args.path);
+      return { ...source, markdown: source === edited ? "修订后的推导" : "原来的推导" };
+    }
+  });
+  await button("概念 · 电势").click();
+  await frame.getByRole("tab", { name: "原始笔记" }).click();
+  const picker = frame.getByLabel("选择原始笔记");
+  await frame.getByText("修订后的推导").waitFor();
+  assert.equal(await picker.inputValue(), edited.path);
+  const options = await picker.locator("option").allTextContents();
+  assert.match(options[0], /xavier · 第 2 版 · 2026-12-17/);
+  assert.match(options[1], /xavier · 首稿 · 2026-12-14/);
+  assert.doesNotMatch(options[2], /首稿|第 2 版/);
+  await picker.selectOption(initial.path);
+  await frame.getByText("原来的推导").waitFor();
+  await frame.getByRole("tab", { name: "润色笔记" }).click();
+  await frame.getByRole("tab", { name: "原始笔记" }).click();
+  assert.equal(await picker.inputValue(), initial.path);
+  assert.deepEqual(
+    calls.filter((c) => c.name === "app_raw_note").map((c) => c.arguments.path),
+    [edited.path, initial.path],
+  );
+});
+
 test("The reader keeps all edges fixed and retains three independent positions when raw replies arrive out of order", async (t) => {
   let release;
   const first = new Promise((resolve) => {

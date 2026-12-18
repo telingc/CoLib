@@ -15,6 +15,7 @@ pub(super) struct RawArchive {
     pub fingerprint: String,
     pub previous: Option<String>,
     pub reused: bool,
+    pub revision: Option<super::revisions::RawRevision>,
 }
 
 impl CoreService {
@@ -56,10 +57,14 @@ impl CoreService {
             "raw.content exceeds {} bytes limit",
             self.config.max_md_bytes
         );
+        if let Some(parent) = raw.revision_of.as_deref() {
+            return self.plan_revision(member, raw, parent, today);
+        }
         let kind = match raw.kind.trim() {
             "" => "note",
             s => s,
         };
+        super::revisions::validate_transcription(raw, kind)?;
         let fingerprint = content_sha256(&serde_json::to_string(&(title, kind, &raw.content))?);
         let render = |date: &str| render_raw_markdown(title, member, kind, date, &raw.content);
         let root = &self.config.vault_dir;
@@ -81,6 +86,7 @@ impl CoreService {
                     )
                 );
                 return Ok(RawArchive {
+                    revision: None,
                     path,
                     full,
                     text,
@@ -104,6 +110,7 @@ impl CoreService {
             let reused = full.exists();
             if !reused || fs::read_to_string(&full)? == text {
                 return Ok(RawArchive {
+                    revision: None,
                     path,
                     full,
                     text,

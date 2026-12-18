@@ -9,6 +9,7 @@ pub mod lookup;
 pub mod members;
 pub mod pdf;
 mod receipts;
+mod revisions;
 pub mod search;
 pub mod service;
 mod snapshot;

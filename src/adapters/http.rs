@@ -315,6 +315,8 @@ async fn ingest(
     let mut title_opt = None;
     let mut kind_opt = None;
     let mut note_date = None;
+    let mut revision_of = None;
+    let mut transcription_confirmed = None;
     let mut upload = None;
     let tmp_dir = service.config.data_dir.join("tmp");
     if let Err(e) = tokio::fs::create_dir_all(&tmp_dir).await {
@@ -387,7 +389,10 @@ async fn ingest(
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or(name);
             upload = Some((pending, is_pdf, fallback));
-        } else if matches!(field_name.as_str(), "title" | "kind" | "note_date") {
+        } else if matches!(
+            field_name.as_str(),
+            "title" | "kind" | "note_date" | "revision_of" | "transcription_confirmed"
+        ) {
             let mut bytes = Vec::new();
             loop {
                 let chunk = match field.chunk().await {
@@ -406,6 +411,27 @@ async fn ingest(
             let Ok(text) = std::str::from_utf8(&bytes) else {
                 return upload_error(StatusCode::BAD_REQUEST, "invalid UTF-8 metadata");
             };
+            if field_name == "revision_of" {
+                if revision_of.replace(text.to_owned()).is_some() {
+                    return upload_error(StatusCode::BAD_REQUEST, "duplicate revision_of");
+                }
+                continue;
+            }
+            if field_name == "transcription_confirmed" {
+                let Ok(value) = text.parse::<bool>() else {
+                    return upload_error(
+                        StatusCode::BAD_REQUEST,
+                        "transcription_confirmed must be true or false",
+                    );
+                };
+                if transcription_confirmed.replace(value).is_some() {
+                    return upload_error(
+                        StatusCode::BAD_REQUEST,
+                        "duplicate transcription_confirmed",
+                    );
+                }
+                continue;
+            }
             if field_name == "note_date" {
                 if note_date.replace(text.to_owned()).is_some() {
                     return upload_error(StatusCode::BAD_REQUEST, "duplicate note_date");
@@ -438,7 +464,7 @@ async fn ingest(
                 )
             }
         };
-        let kind = kind_opt.unwrap_or_else(|| "note".to_string());
+        let kind = kind_opt.unwrap_or_default();
         match service
             .archive_raw(
                 &member,
@@ -447,6 +473,8 @@ async fn ingest(
                     content,
                     kind,
                     note_date,
+                    revision_of,
+                    transcription_confirmed,
                 },
             )
             .await
@@ -459,6 +487,7 @@ async fn ingest(
                     "raw_path": res.raw_path,
                     "note_date": res.note_date,
                     "raw_reused":res.raw_reused,
+                    "raw_revision":res.raw_revision,
                     "raw_url": res.raw_url,
                     "commit_hash": res.commit_hash,
                     "member_id": res.member_id,
@@ -469,10 +498,10 @@ async fn ingest(
             Err(e) => submission_error(e, StatusCode::BAD_REQUEST),
         }
     } else {
-        if note_date.is_some() {
+        if note_date.is_some() || revision_of.is_some() || transcription_confirmed.is_some() {
             return upload_error(
                 StatusCode::BAD_REQUEST,
-                "note_date applies to Markdown only",
+                "note_date, revision_of and transcription_confirmed apply to Markdown only",
             );
         }
         if manual

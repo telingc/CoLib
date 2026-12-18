@@ -25,6 +25,8 @@ pub struct DocFrontmatter {
     pub citations: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub updated: String,
+    #[serde(default, skip_serializing)]
+    pub colib_revision: Option<RawRevision>,
     // Legacy / raw optional fields (accepted on read, never emitted on canonical wiki writes)
     #[serde(default, skip_serializing)]
     pub title: String,
@@ -36,6 +38,7 @@ pub struct DocFrontmatter {
     pub contributors: Vec<String>,
 }
 
+pub use super::revisions::RawRevision;
 pub type ScannedWikiPage = WikiNodeInput;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,6 +207,8 @@ pub struct PolishedNoteView {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawSourceMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<RawRevision>,
     pub path: String,
     pub member_id: String,
     pub title: String,
@@ -214,6 +219,8 @@ pub struct RawSourceMeta {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawNoteView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<RawRevision>,
     pub path: String,
     pub member_id: String,
     pub title: String,
@@ -556,6 +563,7 @@ pub fn render_wiki_markdown(fm: &DocFrontmatter, body: &str) -> Result<String> {
         sources: dedupe_preserving_order(&fm.sources),
         citations: dedupe_preserving_order(&fm.citations),
         updated: fm.updated.trim().to_string(),
+        colib_revision: None,
         title: String::new(),
         doc_type: String::new(),
         summary: String::new(),
@@ -577,6 +585,17 @@ pub fn render_raw_markdown(
     updated: &str,
     body: &str,
 ) -> String {
+    render_raw_with_revision(title, member_id, kind, updated, body, None)
+}
+
+pub(super) fn render_raw_with_revision(
+    title: &str,
+    member_id: &str,
+    kind: &str,
+    updated: &str,
+    body: &str,
+    revision: Option<&RawRevision>,
+) -> String {
     // Preserve the submitted text verbatim, including Markdown indentation
     // and hard line breaks. The archive supplies metadata and a missing H1.
     let header = if body.lines().any(|line| line.trim_start().starts_with("# ")) {
@@ -586,7 +605,15 @@ pub fn render_raw_markdown(
     };
     let kind = serde_json::to_string(kind).expect("string serialization");
     let owner = serde_json::to_string(member_id).expect("string serialization");
-    format!("---\ntags: [{kind}]\ncontributors: [{owner}]\nupdated: \"{updated}\"\n---\n\n{header}{body}")
+    let version = revision
+        .map(|r| {
+            format!(
+                "colib_revision: {}\n",
+                serde_json::to_string(r).expect("raw revision")
+            )
+        })
+        .unwrap_or_default();
+    format!("---\ntags: [{kind}]\ncontributors: [{owner}]\nupdated: \"{updated}\"\n{version}---\n\n{header}{body}")
 }
 
 pub fn extract_title(fm: &DocFrontmatter, body: &str, fallback_path: &str) -> String {
@@ -1375,6 +1402,9 @@ pub(super) fn rebuild_scanned(
                 continue;
             }
             let rel = normalize_rel_path(p.strip_prefix(vault_dir).unwrap_or(p));
+            if super::revisions::is_revision(vault_dir, &rel) {
+                continue;
+            }
             if let Some(item) = raw_activity(&rel, raw_to_wiki.get(&rel)) {
                 add_activity(
                     day_map.entry(item.date.clone()).or_default(),
@@ -1654,7 +1684,10 @@ pub(super) fn refresh_activity_snapshot(
     let mut dash = load_or_build_dashboard(vault_dir, db)?;
     advance_calendar(&mut dash);
     let mut items = Vec::with_capacity(2);
-    if let Some(item) = raw.and_then(|path| raw_activity(path, None)) {
+    if let Some(item) = raw
+        .filter(|path| !super::revisions::is_revision(vault_dir, path))
+        .and_then(|path| raw_activity(path, None))
+    {
         items.push((item, None));
     }
     if let Some(entry) = bounty {
@@ -1994,6 +2027,7 @@ pub fn read_raw_source_meta(
     RawSourceMeta {
         url: resolve_github_blob_url(git_remote, git_branch, &norm),
         title: extract_title(&fm, body, &norm),
+        revision: fm.colib_revision,
         member_id: member_from_raw_path(&norm, &fm.contributors),
         path: norm,
         updated: fm.updated.trim().to_string(),
@@ -2019,6 +2053,7 @@ pub fn read_raw_note_on_demand(
     let title = extract_title(&fm, body, &norm);
     let member_id = member_from_raw_path(&norm, &fm.contributors);
     Ok(RawNoteView {
+        revision: fm.colib_revision,
         url: resolve_github_blob_url(git_remote, git_branch, &norm),
         path: norm,
         member_id,
@@ -2125,10 +2160,16 @@ pub(super) fn inspect_note_on_demand(
         });
     }
 
-    let raw_sources: Vec<RawSourceMeta> = source_paths
+    let mut raw_sources: Vec<RawSourceMeta> = source_paths
         .iter()
         .map(|s| read_raw_source_meta(vault_dir, s, git_remote, git_branch))
         .collect();
+
+    // On an original-only page expose the other versions without requiring
+    // a separate Wiki. An explicit raw target stays selected by the client.
+    if polished.is_none() && clean_target.starts_with("raw/") && !raw_sources.is_empty() {
+        super::revisions::append_versions(vault_dir, &mut raw_sources, git_remote, git_branch);
+    }
 
     let related = wiki_rel_for_graph
         .map(|path| snapshot.related(&format!("concept:{path}")))
