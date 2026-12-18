@@ -3811,6 +3811,118 @@ test("Two originals and PDF pages 95 and 84 return to three saved reading positi
   assert.equal(calls.filter((c) => c.name === "app_raw_note").length, 2);
 });
 
+test("The full catalogue clips only its outer frame and keeps adjacent hits flush at every column count", async (t) => {
+  const books = data.books.map((book, i) => ({
+    ...book,
+    title: i === 0 ? "电动力学讲义".repeat(14) : "教材 " + i,
+    updated: "2026-12-" + String(18 - i),
+  }));
+  const { page, frame, button } = await workspace(
+    t,
+    { ...data, books },
+    () => null,
+    { viewport: { width: 1330, height: 924 }, deviceScaleFactor: 1.25 },
+  );
+  await button("更多书籍").click();
+  const list = frame.locator(".library-full .volume-list");
+  await list.waitFor();
+  const verify = async (count, columns) => {
+    const rows = list.locator(".volume-entry");
+    assert.equal(await rows.count(), count);
+    await rows.last().locator(".volume-hit").hover();
+    const result = await list.evaluate((ul) => {
+      const outer = ul.getBoundingClientRect();
+      const edge = parseFloat(getComputedStyle(ul).borderLeftWidth);
+      return {
+        width: outer.width - 2 * edge,
+        clipped: getComputedStyle(ul).overflowX,
+        items: [...ul.children].map((li) => {
+          const rect = li.getBoundingClientRect();
+          const style = getComputedStyle(li);
+          const hit = li.querySelector(".volume-hit").getBoundingClientRect();
+          return {
+            x: rect.left - outer.left - edge,
+            y: rect.top - outer.top - edge,
+            width: rect.width,
+            height: rect.height,
+            top: parseFloat(style.borderTopWidth),
+            left: parseFloat(style.borderLeftWidth),
+            radius: style.borderRadius,
+            hit: hit.height,
+          };
+        }),
+      };
+    });
+    assert.ok(["clip", "hidden"].includes(result.clipped));
+    const near = (a, b) => assert.ok(Math.abs(a - b) < 0.05, a + " vs " + b);
+    for (const [i, item] of result.items.entries()) {
+      const right = i % columns === 1;
+      const full = columns === 1 || (!right && i === count - 1);
+      assert.equal(item.radius, "0px");
+      assert.equal(item.left > 0, right);
+      assert.equal(item.top > 0, i >= columns);
+      near(item.hit + item.top, item.height);
+      near(item.width, result.width / (full ? 1 : 2));
+      near(item.x, right ? result.width / 2 : 0);
+      if (right) {
+        near(item.height, result.items[i - 1].height);
+        near(item.y, result.items[i - 1].y);
+      }
+      if (i >= columns) {
+        const prev = result.items[i - columns];
+        near(item.y, prev.y + prev.height);
+      }
+    }
+  };
+  await verify(7, 2);
+  await frame.getByRole("group", { name: "资料分类" }).getByText("书籍", { exact: true }).click();
+  await verify(6, 2);
+  await page.setViewportSize({ width: 1119, height: 900 });
+  await verify(6, 1);
+  await page.setViewportSize({ width: 1120, height: 900 });
+  await verify(6, 2);
+  await frame.getByLabel("查找馆藏").fill("教材 2");
+  await verify(1, 2);
+});
+
+test("The CoLib tab draws white ink on a dark host and follows live theme changes over OS settings", async (t) => {
+  const { page, embedded, frame, send, button, calls } = await workspace(t, data, () => null, {
+    colorScheme: "light",
+    host: { name: "Codex", context: { theme: "dark" } },
+  });
+  const icon = async (dark) => {
+    await frame.locator(dark ? "html.dark" : "html:not(.dark)").waitFor();
+    const links = await embedded.evaluate(() =>
+      [...document.querySelectorAll('link[rel="icon"]')].map((el) => el.href),
+    );
+    assert.equal(links.length, 1);
+    assert.match(links[0], /^data:image\/svg\+xml/);
+    const pixel = await page.evaluate(async (href) => {
+      const img = new Image();
+      img.src = href;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 56;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0, 56, 56);
+      // Midpoint of the spine and untouched transparent padding.
+      return [[12, 24], [0, 0]].map(([x, y]) => [...ctx.getImageData(x, y, 1, 1).data]);
+    }, links[0]);
+    assert.deepEqual(pixel, [dark ? [255, 255, 255, 255] : [24, 24, 27, 255], [0, 0, 0, 0]]);
+    return links[0];
+  };
+  await button("更多书籍").waitFor();
+  const white = await icon(true);
+  await button("更多书籍").click();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await send({ method: "ui/notifications/host-context-changed", params: { theme: "light" } });
+  assert.notEqual(await icon(false), white);
+  await send({ method: "ui/notifications/host-context-changed", params: { theme: "dark" } });
+  assert.equal(await icon(true), white);
+  await frame.locator(".library-full").waitFor();
+  assert.deepEqual(calls, []);
+});
+
 test("A full library keeps every pixel of the last action clickable at typical 100, 125 and 150 percent desktop sizes", async (t) => {
   const many = {
     ...tickets(),

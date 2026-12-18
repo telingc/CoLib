@@ -553,6 +553,14 @@ try {
             self.assertFalse((self.home / ".codex/skills/colib-librarian/SKILL.md").exists())
             self.assertIn("colib@colib-team", self.config.read_text("utf8"))
             self.assertNotIn(FAKE, (cache / "plugin.json").read_text("utf8"))
+            manifest = json.loads((cache / "plugin.json").read_text("utf8"))
+            interface = manifest["extensions"]["com.openai"]["interface"]
+            for field, asset in [("logo", "colib.svg"), ("logoDark", "colib-dark.svg")]:
+                path = (cache / interface[field]).resolve()
+                self.assertTrue(path.is_relative_to(cache.resolve()))
+                self.assertEqual(path.read_text("utf8"), (ROOT / "web/src" / asset).read_text("utf8"))
+            self.assertEqual(interface["logoDark"], interface["composerIconDark"])
+            self.assertEqual(interface["logo"], interface["composerIcon"])
 
     @unittest.skipUnless(shutil.which("codex") and os.environ.get("COLIB_TEST_PLUGIN"), "optional native CLI check")
     def test_native_marketplace_version_change(self):

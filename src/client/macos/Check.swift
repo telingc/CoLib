@@ -113,7 +113,8 @@ enum Tests {
         precondition(skill == "hello fixture")
         for base in [profile.codex, profile.gemini] {
             let directory = base.appendingPathComponent("skills/colib-librarian")
-            for path in ["assets/review.html", "scripts/review.py", "scripts/inspect-notes.py",
+            for path in ["assets/colib.svg", "assets/colib-dark.svg",
+                         "assets/review.html", "scripts/review.py", "scripts/inspect-notes.py",
                          "references/handwriting.md"] {
                 let content = try String(contentsOf: directory.appendingPathComponent(path), encoding: .utf8)
                 let expected = (bundle["skill"] as? [String: String])?[path]

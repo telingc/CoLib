@@ -1,6 +1,6 @@
 //! Shared installer. Build from embedded, enumerated inputs only. In particular
 //! a previous export-client directory may contain four different private files.
-use super::client_pack::{antigravity_manifest, skill_files, COLIB_LOGO_SVG};
+use super::client_pack::{adaptive_logo, antigravity_manifest, skill_files};
 use crate::prompts::PromptStore;
 use anyhow::{bail, Result};
 use regex::Regex;
@@ -24,7 +24,7 @@ fn setup_files(base_url: &str, prompts: &PromptStore) -> Result<BTreeMap<&'stati
         "version": VERSION,
         "url": url,
         "skill": files,
-        "logo": COLIB_LOGO_SVG,
+        "logo": adaptive_logo(),
         "antigravity": antigravity_manifest(),
         "catalog": {
             "name": "colib-team",
@@ -50,7 +50,10 @@ fn setup_files(base_url: &str, prompts: &PromptStore) -> Result<BTreeMap<&'stati
                         "developerName": "CoLib",
                         "capabilities": ["Read", "Write"],
                         "brandColor":"#136e61",
-                        "logo":"./assets/logo.svg",
+                        "logo":"./skills/colib-librarian/assets/colib.svg",
+                        "logoDark":"./skills/colib-librarian/assets/colib-dark.svg",
+                        "composerIcon":"./skills/colib-librarian/assets/colib.svg",
+                        "composerIconDark":"./skills/colib-librarian/assets/colib-dark.svg",
                         "defaultPrompt":[
                             "在标签页打开 CoLib 看板", "初始化 CoLib", "帮我查看 CoLib 未读通知"
                         ]

@@ -22,6 +22,7 @@ import { BountiesFullView } from "@/components/BountiesFullView";
 import { HeatmapCard } from "@/components/HeatmapCard";
 import { KnowledgeGraphCard } from "@/components/KnowledgeGraphCard";
 import { LibraryFullView } from "@/components/LibraryFullView";
+import { usePageTheme } from "@/components/usePageTheme";
 import { PdfUpload, UploadDialog } from "@/components/PdfUpload";
 import { useDashboardReturn } from "@/components/useDashboardReturn";
 import { MemberManager } from "@/components/MemberManager";
@@ -207,7 +208,7 @@ export function PanelApp() {
   const leaveBoard = useDashboardReturn(
     !reader && (activeMode === "global" || activeMode === "overview"),
   );
-  const [isDark, setIsDark] = useState(false);
+  const [isDark, setIsDark] = usePageTheme();
 
   // Cross-module shared state matrix
   const [filterMemberId, setFilterMemberId] = useState<string | null>(null);
@@ -255,10 +256,6 @@ export function PanelApp() {
       setStatusNotice(null);
     }, 2400);
   }, []);
-
-  useEffect(() => {
-    document.documentElement.classList.toggle("dark", isDark);
-  }, [isDark]);
 
   useEffect(() => {
     return () => {
@@ -1301,7 +1298,7 @@ export function PanelApp() {
         variant="ghost"
         size="icon-xs"
         aria-label="切换主题"
-        onClick={() => setIsDark((v) => !v)}
+        onClick={() => setIsDark(!isDark)}
       >
         {isDark ? <Sun /> : <Moon />}
       </Button>

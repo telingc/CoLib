@@ -12,7 +12,16 @@ pub struct LocalStdioSpec {
     pub http_port: Option<u16>,
 }
 
-pub(super) const COLIB_LOGO_SVG: &str = include_str!("../../web/src/colib.svg");
+pub(super) const LIGHT_ICON: &str = include_str!("../../web/src/colib.svg");
+pub(super) const DARK_ICON: &str = include_str!("../../web/src/colib-dark.svg");
+
+// Hosts with a single logo slot can still follow the browser's color scheme.
+pub(super) fn adaptive_logo() -> String {
+    LIGHT_ICON.replace(
+        "</svg>",
+        "<style>@media (prefers-color-scheme: dark) {g{stroke:#FFFFFF}}</style></svg>",
+    )
+}
 
 pub(super) fn antigravity_manifest() -> serde_json::Value {
     json!({
@@ -114,7 +123,7 @@ pub fn export_client_pack_with_options(
         plugin_dir.join("plugin.json"),
         serde_json::to_string_pretty(&plugin_manifest)?,
     )?;
-    fs::write(assets_dir.join("logo.svg"), COLIB_LOGO_SVG)?;
+    fs::write(assets_dir.join("logo.svg"), adaptive_logo())?;
 
     let rules_dir = plugin_dir.join("rules");
     fs::create_dir_all(&rules_dir)?;
@@ -229,6 +238,10 @@ pub(super) fn skill_files(
 ) -> BTreeMap<&'static str, String> {
     let mut files = BTreeMap::from([
         ("SKILL.md", prompts.render_skill_md(member_id)),
+        // v0.6.9's native Mac updater copies all skill assets, but only one
+        // top-level logo. Keep both Codex variants available on old installs.
+        ("assets/colib.svg", LIGHT_ICON.into()),
+        ("assets/colib-dark.svg", DARK_ICON.into()),
         (
             "scripts/inspect-notes.py",
             include_str!("../client/inspect_notes.py").into(),

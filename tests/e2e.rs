@@ -575,7 +575,8 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .bearer_auth(&xavier_tok)
         .json(&json!([
             {"jsonrpc": "2.0", "id": 20, "method": "ping"},
-            {"jsonrpc": "2.0", "id": 21, "method": "tools/list"}
+            {"jsonrpc": "2.0", "id": 21, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 22, "method": "resources/list"}
         ]))
         .send()
         .await
@@ -583,6 +584,33 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
         .json()
         .await
         .unwrap();
+    let icons = &init_resp["result"]["serverInfo"]["icons"];
+    assert_eq!(icons.as_array().unwrap().len(), 2);
+    assert_eq!(&batch_resp[2]["result"]["resources"][0]["icons"], icons);
+    for (idx, (theme, svg)) in [
+        ("light", include_str!("../web/src/colib.svg")),
+        ("dark", include_str!("../web/src/colib-dark.svg")),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(icons[idx]["theme"], *theme);
+        assert_eq!(icons[idx]["mimeType"], "image/svg+xml");
+        let encoded = icons[idx]["src"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("data:image/svg+xml;base64,")
+            .unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap();
+        assert_eq!(bytes, svg.as_bytes());
+    }
+    for tool in batch_resp[1]["result"]["tools"].as_array().unwrap() {
+        if matches!(tool["name"].as_str(), Some("dashboard" | "explore")) {
+            assert_eq!(&tool["icons"], icons);
+        }
+    }
     let xavier_tools: Vec<&str> = batch_resp[1]["result"]["tools"]
         .as_array()
         .unwrap()
@@ -2368,6 +2396,23 @@ fn test_universal_kit_is_separate_from_member_credentials_and_honors_prompt_over
     let data: Value = serde_json::from_str(&contents).unwrap();
     assert_eq!(data["url"], "https://colib.example.com");
     assert_eq!(data["codex"]["name"], "colib");
+    let ui = &data["codex"]["extensions"]["com.openai"]["interface"];
+    for (field, color) in [("logo", "#18181B"), ("logoDark", "#FFFFFF")] {
+        let path = ui[field]
+            .as_str()
+            .unwrap()
+            .strip_prefix("./skills/colib-librarian/")
+            .unwrap();
+        let svg = data["skill"][path].as_str().unwrap();
+        assert!(svg.contains(color));
+        assert!(!svg.contains("@media"));
+    }
+    assert_eq!(ui["logo"], ui["composerIcon"]);
+    assert_eq!(ui["logoDark"], ui["composerIconDark"]);
+    assert!(data["logo"]
+        .as_str()
+        .unwrap()
+        .contains("prefers-color-scheme: dark"));
     assert_eq!(
         data["catalog"]["plugins"][0]["source"]["path"],
         "./plugins/colib"

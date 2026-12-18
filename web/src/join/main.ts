@@ -1,3 +1,5 @@
+import { followSystemTheme } from "../lib/pageTheme";
+
 // Invitation fragments stay in memory. Only a deliberate click can request a
 // private download. Registration still happens exclusively inside the installer.
 const invite = location.hash.slice(1);
@@ -8,10 +10,7 @@ window.addEventListener("hashchange", () => {
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
-const scheme = matchMedia("(prefers-color-scheme: dark)");
-const theme = () => document.documentElement.classList.toggle("dark", scheme.matches);
-theme();
-scheme.addEventListener("change", theme);
+followSystemTheme();
 
 const shared = element<HTMLAnchorElement>("download");
 const personal = element<HTMLButtonElement>("personal");

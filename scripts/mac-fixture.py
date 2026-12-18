@@ -25,6 +25,8 @@ def assemble(version):
     inputs = {
         "references/handwriting.md": "src/prompts/skill/handwriting.md",
         "assets/review.html": "web/dist/review.html",
+        "assets/colib.svg": "web/src/colib.svg",
+        "assets/colib-dark.svg": "web/src/colib-dark.svg",
         "scripts/review.py": "src/client/review.py",
         "scripts/inspect-notes.py": "src/client/inspect_notes.py",
     }

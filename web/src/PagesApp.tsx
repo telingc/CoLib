@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Moon, Sun } from "lucide-react";
 import { BountyDetail } from "@/components/BountyDetail";
 import { BountiesCard } from "@/components/BountiesCard";
@@ -6,6 +6,7 @@ import { BountiesFullView } from "@/components/BountiesFullView";
 import { HeatmapCard } from "@/components/HeatmapCard";
 import { KnowledgeGraphCard } from "@/components/KnowledgeGraphCard";
 import { LibraryFullView } from "@/components/LibraryFullView";
+import { usePageTheme } from "@/components/usePageTheme";
 import { useDashboardReturn } from "@/components/useDashboardReturn";
 import { LibraryCard } from "@/components/LibraryCard";
 import { PixelWorldExplore } from "@/components/PixelWorldExplore";
@@ -29,7 +30,7 @@ function readEmbeddedDashboard(): DashboardData {
 
 export function PagesApp() {
   const [data] = useState<DashboardData>(() => readEmbeddedDashboard());
-  const [isDark, setIsDark] = useState(false);
+  const [isDark, setIsDark] = usePageTheme();
   const [filterMemberId, setFilterMemberId] = useState<string | null>(null);
   const [hoveredMemberId, setHoveredMemberId] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState("");
@@ -39,10 +40,6 @@ export function PagesApp() {
   const [exploreMode, setExploreMode] = useState(false);
   const [catalog, setCatalog] = useState<"library" | "bounties">();
   const leaveBoard = useDashboardReturn(!catalog && !exploreMode);
-
-  useEffect(() => {
-    document.documentElement.classList.toggle("dark", isDark);
-  }, [isDark]);
 
   const memberMap = useMemo(() => {
     const map: Record<string, DashboardMember> = {};
@@ -142,7 +139,7 @@ export function PagesApp() {
                   variant="ghost"
                   size="icon-xs"
                   aria-label={isDark ? "浅色" : "深色"}
-                  onClick={() => setIsDark((v) => !v)}
+                  onClick={() => setIsDark(!isDark)}
                 >
                   {isDark ? <Sun /> : <Moon />}
                 </Button>

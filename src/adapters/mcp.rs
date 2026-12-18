@@ -1,3 +1,4 @@
+use super::client_pack::{DARK_ICON, LIGHT_ICON};
 use crate::adapters::ui::render_mcp_panel_html;
 use crate::core::bounty::{reward_label, AnswerStatus, ReplyKind, REWARDS, REWARD_SCOPES};
 use crate::core::db::MemberRecord;
@@ -21,6 +22,28 @@ const PANEL_RELEASES: &[&str] = &[
     "0.5.0", "0.5.1", "0.6.0", "0.6.1", "0.6.2", "0.6.3", "0.6.4", "0.6.5", "0.6.6", "0.6.7",
     "0.6.8", "0.6.9", "0.7.0",
 ];
+
+// Source the app entry points and server identity from the same offline
+// artwork as the plugin. No remote icon URL or image-origin permission.
+fn panel_icons() -> &'static Value {
+    static ICONS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    ICONS.get_or_init(|| {
+        Value::Array(
+            [("light", LIGHT_ICON), ("dark", DARK_ICON)]
+                .into_iter()
+                .map(|(theme, svg)| {
+                    let data = base64::engine::general_purpose::STANDARD.encode(svg);
+                    json!({
+                        "src": format!("data:image/svg+xml;base64,{data}"),
+                        "mimeType": "image/svg+xml",
+                        "sizes": ["any"],
+                        "theme": theme
+                    })
+                })
+                .collect(),
+        )
+    })
+}
 
 fn supports_panel(uri: &str) -> bool {
     matches!(uri, PANEL_URI | LEGACY_PANEL_URI)
@@ -214,6 +237,7 @@ async fn dispatch_method(
                 },
                 "serverInfo": {
                     "name": "colib",
+                    "icons": panel_icons(),
                     "version": env!("CARGO_PKG_VERSION")
                 },
                 "instructions": instructions
@@ -250,6 +274,7 @@ async fn dispatch_method(
             "resources": [{
                 "uri": PANEL_URI,
                 "name": "CoLib Companion Panel",
+                "icons": panel_icons(),
                 "description": "Compact / full-canvas shadcn/ui workspace for CoLib",
                 "mimeType": "text/html;profile=mcp-app"
             }]
@@ -432,6 +457,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
         json!({
             "name":"dashboard","title":"CoLib",
+            "icons": panel_icons(),
             "description": "Open CoLib as a content tab only on a display request. Use show_colib in an existing tab when available. Background searches use locate/read. Views: view='overview' (searchable Wiki graph, activity heatmap, bounties, bookshelf), view='library' (all books, optional query), view='bounties' (optional query or exact bounty_id, only opens details), view='note' (Wiki and on-demand original notes with section navigation and wide-screen comparison), or view='pdf' (PDF library reader).",
             "inputSchema": {
                 "type": "object",
@@ -459,6 +485,7 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
         json!({
             "name":"explore","title":"CoLib",
+            "icons": panel_icons(),
             "description": "Open the CoLib graph and study dashboard (default view='global') or the same graph as a pixel map (view='pixel'). Buildings represent Wiki notes and ruins mark missing notes. Focusing a node only selects it. This tool never posts a bounty.",
             "inputSchema": {
                 "type": "object",
