@@ -5,7 +5,10 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemberRecord {
@@ -98,6 +101,17 @@ pub struct MemberFocus {
 #[derive(Clone)]
 pub struct Db {
     pub(super) conn: Arc<Mutex<Connection>>,
+    // An indexed but empty vault is ready too. Never persist this hint:
+    // a process restart still checks the files and repairs the index.
+    wiki_ready: Arc<AtomicBool>,
+}
+
+fn has_wiki_nodes(conn: &Connection) -> Result<bool> {
+    Ok(
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM wiki_nodes)", [], |row| {
+            row.get(0)
+        })?,
+    )
 }
 
 impl Db {
@@ -256,6 +270,7 @@ impl Db {
         )?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            wiki_ready: Arc::default(),
         };
         if migrate {
             db.replace_wiki_graph_index(&db.list_wiki_nodes()?)?;
@@ -536,9 +551,35 @@ impl Db {
         Ok(out)
     }
 
+    pub(super) fn ensure_wiki_index(
+        &self,
+        scan: impl FnOnce() -> Vec<WikiNodeInput>,
+    ) -> Result<()> {
+        if self.wiki_ready.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if !self.has_wiki_nodes()? {
+            let nodes = scan();
+            if !nodes.is_empty() {
+                self.write_wiki_index(&nodes, true)?;
+            }
+        }
+        self.wiki_ready.store(true, Ordering::Release);
+        Ok(())
+    }
+
     pub fn replace_wiki_graph_index(&self, nodes: &[WikiNodeInput]) -> Result<usize> {
+        self.write_wiki_index(nodes, false)
+    }
+
+    fn write_wiki_index(&self, nodes: &[WikiNodeInput], bootstrap: bool) -> Result<usize> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        // An authoritative rebuild or a first submission can finish while the
+        // reader scans Markdown. A cold read must never undo that newer work.
+        if bootstrap && (self.wiki_ready.load(Ordering::Acquire) || has_wiki_nodes(&tx)?) {
+            return Ok(0);
+        }
 
         // Maintain stable FTS rowids across ordinary commits. A full boot
         // also repairs pre-0.5 databases whose FTS tables used implicit IDs.
@@ -697,6 +738,7 @@ impl Db {
             LEFT JOIN wiki_nodes n ON LOWER(n.slug)=LOWER(e.to_slug) WHERE n.slug IS NULL;",
         )?;
         tx.commit()?;
+        self.wiki_ready.store(true, Ordering::Release);
         Ok(nodes.len())
     }
 
@@ -716,12 +758,7 @@ impl Db {
     }
 
     pub fn has_wiki_nodes(&self) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
-        Ok(
-            conn.query_row("SELECT EXISTS(SELECT 1 FROM wiki_nodes)", [], |row| {
-                row.get(0)
-            })?,
-        )
+        has_wiki_nodes(&self.conn.lock().unwrap())
     }
 
     pub fn list_wiki_directory(&self) -> Result<Vec<WikiDirEntry>> {
@@ -1331,4 +1368,60 @@ fn build_excerpt(body: &str, needle: &str, max_chars: usize) -> String {
     let prefix = if start > 0 { "…" } else { "" };
     let suffix = if end < excerpt.len() { "…" } else { "" };
     format!("{prefix}{}{suffix}", excerpt[..end].replace('\n', " "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::vault::scan_wiki_pages;
+    use std::fs;
+
+    #[test]
+    fn empty_index_is_ready_until_the_first_write_or_explicit_rebuild() -> Result<()> {
+        let db = Db::open_in_memory()?;
+        db.ensure_wiki_index(Vec::new)?;
+        db.clone()
+            .ensure_wiki_index(|| panic!("already scanned the empty vault"))?;
+        let temp = tempfile::tempdir()?;
+        fs::create_dir(temp.path().join("wiki"))?;
+        fs::write(
+            temp.path().join("wiki/first.md"),
+            "# First note\n\npublished",
+        )?;
+        db.replace_wiki_graph_index(&scan_wiki_pages(temp.path()))?;
+        db.ensure_wiki_index(|| panic!("the new note was already indexed"))?;
+        assert_eq!(db.search_wiki_terms(&["published".into()], 4)?.len(), 1);
+        db.replace_wiki_graph_index(&[])?;
+        db.ensure_wiki_index(|| panic!("an empty rebuild is authoritative"))?;
+        assert!(!db.has_wiki_nodes()?);
+        Ok(())
+    }
+
+    #[test]
+    fn cold_scan_cannot_replace_a_concurrent_first_submission_or_rebuild() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        fs::create_dir(tmp.path().join("wiki"))?;
+        let file = tmp.path().join("wiki/field.md");
+        fs::write(&file, "# Original\n\nobsolete")?;
+        let before = scan_wiki_pages(tmp.path());
+        fs::write(&file, "# Latest\n\npublished")?;
+        let after = scan_wiki_pages(tmp.path());
+        let path = tmp.path().join("db.sqlite");
+        let reader = Db::open(&path)?;
+        let writer = Db::open(&path)?;
+        reader.ensure_wiki_index(|| {
+            // A second connection commits after our file scan, before our insert.
+            writer.replace_wiki_graph_index(&after).unwrap();
+            before.clone()
+        })?;
+        assert_eq!(reader.list_wiki_directory()?[0].title, "Latest");
+        assert_eq!(reader.search_wiki_terms(&["published".into()], 2)?.len(), 1);
+        let fresh = Db::open_in_memory()?;
+        fresh.ensure_wiki_index(|| {
+            fresh.replace_wiki_graph_index(&[]).unwrap();
+            before
+        })?;
+        assert!(!fresh.has_wiki_nodes()?);
+        Ok(())
+    }
 }

@@ -7,7 +7,7 @@ use crate::core::git;
 use crate::core::live::Change;
 use crate::core::pdf;
 use crate::core::receipts::RawArchive;
-use crate::core::search::{find_study_peers, sync_wiki_index, StudyPeerTopic};
+use crate::core::search::{find_study_peers, StudyPeerTopic};
 use crate::core::vault::{
     append_log_entry, build_pdf_view, content_sha256, derive_contributors, derive_wiki_links,
     extract_title, extract_wikilinks, inspect_note_on_demand, is_valid_iso_date,
@@ -283,10 +283,8 @@ impl CoreService {
     }
 
     pub fn ensure_wiki_indexed(&self) -> Result<()> {
-        if !self.db.has_wiki_nodes()? {
-            sync_wiki_index(&self.config.vault_dir, &self.db)?;
-        }
-        Ok(())
+        self.db
+            .ensure_wiki_index(|| super::vault::scan_wiki_pages(&self.config.vault_dir))
     }
 
     pub fn locate_wiki(
