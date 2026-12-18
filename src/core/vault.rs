@@ -236,6 +236,8 @@ pub struct InspectPayload {
     pub polished: Option<PolishedNoteView>,
     #[serde(default)]
     pub raw_sources: Vec<RawSourceMeta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raw_history: Vec<RawSourceMeta>,
     pub related: Vec<DashboardGraphNode>,
     pub members: Vec<DashboardMember>,
 }
@@ -2167,10 +2169,14 @@ pub(super) fn inspect_note_on_demand(
         .map(|s| read_raw_source_meta(vault_dir, s, git_remote, git_branch))
         .collect();
 
-    // On an original-only page expose the other versions without requiring
-    // a separate Wiki. An explicit raw target stays selected by the client.
-    if polished.is_none() && clean_target.starts_with("raw/") && !raw_sources.is_empty() {
-        super::revisions::append_versions(vault_dir, &mut raw_sources, git_remote, git_branch);
+    // Keep uncited versions out of the Wiki's citation list and export.
+    let mut raw_history =
+        super::revisions::related_editions(vault_dir, &raw_sources, git_remote, git_branch);
+    if polished.is_none() && !raw_history.is_empty() {
+        // An original-only page is one family. A direct link stays selected
+        // via preferred_raw, even if a more recent edition is available.
+        raw_sources.append(&mut raw_history);
+        raw_sources.sort_by_key(|s| std::cmp::Reverse(s.revision.as_ref().map(|v| v.number)));
     }
 
     let related = wiki_rel_for_graph
@@ -2180,6 +2186,7 @@ pub(super) fn inspect_note_on_demand(
         mode: "note".to_string(),
         polished,
         raw_sources,
+        raw_history,
         related,
         members: dashboard_members(db),
     })

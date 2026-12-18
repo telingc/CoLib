@@ -229,6 +229,7 @@ export interface InspectPayload {
   mode: "note" | "inspect";
   polished?: PolishedNoteView | null;
   raw_sources?: RawSourceMeta[];
+  raw_history?: RawSourceMeta[];
   raw_notes?: RawNoteView[];
   related: DashboardGraphNode[];
   members: DashboardMember[];

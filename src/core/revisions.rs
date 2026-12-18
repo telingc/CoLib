@@ -4,7 +4,10 @@ use super::{
     receipts::RawArchive,
     reject,
     service::{CommitRawInput, CoreService},
-    vault::{content_sha256, parse_raw_markdown, render_raw_with_revision, safe_vault_path},
+    vault::{
+        content_sha256, parse_raw_markdown, read_raw_source_meta, render_raw_with_revision,
+        safe_vault_path, RawSourceMeta,
+    },
 };
 use anyhow::{ensure, Context, Result};
 use chrono::NaiveDate;
@@ -265,44 +268,66 @@ impl CoreService {
     }
 }
 
-pub(super) fn append_versions(
+/// Only the reader looks up sibling editions. Sources on the Wiki and in
+/// agent replies remain the editions the author actually cited. Walk each
+/// family once and reuse headers already loaded for the cited versions.
+pub(super) fn related_editions(
     vault: &Path,
-    sources: &mut Vec<super::vault::RawSourceMeta>,
+    sources: &[RawSourceMeta],
     remote: Option<&str>,
     branch: &str,
-) {
-    let Some(first) = sources.first() else { return };
-    let member = first.member_id.clone();
-    let Ok(day) = study_day(&first.path, &member).map(str::to_owned) else {
-        return;
+) -> Vec<RawSourceMeta> {
+    use std::{
+        borrow::Cow,
+        collections::{HashMap, HashSet},
     };
-    let root = match &first.revision {
-        Some(r) if r.check(&first.path, &member, &day).is_ok() => r.root.clone(),
-        Some(_) => return,
-        None => first.path.clone(),
-    };
-    let mut family = Vec::new();
-    for number in 1..=u32::MAX {
-        let path = numbered(&root, number);
-        if !safe_vault_path(vault, &path).is_ok_and(|p| p.is_file()) {
-            break;
-        }
-        let meta = if path == first.path {
-            first.clone()
-        } else {
-            super::vault::read_raw_source_meta(vault, &path, remote, branch)
+    let known: HashMap<_, _> = sources.iter().map(|s| (s.path.as_str(), s)).collect();
+    let mut seen = HashSet::new();
+    let mut others = Vec::new();
+    for source in sources {
+        let member = &source.member_id;
+        let Ok(day) = study_day(&source.path, member) else {
+            continue;
         };
-        if number > 1
-            && !meta.revision.as_ref().is_some_and(|r| {
-                r.root == root && r.number == number && r.check(&path, &member, &day).is_ok()
-            })
-        {
-            break;
+        let root = match &source.revision {
+            Some(r) if r.check(&source.path, member, day).is_ok() => &r.root,
+            Some(_) => continue,
+            None => &source.path,
+        };
+        if !seen.insert(root) {
+            continue;
         }
-        family.push(meta);
+        let start = others.len();
+        let mut found = false;
+        for number in 1..=u32::MAX {
+            let path = numbered(root, number);
+            let meta = match known.get(path.as_str()) {
+                Some(meta) => Cow::Borrowed(*meta),
+                None => {
+                    if !safe_vault_path(vault, &path).is_ok_and(|p| p.is_file()) {
+                        break;
+                    }
+                    Cow::Owned(read_raw_source_meta(vault, &path, remote, branch))
+                }
+            };
+            if number > 1
+                && !meta.revision.as_ref().is_some_and(|r| {
+                    r.root == *root && r.number == number && r.check(&path, member, day).is_ok()
+                })
+            {
+                break;
+            }
+            found |= path == source.path;
+            if let Cow::Owned(edition) = meta {
+                others.push(edition);
+            }
+        }
+        // A missing link must not attach an unrelated, similarly named file.
+        if found {
+            others[start..].reverse();
+        } else {
+            others.truncate(start);
+        }
     }
-    if family.len() > 1 && family.iter().any(|s| s.path == first.path) {
-        family.reverse();
-        *sources = family;
-    }
+    others
 }

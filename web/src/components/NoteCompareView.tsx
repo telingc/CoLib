@@ -248,7 +248,8 @@ export function NoteCompareView({
   onAttachContext,
 }: NoteCompareViewProps) {
   const { polished } = payload;
-  const rawSources = payload.raw_sources?.length ? payload.raw_sources : (payload.raw_notes ?? []);
+  const cited = payload.raw_sources?.length ? payload.raw_sources : (payload.raw_notes ?? []);
+  const rawSources = payload.raw_history?.length ? [...cited, ...payload.raw_history] : cited;
   const [side, setSide] = useState<Side>(place.side ?? (polished ? "polished" : "raw"));
   const [sourcePath, setSourcePath] = useState(place.source);
   const [split, setSplit] = useState(Boolean(place.compare));
@@ -321,6 +322,7 @@ export function NoteCompareView({
   const sourceChoice = activeSource && (
     <SourceChoice
       sources={rawSources}
+      citedCount={cited.length}
       active={activeSource}
       members={members}
       dark={isDark}
@@ -334,7 +336,7 @@ export function NoteCompareView({
     ? () =>
         downloadMarkdownFile(
           polished.slug || polished.path.split("/").pop() || "wiki-note.md",
-          buildPolishedDownloadContent(polished, rawSources),
+          buildPolishedDownloadContent(polished, cited),
         )
     : undefined;
   const downloadRaw = loadedRaw

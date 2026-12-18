@@ -17,12 +17,14 @@ type OpenBook = (id: string, page?: number) => void;
 
 export function SourceChoice({
   sources,
+  citedCount,
   active,
   members,
   dark,
   onChange,
 }: {
   sources: RawSourceMeta[];
+  citedCount: number;
   active: RawSourceMeta;
   members: Members;
   dark: boolean;
@@ -34,6 +36,13 @@ export function SourceChoice({
   const version = (s: RawSourceMeta) =>
     s.revision ? "第 " + s.revision.number + " 版" : roots.has(s.path) ? "首稿" : "";
   const versionLabel = version(active);
+  const otherEdition = sources.indexOf(active) >= citedCount;
+  const option = (source: RawSourceMeta, i: number) => (
+    <option key={source.path} value={source.path}>
+      {i + 1}. {name(source)} · {version(source) && version(source) + " · "}
+      {source.revision?.revised_on ?? source.updated} {source.title || source.path}
+    </option>
+  );
   const repeat = sources.some((s) => s.path !== active.path && s.member_id === active.member_id);
   return (
     <label
@@ -41,6 +50,7 @@ export function SourceChoice({
       title={[
         active.title || active.path,
         versionLabel,
+        otherEdition && "本页未引用",
         active.revision?.revised_on && "修订于 " + active.revision.revised_on,
       ]
         .filter(Boolean)
@@ -57,6 +67,7 @@ export function SourceChoice({
           : repeat && active.updated
             ? " · " + active.updated
             : ""}
+        {otherEdition && " · 未引用"}
       </span>
       {multiple && (
         <>
@@ -66,12 +77,12 @@ export function SourceChoice({
             value={active.path}
             onChange={(e) => onChange(e.currentTarget.value)}
           >
-            {sources.map((source, i) => (
-              <option key={source.path} value={source.path}>
-                {i + 1}. {name(source)} · {version(source) && version(source) + " · "}
-                {source.revision?.revised_on ?? source.updated} {source.title || source.path}
-              </option>
-            ))}
+            {sources.slice(0, citedCount).map(option)}
+            {sources.length > citedCount && (
+              <optgroup label="其他版本（本页未引用）">
+                {sources.slice(citedCount).map((s, i) => option(s, i + citedCount))}
+              </optgroup>
+            )}
           </select>
         </>
       )}

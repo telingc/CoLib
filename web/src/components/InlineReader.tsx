@@ -141,8 +141,13 @@ export function InlineReader({
         checked.current = stamp;
         if (payload && payload.mode !== "pdf" && data.mode !== "pdf") {
           const changed =
-            JSON.stringify([data.polished, data.raw_sources, data.related]) !==
-            JSON.stringify([payload.polished, payload.raw_sources, payload.related]);
+            JSON.stringify([data.polished, data.raw_sources, data.raw_history, data.related]) !==
+            JSON.stringify([
+              payload.polished,
+              payload.raw_sources,
+              payload.raw_history,
+              payload.related,
+            ]);
           setNewer(changed ? data : undefined);
         } else {
           setPayload(data);

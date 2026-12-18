@@ -178,6 +178,64 @@ async fn revisions_keep_original_study_day_and_citations_across_restart() {
     assert_eq!(separate["raw_revision"], Value::Null);
 }
 
+#[tokio::test]
+async fn wiki_reader_separates_uncited_middle_and_later_editions_from_sources() {
+    let (_dir, s, owner, admin) = setup();
+    let mut paths = vec![];
+    for n in 1..=5 {
+        let mut req =
+            json!({"raw":{"title":"orbit","note_date":DAY, "content":format!("推导第 {n} 稿")}});
+        if let Some(previous) = paths.last() {
+            req["raw"]["revision_of"] = json!(previous);
+        }
+        if n == 4 {
+            req["wiki_updates"] = json!([page("# 轨道\n\n{{colib:raw-citation}}")]);
+        }
+        let saved = call(&s, &owner, "commit", req).await;
+        paths.push(
+            saved["raw_path"]
+                .as_str()
+                .expect("new raw edition")
+                .to_owned(),
+        );
+    }
+    let vault = &s.config.vault_dir;
+    let before = fs::read(vault.join("wiki/orbit.md")).unwrap();
+    let view = s
+        .inspect_note_on_demand(&admin, Some("orbit"), None, false)
+        .unwrap();
+    assert_eq!(view.raw_sources.len(), 3);
+    assert_eq!(view.raw_sources[0].path, paths[3]);
+    assert_eq!(
+        view.raw_history.iter().map(|v| &v.path).collect::<Vec<_>>(),
+        vec![&paths[4], &paths[1]]
+    );
+    let view = call(
+        &s,
+        &admin,
+        "dashboard",
+        json!({"view":"note","target":paths[1]}),
+    )
+    .await;
+    assert_eq!(view["preferred_raw"], paths[1], "{view}");
+    assert_eq!(view["raw_sources"].as_array().unwrap().len(), 5);
+    assert_eq!(view["raw_sources"][0]["path"], paths[4]);
+    assert!(view.get("raw_history").is_none());
+    let reader = call(
+        &s,
+        &admin,
+        "read",
+        json!({"targets":["orbit"],"with_sources":true}),
+    )
+    .await;
+    let sources = reader["items"][0]["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 3);
+    for index in [1, 4] {
+        assert!(!sources.iter().any(|v| v["path"] == paths[index]));
+    }
+    assert_eq!(fs::read(vault.join("wiki/orbit.md")).unwrap(), before);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_devices_get_one_successor_only_and_other_members_cannot_revise() {
     let (_temp, s, owner, admin) = setup();

@@ -59,4 +59,4 @@ Mac 安装器和 Windows 使用同一份已签名的 `client.zip` 和 `release.j
 
 Windows 通过当前用户启动目录的 `CoLib Update` 快捷方式运行 `~/.colib/updater/CoLib-Setup.exe --auto`。当天已成功检查时跳过。v0.6.8 起，已启用的账号也用当前用户的交互令牌注册 `CoLib Update <SID>`，首次在启用后 4 小时触发，此后每 4 小时运行一次 `--periodic`。该检查不受登录检查的每日去重限制，共用安装锁。无常驻进程，不需要管理员或用户口令。参见 [Windows 重复触发器](https://learn.microsoft.com/en-us/windows/win32/taskschd/repetitionpattern)。
 
-签名构建将安装器摘要写入 `client.zip` 内的 `install.ps1`，再为整个 ZIP 和安装器签名。已启用的 v0.6.7 本机更新器走原有验签路径即可迁移。脚本只在更新器的临时安装目录、仅更新模式及摘要匹配时替换启动程序，沿用开关。主机拒绝注册时保留登录更新，本机 `~/.colib/updater/schedule.txt` 显示 `login-only`。移除自动更新应在本机更新器取消勾选，启动快捷方式与计划任务都会移除。即使系统拒绝删除任务，缺少启动快捷方式时也不会联网更新。通用 ZIP 和 macOS/Linux 安装不注册计划任务。
+签名构建将安装器摘要写入 `client.zip` 内的 `install.ps1`，再为整个 ZIP 和安装器签名。已启用的 v0.6.7 本机更新器走原有验签路径即可迁移。脚本只在更新器的临时安装目录、仅更新模式及摘要匹配时替换启动程序，沿用开关。主机拒绝注册时保留登录更新，本机 `~/.colib/updater/schedule.txt` 显示 `login-only`。移除自动更新应在本机更新器取消勾选，启动快捷方式与计划任务都会移除。即使系统拒绝删除任务，缺少启动快捷方式时也不会联网更新。通用 ZIP 不注册自动更新任务。Mac 原生应用通过当前用户的 LaunchAgent 检查组件更新。

@@ -2316,6 +2316,45 @@ test("Note versions show study and revision dates, keep the requested original a
   );
 });
 
+test("Uncited versions are opt-in and never added to a downloaded Wiki", async (t) => {
+  const original = sources[0];
+  const extra = {
+    ...original,
+    path: original.path.replace(".md", "--v2.md"),
+    revision: { previous: original.path, root: original.path, number: 2, revised_on: "2026-12-17" },
+  };
+  const payload = { ...note(potential), raw_sources: [original], raw_history: [extra] };
+  const { page, frame, calls, button } = await workspace(t, data, async (name, args) => {
+    if (name === "dashboard") return payload;
+    if (name === "app_raw_note")
+      return args.path === extra.path
+        ? { ...extra, markdown: "后续推导" }
+        : { ...original, markdown: "引用的推导" };
+  });
+  await button("概念 · 电势").click();
+  await frame.getByRole("tab", { name: "原始笔记" }).click();
+  await frame.getByText("引用的推导").waitFor();
+  const picker = frame.getByLabel("选择原始笔记");
+  assert.equal(await picker.inputValue(), original.path);
+  assert.equal(await picker.locator("optgroup").getAttribute("label"), "其他版本（本页未引用）");
+  assert.deepEqual(
+    calls.filter((c) => c.name === "app_raw_note").map((c) => c.arguments.path),
+    [original.path],
+  );
+  await picker.selectOption(extra.path);
+  await frame.getByText("后续推导").waitFor();
+  await frame.getByText(/第 2 版 · 未引用/).waitFor();
+  await frame.getByRole("tab", { name: "润色笔记" }).click();
+  await button("笔记详情与操作").click();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    button("下载润色笔记").click(),
+  ]);
+  const file = readFileSync(await download.path(), "utf8");
+  assert.deepEqual(JSON.parse(/^sources: (.*)$/m.exec(file)[1]), [original.path]);
+  assert.ok(!file.includes(extra.path));
+});
+
 test("The reader keeps all edges fixed and retains three independent positions when raw replies arrive out of order", async (t) => {
   let release;
   const first = new Promise((resolve) => {
