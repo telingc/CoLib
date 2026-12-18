@@ -76,9 +76,9 @@ enum Tests {
         InstallerFixture.root = base
         let home = base.appendingPathComponent("test-home")
         try files.createDirectory(at: home, withIntermediateDirectories: false)
-        let server = try Server(origin: "https://colib.invalid", key: CommandLine.arguments[2], minimum: "0.6.9")
+        let server = try Server(origin: "https://colib.invalid", key: CommandLine.arguments[2], minimum: CommandLine.arguments[3])
         var metadata = try Data(contentsOf: base.appendingPathComponent("fixture.json")).object()
-        let release = try server.verifyRelease(metadata, installed: "0.6.8")
+        let release = try server.verifyRelease(metadata, installed: "0.6.9")
         let zip = try Data(contentsOf: base.appendingPathComponent("client.zip"))
         let (bundle, checksum) = try server.unpack(zip, version: release.version, digest: release.digest)
         metadata["version"] = "9.9.9"
@@ -111,6 +111,11 @@ enum Tests {
         let skill = try String(contentsOf: profile.gemini.appendingPathComponent("skills/colib-librarian/SKILL.md"),
                                encoding: .utf8)
         precondition(skill == "hello fixture")
+        for base in [profile.codex, profile.gemini] {
+            let review = try String(contentsOf: base.appendingPathComponent("skills/colib-librarian/assets/review.html"),
+                                    encoding: .utf8)
+            precondition(review.contains("__COLIB_REVIEW__"))
+        }
         let special = "[mcp_servers.colib]\ncommand = \"custom\"\n"
         precondition((try? mergeTOML(special, origin: server.origin, token: "test", version: release.version)) == nil)
         let link = home.appendingPathComponent("test-link")
@@ -131,9 +136,9 @@ enum Tests {
             precondition(!files.fileExists(atPath: profile.credentials.path))
         }
         let recovered = try await profile.connect(nil, client: "Both")
-        precondition(recovered == "0.6.9" && !files.fileExists(atPath: profile.pending.path))
+        precondition(recovered == release.version && !files.fileExists(atPath: profile.pending.path))
         let original = try Data(contentsOf: profile.credentials)
-        try profile.write(try encoded(["version":"0.6.8", "client":"Both"]),profile.install)
+        try profile.write(try encoded(["version":"0.6.9", "client":"Both"]),profile.install)
         let updated = try await profile.connect(nil, client: "Both", background: true)
         let after = try Data(contentsOf: profile.credentials)
         precondition(updated == recovered && original == after && InstallerFixture.exchanges == 1)

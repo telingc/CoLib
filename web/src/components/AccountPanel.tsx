@@ -7,7 +7,8 @@ import {
   Check,
   ChevronRight,
   CircleUserRound,
-  FileText,
+  MessagesSquare,
+  PencilLine,
   Laptop,
   Monitor,
   Pencil,
@@ -21,13 +22,18 @@ import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
 import type { BoardSync } from "./useBoardSync";
 
-const release = "0.6.9";
+import { version as release } from "../../package.json";
 const highlights = [
-  [Laptop, "一人，多台设备", "用已登录的看板授权新电脑，原设备继续可用。"],
-  [FileText, "直接写下题面", "在悬赏大厅输入问题，拖入 Markdown，预览公式。"],
-  [BookOpen, "笔记和书架", "支持折叠提示块，书架底部保留「更多书籍」。"],
+  [
+    MessagesSquare,
+    "一道题，多种解法",
+    "提交后可以继续补充。发榜人能采纳多份解法，让问题保持开放。",
+  ],
+  [PencilLine, "手写稿先核对", "对照照片逐项核对公式，保存 Markdown 后再决定是否分享。"],
+  [BookOpen, "笔记可以反复打磨", "修订后保留每一版原稿，学习日期沿用首稿。"],
 ] as const;
 const history = [
+  ["0.6.9", "支持多设备和 Apple Silicon Mac。悬赏题面可以直接输入，书架保留「更多书籍」。"],
   ["0.6.8", "悬赏支持 Markdown 题面与修订。探索地图复用道路，Windows 新增定时更新。"],
   ["0.6.7", "按笔记原日期投稿，简化工作区初始化，调整雪山地形。"],
   ["0.6.6", "改善侧栏标签恢复、全屏布局和探索模式的地形路线。"],
@@ -519,7 +525,7 @@ export function AccountPanel({
                 ) : (
                   <>
                     <p className="text-xs leading-relaxed text-muted-foreground">
-                      同时优化公式、书签、地图路口和窄屏布局。Mac 增加图形安装和通用包配对。
+                      全量导入可以接着上次的记录继续。被采纳后，从通知中首次打开详情会看到礼花。
                     </p>
                     {history.map(([v, text]) => (
                       <div className="border-t pt-3" key={v}>

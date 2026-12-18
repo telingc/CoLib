@@ -15,12 +15,13 @@ compiler=(xcrun swiftc -swift-version 5 -parse-as-library -target arm64-apple-ma
 # This key only signs the throwaway local test. It cannot sign a production update.
 openssl genrsa -out fixture.key 2048 2>/dev/null
 fixture=$(openssl rsa -in fixture.key -RSAPublicKey_out -outform DER 2>/dev/null | openssl base64 -A)
-python3 - <<'PY'
-import base64, hashlib, json, subprocess, zipfile
+python3 - "$version" "$src/../../web/dist/review.html" <<'PY'
+import base64, hashlib, json, pathlib, subprocess, sys, zipfile
 url = "https://colib.invalid"
-v = "0.6.9"
+v = sys.argv[1]
+review = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
 bundle = dict(url=url, version=v, format=1, logo="svg", antigravity={}, skill={
-    "SKILL.md":"hello {{member_id}}", "references/constitution.md":"rules"})
+    "SKILL.md":"hello {{member_id}}", "references/constitution.md":"rules", "assets/review.html":review})
 with zipfile.ZipFile("client.zip", "w") as z:
     z.writestr("client.json", json.dumps(bundle))
 with open("client.zip","rb") as stream:
@@ -32,7 +33,7 @@ with open("fixture.json","w") as out:
               signature=base64.b64encode(signature).decode()),out)
 PY
 "${compiler[@]}" -D SETUP_CHECK "${core[@]}" "$src/Check.swift" -o check
-env -u CODEX_HOME ./check "$work" "$fixture"
+env -u CODEX_HOME ./check "$work" "$fixture" "$version"
 
 if [[ -z "${COLIB_PUBLIC_URL:-}" && -z "${COLIB_PUBLIC_KEY:-}" ]]; then
     export COLIB_PUBLIC_URL="https://colib.invalid" COLIB_PUBLIC_KEY="$fixture"

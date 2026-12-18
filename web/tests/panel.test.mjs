@@ -3867,9 +3867,9 @@ test("Obsidian callouts, display equations, table and footnotes stay in the same
 
 test("Account devices require preview and approval, remove individually, and distinguish release history", async (t) => {
   const live = liveHost();
-  const release = { version: "0.6.9", unseen: true, client: "0.6.8", updated: false };
+  const release = { version: "0.7.0", unseen: true, client: "0.6.9", updated: false };
   const devices = [
-    { id: "one", platform: "Windows", current: true, version: "0.6.8", client: "Codex" },
+    { id: "one", platform: "Windows", current: true, version: "0.6.9", client: "Codex" },
     { id: "two", platform: "macOS", name: "MacBook", current: false },
   ];
   const actions = [];
@@ -3896,7 +3896,10 @@ test("Account devices require preview and approval, remove individually, and dis
     },
     { viewport: { width: 352, height: 635 }, colorScheme: "dark" },
   );
-  await frame.getByText("CoLib 看板已更新至 v0.6.9").waitFor();
+  await frame.getByText("CoLib 看板已更新至 v0.7.0").waitFor();
+  for (const label of ["一道题，多种解法", "手写稿先核对", "笔记可以反复打磨"]) {
+    await frame.getByText(label, { exact: true }).waitFor();
+  }
   await button("知道了").click();
   await wake();
   await button("我的设备").click();
@@ -3922,6 +3925,7 @@ test("Account devices require preview and approval, remove individually, and dis
     { action: "approve", code: "ABCDE12345", challenge: "a".repeat(64) },
   );
   await button("更新日志").click();
+  await frame.getByText("v0.6.9", { exact: true }).waitFor();
   await frame.getByText("v0.6.8", { exact: true }).waitFor();
   assert.ok(
     await embedded.evaluate(
@@ -3932,10 +3936,10 @@ test("Account devices require preview and approval, remove individually, and dis
   );
   await button("关闭账号窗口").click();
   assert.equal(actions.filter((a) => a.action === "seen").length, 1);
-  release.client = "0.6.9";
+  release.client = "0.7.0";
   release.updated = true;
   await wake();
-  await frame.getByText("本机插件已更新至 v0.6.9").waitFor();
+  await frame.getByText("本机插件已更新至 v0.7.0").waitFor();
   await button("知道了").click();
 });
 
