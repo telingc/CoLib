@@ -7,6 +7,7 @@ import {
   Check,
   ChevronRight,
   CircleUserRound,
+  Clock3,
   MessagesSquare,
   PencilLine,
   Laptop,
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
+import { OnlineTime, type OnlineStats } from "./OnlineTime";
 import type { BoardSync } from "./useBoardSync";
 
 import { version as release } from "../../package.json";
@@ -49,8 +51,23 @@ type Device = {
   created_at: number;
 };
 type Pending = { platform: string; challenge: string; expires: number };
-type Result = { devices?: Device[]; viewer_id?: string; request?: Pending; seen?: boolean };
-type View = "devices" | "pair" | "confirm" | "remove" | "rename" | "news" | "history";
+type Result = {
+  online?: OnlineStats;
+  devices?: Device[];
+  viewer_id?: string;
+  request?: Pending;
+  seen?: boolean;
+};
+type View =
+  | "devices"
+  | "pair"
+  | "confirm"
+  | "remove"
+  | "rename"
+  | "news"
+  | "history"
+  | "time"
+  | "clearTime";
 const label = (d: Device) =>
   d.name || (d.platform ? d.platform + " 电脑" : d.current ? "这台电脑" : "原有设备");
 const field =
@@ -63,6 +80,8 @@ const titles: Record<View, string> = {
   rename: "重命名设备",
   news: "本次更新",
   history: "更新日志",
+  time: "看板在线时长",
+  clearTime: "清除时长记录",
 };
 
 export function AccountPanel({
@@ -78,6 +97,7 @@ export function AccountPanel({
 }) {
   const [view, setView] = useState<View>();
   const [devices, setDevices] = useState<Device[]>([]);
+  const [online, setOnline] = useState<OnlineStats>();
   const [target, setTarget] = useState<Device>();
   const [value, setValue] = useState("");
   const [request, setRequest] = useState<Pending>();
@@ -128,6 +148,7 @@ export function AccountPanel({
     if (view === "news") acknowledge();
     go();
     setDevices([]);
+    setOnline(undefined);
     setTarget(undefined);
   };
   async function run(action: string, extra: Record<string, string> = {}, success = "") {
@@ -145,7 +166,11 @@ export function AccountPanel({
       }
       if (!Array.isArray(data.devices)) throw Error("未能加载设备列表。");
       setDevices(data.devices);
-      go("devices");
+      setOnline(data.online);
+      if (action.startsWith("time_") && data.online) {
+        sync.trackTime(data.online.enabled);
+        go("time");
+      } else go("devices");
       setMessage(success);
       if (action === "approve") setWaiting((request?.expires ?? 0) * 1000);
     } catch (e) {
@@ -361,6 +386,19 @@ export function AccountPanel({
                     </li>
                   )}
                 </ul>
+                {online && (
+                  <Button
+                    variant="ghost"
+                    className="w-full justify-start px-2"
+                    onClick={() => go("time")}
+                  >
+                    <Clock3 /> 看板在线时长
+                    <span className="ml-auto text-xs text-muted-foreground">
+                      {online.enabled ? "已开启" : online.total ? "已暂停" : "未开启"}
+                    </span>
+                    <ChevronRight className="text-muted-foreground" />
+                  </Button>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Button
                     variant="ghost"
@@ -480,6 +518,16 @@ export function AccountPanel({
                   确认移除
                 </Button>
               </>
+            )}
+            {online && (view === "time" || view === "clearTime") && (
+              <OnlineTime
+                stats={online}
+                busy={busy}
+                unavailable={sync.counterPaused}
+                clear={view === "clearTime"}
+                confirmClear={(value) => go(value ? "clearTime" : "time")}
+                run={run}
+              />
             )}
             {(isNews || view === "history") && (
               <>

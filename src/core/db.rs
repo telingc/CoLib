@@ -247,6 +247,7 @@ impl Db {
         super::live::migrate(&conn)?;
         super::members::migrate(&conn)?;
         super::devices::migrate(&conn)?;
+        super::online::migrate(&conn)?;
         let migrate = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM wiki_nodes n
             LEFT JOIN wiki_names d ON n.slug=d.slug WHERE d.slug IS NULL)",

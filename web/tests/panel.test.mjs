@@ -4075,3 +4075,86 @@ test("A new answer invalidates an open archive confirmation and preserves all ea
   assert.equal(calls.filter((c) => c.arguments.action === "archive").length, 0);
   assert.equal(calls.filter((c) => c.arguments.action === "detail").length, 2);
 });
+
+test("Private time is opt-in and hidden or paused boards stop sending visible intervals", async (t) => {
+  const live = liveHost();
+  let online = { enabled: false, total: 0, today: 0, week: 0 };
+  const actions = [],
+    pulses = [],
+    stops = [];
+  const { frame, button, embedded, wake, page } = await workspace(
+    t,
+    live.data,
+    (name, args) => {
+      if (name === "app_sync") {
+        if (args.visible_tab) pulses.push(args.visible_tab);
+        return { ...live.action(name, args), time_enabled: online.enabled };
+      }
+      if (name !== "app_devices") return live.action(name, args);
+      actions.push(args.action);
+      if (args.action === "time_enable") online = { ...online, enabled: true };
+      if (args.action === "time_stop") {
+        stops.push(args.visible_tab);
+        online = { ...online, total: 3754, today: 42, week: 3700 };
+      }
+      if (args.action === "time_pause") online = { ...online, enabled: false };
+      if (args.action === "time_clear") online = { enabled: false, total: 0, today: 0, week: 0 };
+      return {
+        content: [],
+        _meta: {
+          viewer_id: live.data.viewer_id,
+          devices: [{ id: "mac", current: true, platform: "macOS" }],
+          online,
+        },
+      };
+    },
+    { viewport: { width: 340, height: 582 }, colorScheme: "dark" },
+  );
+  const until = async (test) => {
+    const end = Date.now() + 2500;
+    while (!test() && Date.now() < end) await page.waitForTimeout(30);
+    assert.ok(test());
+  };
+  await button("我的设备").click();
+  await frame.getByRole("button", { name: /看板在线时长.*未开启/ }).click();
+  await frame.getByText(/多个窗口同时打开只算一次/).waitFor();
+  assert.equal(pulses.length, 0);
+  await button("开启统计").click();
+  await button("暂停统计").waitFor();
+  await until(() => pulses.length === 1);
+  assert.match(pulses[0], /^[0-9a-f]{32}$/);
+  for (let i = 0; i < 3; i++) await wake();
+  await embedded.evaluate(() =>
+    Object.defineProperty(document, "hidden", { configurable: true, value: true }),
+  );
+  await wake();
+  await until(() => stops.length === 1);
+  await wake();
+  assert.deepEqual(pulses, stops);
+  await embedded.evaluate(() => {
+    delete document.hidden;
+  });
+  await wake();
+  await until(() => pulses.length === 2);
+  assert.notEqual(pulses[0], pulses[1]);
+  await button("暂停统计").click();
+  await frame.getByText("1 小时 2 分", { exact: true }).waitFor();
+  await frame.getByText("42 秒", { exact: true }).waitFor();
+  await button("清除记录").click();
+  assert.equal(actions.includes("time_clear"), false);
+  await button("取消").click();
+  await button("清除记录").click();
+  await button("确认清除").click();
+  await button("开启统计").waitFor();
+  assert.equal(actions.filter((v) => v === "time_clear").length, 1);
+  assert.equal(await button("清除记录").count(), 0);
+  assert.ok(
+    await embedded.evaluate(() => {
+      const dialog = document.querySelector("dialog");
+      return dialog.scrollWidth <= dialog.clientWidth;
+    }),
+  );
+  await wake();
+  await button("关闭账号窗口").click();
+  assert.equal(pulses.length, 2);
+});

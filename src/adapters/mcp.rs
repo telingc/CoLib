@@ -552,15 +552,16 @@ fn list_tools(is_admin: bool) -> Vec<Value> {
         }),
         json!({
             "name":"app_sync","description":"Check the dashboard, graph, current member's inbox and focus for changes.",
-            "inputSchema":{"type":"object","properties":{"since":{"type":"object"},"inbox_cursor":{"type":"string"},"force":{"type":"boolean"}}},
+            "inputSchema":{"type":"object","properties":{"since":{"type":"object"},"inbox_cursor":{"type":"string"},"force":{"type":"boolean"},"visible_tab":{"type":"string","pattern":"^[a-f0-9]{32}$"}}},
             "_meta":{"ui":{"visibility":["app"]}}
         }),
         json!({
             "name":"app_devices","description":"Manage only the signed-in member's devices, or acknowledge the current release.",
             "inputSchema":{"type":"object","required":["action"],"properties":{
-                "action":{"type":"string","enum":["list","inspect","approve","rename","remove","seen"]},
+                "action":{"type":"string","enum":["list","inspect","approve","rename","remove","seen","time_enable","time_pause","time_clear","time_stop"]},
                 "code":{"type":"string"},"challenge":{"type":"string"},"id":{"type":"string"},
-                "name":{"type":"string"},"version":{"type":"string"}},"additionalProperties":false},
+                "name":{"type":"string"},"version":{"type":"string"},
+                "visible_tab":{"type":"string","pattern":"^[a-f0-9]{32}$"}},"additionalProperties":false},
             "_meta":{"ui":{"visibility":["app"]}}
         }),
         json!({
@@ -1531,6 +1532,12 @@ async fn call_tool(
                 }
             }))
         }
+        "app_devices" if args["action"] == "time_stop" => {
+            service
+                .db
+                .board_pulse(member, args["visible_tab"].as_str().unwrap_or(""), true)?;
+            Ok(json!({"content":[],"_meta":{"viewer_id":member.id}}))
+        }
         "app_devices" => Ok(json!({"content":[],"_meta":service.db.manage_devices(member,&args)?})),
         "app_invite" => {
             use crate::core::auth;
@@ -1639,7 +1646,17 @@ async fn call_tool(
             let focus = service.get_member_focus(&member.id)?;
             let mut data =
                 json!({"revision":rev,"inbox":inbox,"focus":focus,"viewer_id":member.id});
-            data["release"] = service.db.release_status(member)?;
+            let (release, tracking) = service.db.panel_status(member)?;
+            data["release"] = release;
+            if tracking {
+                data["time_enabled"] = json!(true);
+                // An optional counter should never interrupt dashboard refresh.
+                if let Some(tab) = args["visible_tab"].as_str() {
+                    if service.db.board_pulse(member, tab, false).is_err() {
+                        data["time_paused"] = json!(true);
+                    }
+                }
+            }
             let current = member.client_version.as_deref().unwrap_or("0.0.0");
             let numbers = |s: &str| {
                 s.split('.')

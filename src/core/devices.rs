@@ -172,6 +172,9 @@ impl Db {
         let now = Utc::now().timestamp();
         match field("action") {
             "list" => {}
+            action @ ("time_enable" | "time_pause" | "time_clear") => {
+                super::online::change(&tx, &member.id, action)?;
+            }
             "inspect" => {
                 let code = normalize_code(field("code"))?;
                 let item=tx.query_row("SELECT platform,expires,challenge FROM device_requests
@@ -255,22 +258,25 @@ impl Db {
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
+        let online = super::online::summary(&tx, &member.id, now)?;
         tx.commit()?;
-        Ok(json!({"viewer_id":member.id,"devices":devices}))
+        Ok(json!({"viewer_id":member.id,"devices":devices,"online":online}))
     }
 
-    pub fn release_status(&self, member: &MemberRecord) -> Result<Value> {
+    pub fn panel_status(&self, member: &MemberRecord) -> Result<(Value, bool)> {
         let conn = self.conn.lock().unwrap();
         let version = env!("CARGO_PKG_VERSION");
         let mut stmt=conn.prepare_cached("SELECT NOT EXISTS(SELECT 1 FROM release_seen WHERE member_id=?1 AND version=?2),
-           EXISTS(SELECT 1 FROM member_devices WHERE member_id=?1 AND digest=?3 AND announced IS NOT NULL AND announced<>?4)")?;
-        let (fresh, upgraded): (bool, bool) = stmt.query_row(
+           EXISTS(SELECT 1 FROM member_devices WHERE member_id=?1 AND digest=?3 AND announced IS NOT NULL AND announced<>?4),
+           EXISTS(SELECT 1 FROM online_opt_in WHERE member_id=?1)")?;
+        let (fresh, upgraded, tracking): (bool, bool, bool) = stmt.query_row(
             params![member.id, version, member.token_hash, crate::CLIENT_VERSION],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        Ok(
+        Ok((
             json!({"version":version, "unseen":fresh,"client":member.client_version,
             "updated":upgraded && member.client_version.as_deref()==Some(crate::CLIENT_VERSION)}),
-        )
+            tracking,
+        ))
     }
 }

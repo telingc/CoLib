@@ -409,6 +409,86 @@ class Invitations(unittest.TestCase):
         finally:
             db.close()
 
+    def test_visible_time_opt_in_is_private_and_never_updates_the_board(self):
+        token = self.add("online_test")
+        other = self.add("unrelated_admin", "--admin")
+        tab = secrets.token_hex(16)
+        def poll():
+            reply,_ = self.call("/mcp", {"jsonrpc":"2.0","id":8,"method":"tools/call",
+                "params":{"name":"app_sync","arguments":{"visible_tab":tab}}}, Authorization="Bearer " + token)
+            return json.loads(reply)["result"]["structuredContent"]
+        initial = poll()
+        self.assertNotIn("time_enabled",initial)
+        self.assertFalse(self.devices(token)["online"]["enabled"])
+        self.devices(token,"time_enable")
+        live = poll()
+        self.assertTrue(live["time_enabled"])
+        self.assertNotIn("time_paused",live)
+        self.assertNotIn("online",live)
+        self.assertNotIn("last_at",live)
+        self.assertNotIn(tab,str(live))
+        self.devices(token,"time_stop",visible_tab="not-a-tab",ok=False)
+        self.assertFalse(self.devices(other, member_id="online_test")["online"]["enabled"])
+        time.sleep(1.05)
+        self.devices(token,"time_stop",visible_tab=tab)
+        recorded = self.devices(token,"time_pause")["online"]
+        self.assertGreaterEqual(recorded["total"],1)
+        self.assertFalse(recorded["enabled"])
+        self.assertEqual(self.devices(other)["online"]["total"],0)
+        self.assertEqual(self.devices(token,"time_clear")["online"]["total"],0)
+        final = poll()
+        self.assertNotIn("time_enabled",final)
+        self.assertEqual(initial["revision"],final["revision"])
+
+    def test_bundled_import_script_recovers_real_receipt_and_submits_one_revision(self):
+        token = self.add("import_test")
+        def call(name, arguments):
+            reply,_ = self.call("/mcp", {"jsonrpc":"2.0", "id":88,"method":"tools/call",
+                "params":{"name":name,"arguments":arguments}},Authorization="Bearer " + token)
+            result = json.loads(reply)["result"]
+            self.assertNotIn("isError",result)
+            return result["structuredContent"]
+        scope = call("locate", {"view":"guide","section":"upload"})["import_scope"]
+        with TemporaryDirectory() as lab:
+            base = Path(lab)
+            notes = base / "笔记"
+            notes.mkdir()
+            original = notes / "2020-02-29-轨道.md"
+            original.write_text("# 轨道\n\n第一版。\n",encoding="utf-8")
+            kit = ZipFile(BytesIO(self.call("/install/CoLib.zip")[0]))
+            program = base / "inspect-notes.py"
+            program.write_text(json.loads(kit.read("client.json"))["skill"]["scripts/inspect-notes.py"],encoding="utf-8")
+            def local(*args):
+                return json.loads(subprocess.check_output([sys.executable,"-I","-B",program,notes,
+                    "--state-dir",base / "local","--scope",scope,*args],env=self.env))
+            plan = local("--init","--plan")["plan"][0]
+            request = local("--begin",plan["path"],"--sha256",plan["sha256"])
+            self.assertEqual(request["state"],"prepared")
+            payload = {"request_id":request["request_id"],"raw":{"title":"orbit",
+                       "note_date":request["note_date"],"content":original.read_text("utf8")}}
+            call("commit",payload)
+            interrupted = local("--plan")["plan"][0]["import"]
+            self.assertEqual(interrupted["state"],"pending")
+            reply = call("locate",{"view":"receipt","request_id":interrupted["request_id"]})["receipt"]
+            local("--finish",interrupted["request_id"],"--raw-path",reply["raw_path"],
+                  "--commit-hash",reply["commit_hash"])
+            self.assertEqual(local("--plan")["progress"],{"saved":1})
+            original.write_text("# 轨道\n\n第二版。\n",encoding="utf-8")
+            edited = local("--plan")["plan"][0]
+            self.assertEqual(edited["import"]["state"],"changed")
+            parent = edited["import"]["raw_path"]
+            second = local("--begin",edited["path"],"--sha256",edited["sha256"],"--revision-of",parent)
+            new = call("commit",{"request_id":second["request_id"],"raw":{"title":"orbit",
+                         "revision_of":second["revision_of"],"content":original.read_text("utf8")}})
+            self.assertEqual(new["raw_revision"]["number"],2)
+            local("--finish",second["request_id"],"--raw-path",new["raw_path"])
+            self.assertEqual(local("--plan")["progress"],{"saved":1})
+            check = call("read",{"targets":[parent,new["raw_path"]],"pin_to_panel":False})["items"]
+            self.assertIn("第一版",check[0]["markdown"])
+            self.assertIn("第二版",check[1]["markdown"])
+            self.assertEqual(check[0]["latest_raw"],new["raw_path"])
+            self.assertEqual(new["note_date"],"2020-02-29")
+
     def test_scoped_live_guides_and_version_hints(self):
         token=self.add("guide_user")
         def tool(name,args,version=None):
@@ -419,7 +499,7 @@ class Invitations(unittest.TestCase):
                 "params":{"name":name,"arguments":args}},**headers)
             return json.loads(reply)["result"]
 
-        for section in ("overview","init","constitution","query","upload","bounty"):
+        for section in ("overview","init","constitution","query","upload","handwriting","bounty"):
             info=tool("locate",{"view":"guide","section":section})
             self.assertEqual(info["structuredContent"]["section"],section)
             self.assertTrue(info["content"][0]["text"])

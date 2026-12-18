@@ -22,6 +22,8 @@ export interface Notice {
 }
 type Inbox = { cursor: string; unread: number; items: Notice[] };
 interface Changes {
+  time_enabled?: boolean;
+  time_paused?: boolean;
   release?: { version: string; unseen: boolean; client?: string; updated: boolean };
   client_update?: { version: string; url: string };
   viewer_id: string;
@@ -45,6 +47,8 @@ export function useBoardSync(
   const navigate = useRef(onFocus);
   const [inbox, setInbox] = useState(empty);
   const [offline, setOffline] = useState(false);
+  const [counterPaused, setCounterPaused] = useState(false);
+  const setTracking = useRef<(value: boolean) => void>(() => {});
   const [busy, setBusy] = useState(false);
   const [update, setUpdate] = useState<Changes["client_update"]>();
   const [releaseInfo, setRelease] = useState<Changes["release"]>();
@@ -78,6 +82,32 @@ export function useBoardSync(
       failures = 0;
     let queued: boolean | undefined;
     let timer: number | undefined;
+    let tracking = false;
+    let tab: string | undefined;
+    let pulseAt = 0;
+    // Piggyback on the regular poll every ~15 seconds. A new, unlinked
+    // random ID starts on each visible interval, even after an offline gap.
+    const sample = () => {
+      if (!tracking || (tab && performance.now() < pulseAt)) return;
+      if (!tab)
+        tab = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+          b.toString(16).padStart(2, "0"),
+        ).join("");
+      pulseAt = performance.now() + 15000;
+      return tab;
+    };
+    const leave = () => {
+      const last = tab;
+      tab = undefined;
+      if (!tracking || !last) return;
+      // Closing a host may drop the last event. Never extrapolate after it.
+      void client.current
+        ?.callServerTool(
+          { name: "app_devices", arguments: { action: "time_stop", visible_tab: last } },
+          { timeout: 3000 },
+        )
+        .catch(() => {});
+    };
     const poll = async (manual = false) => {
       const app = client.current;
       if (!app || disposed || document.hidden) return;
@@ -90,6 +120,7 @@ export function useBoardSync(
       if (manual) setBusy(true);
       const initial = current.current;
       const inboxAtStart = inboxRef.current;
+      const visibleTab = sample();
       try {
         const result = await app.callServerTool(
           {
@@ -98,6 +129,7 @@ export function useBoardSync(
               since: initial?.revision,
               inbox_cursor: inboxAtStart.cursor,
               force: manual,
+              ...(visibleTab && { visible_tab: visibleTab }),
             },
           },
           { timeout: 12000 },
@@ -113,6 +145,9 @@ export function useBoardSync(
           throw new Error("无法确认同步状态");
         }
         failures = 0;
+        tracking = Boolean(delta.time_enabled);
+        if (!tracking) tab = undefined;
+        if (visibleTab || !tracking) setCounterPaused(Boolean(delta.time_paused));
         const release = delta.client_update;
         const info = delta.release;
         setRelease((prev) =>
@@ -152,6 +187,7 @@ export function useBoardSync(
         if (!document.hidden && !replaced) navigate.current(delta.focus ?? null);
       } catch {
         failures++;
+        tab = undefined;
         if (!disposed && (manual || failures > 1)) setOffline(true);
       } finally {
         pending = false;
@@ -168,15 +204,30 @@ export function useBoardSync(
       }
     };
     check.current = poll;
+    setTracking.current = (value) => {
+      tracking = value;
+      tab = undefined;
+      setCounterPaused(false);
+      if (value) void poll();
+    };
     const wake = () => {
       window.clearTimeout(timer);
       if (!document.hidden) void poll();
+      else leave();
     };
     const abort = new AbortController();
     for (const event of ["focus", "pageshow", "online"]) {
       window.addEventListener(event, wake, { signal: abort.signal });
     }
     document.addEventListener("visibilitychange", wake, { signal: abort.signal });
+    window.addEventListener("pagehide", leave, { signal: abort.signal });
+    window.addEventListener(
+      "offline",
+      () => {
+        tab = undefined;
+      },
+      { signal: abort.signal },
+    );
     window.addEventListener("colib-written", wake, { signal: abort.signal });
     wake();
     return () => {
@@ -184,6 +235,7 @@ export function useBoardSync(
       abort.abort();
       window.clearTimeout(timer);
       check.current = () => {};
+      setTracking.current = () => {};
     };
   }, [client, enabled, viewer, setBoard, saveInbox]);
 
@@ -209,6 +261,8 @@ export function useBoardSync(
   return {
     inbox,
     release: releaseInfo,
+    counterPaused,
+    trackTime: (value: boolean) => setTracking.current(value),
     busy,
     offline,
     refresh: () => check.current(true),

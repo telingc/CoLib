@@ -7,6 +7,7 @@ pub mod git;
 pub mod live;
 pub mod lookup;
 pub mod members;
+mod online;
 pub mod pdf;
 mod receipts;
 mod revisions;
