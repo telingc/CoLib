@@ -795,6 +795,58 @@ test("Fullscreen fills the host, resizes both columns and keeps the sidebar comp
   assert.equal(await frame.locator("html").evaluate((el) => el.scrollWidth), 380);
 });
 
+test("Fullscreen collections keep the graph, scroll position and activity card stationary", async (t) => {
+  const model = {
+    ...tickets(),
+    graph: mapFixture(180).graph,
+    bounties: Array.from({ length: 7 }, (_, i) => ({ ...sharedBounty, id: "Q-" + i })),
+    books: Array.from({ length: 36 }, (_, i) => ({ ...data.books[0], id: "vol-" + i })),
+  };
+  const { frame, page, button } = await workspace(t, model, () => null, {
+    reducedMotion: "no-preference",
+  });
+  const geometry = () =>
+    frame.locator(".global-grid").evaluate(async (grid) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const bounds = (selector) => {
+        const { x, y, width, height } = grid.querySelector(selector).getBoundingClientRect();
+        return [x, y, width, height];
+      };
+      return {
+        graph: bounds(".graph-card"),
+        scroll: grid.querySelector(".graph-canvas").scrollTop,
+        activity: bounds(".study-card"),
+      };
+    });
+  for (const [width, height] of [
+    [1024, 700],
+    [1280, 800],
+    [1536, 864],
+    [1920, 1080],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await button("更多书籍").waitFor();
+    await frame.locator(".graph-canvas").evaluate((el) => {
+      el.scrollTop = 312;
+    });
+    const home = await geometry();
+    assert.ok(home.scroll > 0);
+    for (const [mode, open, back] of [
+      ["bounties", "更多悬赏", "返回"],
+      ["library", "更多书籍", "返回看板"],
+    ]) {
+      await button(open).click();
+      const pane = frame.locator(`[data-collection-pane="${mode}"]`);
+      await pane.waitFor();
+      assert.deepEqual(await geometry(), home, `${width}px → ${mode}`);
+      assert.equal(await pane.evaluate((el) => el.scrollWidth - el.clientWidth), 0);
+      await pane.getByRole("button", { name: back, exact: true }).click();
+      await button("更多书籍").waitFor();
+      assert.deepEqual(await geometry(), home, `${width}px ← ${mode}`);
+    }
+  }
+});
+
 test("A tall display never exposes missing rows when the graph window resizes", async (t) => {
   const { frame, page } = await workspace(t, mapFixture(500), () => null);
   const graph = frame.locator(".graph-canvas");
@@ -2371,10 +2423,13 @@ test("The reader keeps all edges fixed and retains three independent positions w
       return ["h1", "[role=tablist]", ".note-paper", ".note-body"].map(box);
     });
   const body = frame.locator(".note-body:visible");
+  const shelfWidth = await frame
+    .locator(".board-side")
+    .evaluate((el) => el.getBoundingClientRect().width);
   await button("概念 · 电势").click();
   await version("润色笔记").waitFor();
   const start = await pixels();
-  assert.ok(start[2][2] > 1360 * 0.47 && start[2][2] < 1360 / 2);
+  assert.ok(Math.abs(start[2][2] - shelfWidth) < 3);
   assert.ok(start[2][1] + start[2][3] >= 900 - 96);
   assert.equal(await frame.getByText(/概念 · \d+ 缺口|^关联$/).count(), 0);
   assert.equal(await frame.getByRole("tab", { name: "并排对照" }).count(), 0);
@@ -3797,7 +3852,7 @@ test("The full catalogue clips only its outer frame and keeps adjacent hits flus
     t,
     { ...data, books },
     () => null,
-    { viewport: { width: 1330, height: 924 }, deviceScaleFactor: 1.25 },
+    { viewport: { width: 1728, height: 924 }, deviceScaleFactor: 1.25 },
   );
   await button("更多书籍").click();
   const list = frame.locator(".library-full .volume-list");
@@ -3853,9 +3908,10 @@ test("The full catalogue clips only its outer frame and keeps adjacent hits flus
   await verify(7, 2);
   await frame.getByRole("group", { name: "资料分类" }).getByText("书籍", { exact: true }).click();
   await verify(6, 2);
-  await page.setViewportSize({ width: 1119, height: 900 });
+  // A wide host still has a narrow catalogue when the graph shares the screen.
+  await page.setViewportSize({ width: 1330, height: 900 });
   await verify(6, 1);
-  await page.setViewportSize({ width: 1120, height: 900 });
+  await page.setViewportSize({ width: 1920, height: 900 });
   await verify(6, 2);
   await frame.getByLabel("查找馆藏").fill("教材 2");
   await verify(1, 2);

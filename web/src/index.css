@@ -244,13 +244,11 @@ summary.callout-label {cursor:pointer;}
     --board-pad: clamp(16px, 1.35vw, 24px);
     padding: var(--board-pad);
   }
+  /* Keep the graph and heatmap anchored when the right pane changes. */
   .global-grid {
     min-height: calc(100dvh - 2 * var(--board-pad));
     grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
     gap: var(--board-pad);
-  }
-  .global-grid[data-reading] {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .board-primary, .board-side {
     min-height: 0;

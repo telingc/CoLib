@@ -38,7 +38,10 @@
 .volume-entry + .volume-entry {
   border-top: 1px solid var(--surface-border);
 }
-@media (min-width: 1120px) {
+.library-full {
+  container: catalogue / inline-size;
+}
+@container catalogue (min-width: 620px) {
   .library-full .volume-list {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

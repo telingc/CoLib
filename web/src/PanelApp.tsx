@@ -1509,7 +1509,7 @@ export function PanelApp() {
             </p>
           )}
           {isGlobal ? (
-            <div className="global-grid" data-reading={reader || collection ? "" : undefined} data-collection={collection && !reader ? activeMode : undefined}>
+            <div className="global-grid" data-collection={collection && !reader ? activeMode : undefined}>
               <div className={cn("board-primary min-w-0", (reader || collection) && "hidden lg:flex")}>
                 {graph}
                 {activity}
