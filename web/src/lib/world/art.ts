@@ -13,6 +13,31 @@ interface Sprite {
 
 export type Art = Partial<Record<string, Sprite>>;
 
+// Filtering the destination canvas for every tree also filters its shadow
+// and may allocate an intermediate surface as large as the entire strip.
+// Tint only the small atlas frames, once per decoration and rendered size.
+const nightFrames = new WeakMap<Sprite, Map<string, HTMLCanvasElement>>();
+export function nightFrame(sprite: Sprite, w: number, h: number) {
+  let sizes = nightFrames.get(sprite);
+  if (!sizes) {
+    sizes = new Map();
+    nightFrames.set(sprite, sizes);
+  }
+  const size = w + "x" + h;
+  let tile = sizes.get(size);
+  if (!tile) {
+    tile = document.createElement("canvas");
+    tile.width = w;
+    tile.height = h;
+    const brush = tile.getContext("2d", { willReadFrequently: true })!;
+    brush.imageSmoothingEnabled = false;
+    brush.filter = "brightness(.74) saturate(.85) hue-rotate(14deg)";
+    sprite.draw(brush, 0, 0, w, h);
+    sizes.set(size, tile);
+  }
+  return tile;
+}
+
 let ready: Art | undefined;
 let loaded: Promise<Art> | undefined;
 export const readyArt = () => ready;

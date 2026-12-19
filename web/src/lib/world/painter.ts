@@ -1,7 +1,7 @@
-import { type GraphLayout, type GraphRoute, type PositionedNode } from "../graphLayout";
+import { type GraphLayout, type PositionedNode } from "../graphLayout";
 import { building, type Art } from "./art";
 import { inView, type Camera, type Size, type Point } from "./camera";
-import { roadNetwork } from "./network";
+import { roadNetwork, type Road } from "./network";
 import { paintJunction, roadPainter } from "./roads";
 import { ROAD_PAD } from "./trails";
 import { createTerrain, ocean } from "./terrain";
@@ -113,7 +113,7 @@ function createPainter(layout: GraphLayout, dark: boolean, art: Art) {
     ctx.fillRect(left, top, w, h);
     terrain.draw(ctx, top, bottom);
     snapshots.set(canvas, { ...frame, left, top });
-    const ordinary: { route: GraphRoute; alpha: number }[] = [];
+    const ordinary: { route: Road; alpha: number }[] = [];
     const active: typeof ordinary = [];
     const highlighted = focus && network.active(focus, detail);
     const gates = new Map<Point, { count: number; alpha: number; active: boolean }>();
@@ -130,14 +130,15 @@ function createPainter(layout: GraphLayout, dark: boolean, art: Art) {
       const onRoute = !!highlighted && highlighted.has(road);
       const muted =
         member &&
-        !from.node.contributors.includes(member) &&
-        !to.node.contributors.includes(member);
+        (road.members
+          ? !road.members.has(member)
+          : !from.node.contributors.includes(member) && !to.node.contributors.includes(member));
       const alpha = onRoute ? 1 : muted ? 0.26 : focus ? 0.39 : road.shortcut ? 0.8 : 1;
       (onRoute ? active : ordinary).push({ route: road, alpha });
       if (road.segment) {
         const { start, end, spur } = road.segment;
-        if (!spur) join(start, alpha, onRoute);
-        join(end, alpha, onRoute);
+        if (!spur) join(terrain.trails.junction(start), alpha, onRoute);
+        join(terrain.trails.junction(end), alpha, onRoute);
       }
     }
     ctx.globalAlpha = 1;

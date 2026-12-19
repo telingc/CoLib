@@ -1,6 +1,6 @@
 import { GRAPH_TOP, GRAPH_WIDTH, type GraphLayout } from "../graphLayout";
 import { roadNetwork } from "./network";
-import { seed, type Art } from "./art";
+import { nightFrame, seed, type Art } from "./art";
 import { paintScenery } from "./scenery";
 import { createTrails, ROAD_PAD, Surface, type Survey } from "./trails";
 
@@ -528,7 +528,6 @@ function makeBand(
   });
   // The base of every object is sampled in world space, including a margin
   // above and below the band. A tree crossing a seam is identical on both sides.
-  if (dark) ctx.filter = "brightness(.74) saturate(.85) hue-rotate(14deg)";
   for (let j = Math.floor((top - 8) / 11); j * 11 < top + BAND + 34; j++) {
     for (let i = 0; i < width - 14; i += 14) {
       const x = LEFT + i + Math.floor(random(i + 33, j) * 13);
@@ -572,11 +571,13 @@ function makeBand(
       if (!sprite) continue;
       const w = Math.round((size * sprite.width) / sprite.height);
       if (h >= 0.22) {
-        ctx.fillStyle = dark ? "#10274368" : "#30543445";
+        ctx.fillStyle = dark ? "#141b2f68" : "#30543445";
         ctx.fillRect(x - Math.floor(w / 2), y - 2, w, 3);
         ctx.fillRect(x - Math.floor(w / 3), y + 1, Math.floor(w * 0.75), 1);
       }
-      sprite.draw(ctx, x - Math.round(w / 2), y - Math.round(size), w, Math.round(size));
+      const left = x - Math.round(w / 2);
+      if (dark) ctx.drawImage(nightFrame(sprite, w, size), left, y - size);
+      else sprite.draw(ctx, left, y - size, w, size);
     }
   }
   return { strip, surfaces };

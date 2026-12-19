@@ -207,6 +207,12 @@ test(
       "dark",
     );
     await button("我的笔记").click();
+    await button("待确认").waitFor();
+    assert.equal(await button("本机").count(), 0);
+    await frame.getByLabel("更多笔记").click();
+    assert.equal(await button("继续选稿").count(), 0);
+    assert.equal(await button("已略过").count(), 0);
+    await frame.getByLabel("更多笔记").click();
     await button("上传笔记").click();
     await frame.getByLabel("选择原稿文件").setInputFiles({
       name: "2025-10-21-mirror.md",

@@ -10,7 +10,6 @@ import {
   Pause,
   Play,
   RotateCcw,
-  Settings2,
   Undo2,
   X,
 } from "lucide-react";
@@ -229,8 +228,11 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
   );
 
   const tracking = batch?.rows.some((r) => r.state === "working" || r.state === "queued");
+  const rows = batch?.rows ?? [];
+  const todo = rows.filter((r) => selectable(r) && !r.ranked && !r.ignored).length;
+  const screening = todo > 0;
   useEffect(() => {
-    if (!mine && !tracking) return;
+    if (!mine && !tracking && !screening) return;
     let active = true;
     let timer = 0;
     // Re-evaluate the timer as soon as a queue starts. The worker reports
@@ -265,7 +267,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", run);
     };
-  }, [sync, mine, tracking]);
+  }, [sync, mine, tracking, screening]);
   // The same private review component is used by both MCP entry points.
   const localReview: Call = useCallback(
     async <T,>(review: Record<string, unknown>) => {
@@ -328,8 +330,6 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
       running.current = false;
     }
   }
-  const rows = batch?.rows ?? [];
-  const todo = rows.filter((r) => selectable(r) && !r.ranked && !r.ignored).length;
   useEffect(() => {
     setResumeScreening(false);
     if (!todo || offline) return;
@@ -365,14 +365,20 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
   const selectRange = (changes: { id: string; checked: boolean }[]) =>
     choose(changes.map((c) => ({ ...c, ignored: false })));
   const checkbox = useRangeSelection(choices, selectRange);
-  const focused = shown.find((r) => r.id === detail) ?? shown[0];
+  // A row can move to the private review list while the member is reading.
+  // Keep that preview open, without listing the same note in both places.
+  const pinned = detail ? ready.find((r) => r.id === detail) : undefined;
+  const focused = pinned ?? shown.find((r) => r.id === detail) ?? shown[0];
   const id = focused?.id;
+  const previewId =
+    mine && (detail || !window.matchMedia("(max-width:759px)").matches) ? id : undefined;
   const latestReady = ready.map((r) => r.draft).join(",");
   useEffect(() => {
     if (!offline && latestReady) refresh((v) => v + 1);
   }, [offline, latestReady]);
   useEffect(() => {
-    if (!id || !mine || (!detail && window.matchMedia("(max-width:759px)").matches)) return;
+    if (!previewId) return;
+    const id = previewId;
     let active = true;
     void call<{ text: string }>({ action: "preview", id })
       .then(({ text }) => {
@@ -384,7 +390,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
     return () => {
       active = false;
     };
-  }, [id, detail, call, mine, batch?.scan]);
+  }, [previewId, call, batch?.scan]);
 
   if (!batch)
     return (
@@ -519,20 +525,6 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
       )}
     </>
   );
-  const toolbar = (
-    <Button
-      size="icon-sm"
-      variant="ghost"
-      aria-label="筛选偏好"
-      title="筛选偏好"
-      onClick={() => {
-        setPrefs(batch.prefs);
-        setModal("prefs");
-      }}
-    >
-      <Settings2 />
-    </Button>
-  );
   const list = (
     <>
       <div className="wb-source">
@@ -601,9 +593,6 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
           <p className="nb-empty">{query ? "没有匹配的笔记" : "暂无" + groups[current] + "笔记"}</p>
         )}
       </div>
-      {shown.length === 0 && !query && current === "pick" && ready.length > 0 && (
-        <small className="nb-muted">整理完成，请到「待确认」核对原稿与 Wiki。</small>
-      )}
     </>
   );
   const task = active && (
@@ -703,8 +692,14 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
                 "默认今天"
               ) : focused.manual_date && selectable(focused) ? (
                 <button onClick={() => choose([{ id: focused.id, date: "" }])}>恢复默认</button>
+              ) : focused.source === "path" ? (
+                "来自文件路径"
+              ) : focused.source?.startsWith("yaml.") ? (
+                "来自笔记属性"
+              ) : focused.source?.startsWith("body.") ? (
+                "来自正文"
               ) : (
-                focused.source || ""
+                ""
               )}
               {focused.hint && (
                 <button
@@ -718,7 +713,13 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
               )}
             </div>
           </div>
-          <div className="nb-body" key={focused.id}>
+          <div
+            className="nb-body"
+            key={focused.id}
+            onScroll={(event) => {
+              if (!detail && event.currentTarget.scrollTop > 0) setDetail(focused.id);
+            }}
+          >
             {focused.reason && <p className="nb-reason">{focused.reason}</p>}
             {focused.error && (
               <p role="alert" className="nb-error">
@@ -734,7 +735,11 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
             )}
           </div>
           <div className="nb-actions">
-            {selectable(focused) ? (
+            {pinned ? (
+              <Button size="sm" variant="outline" onClick={() => setDetail(undefined)}>
+                完成阅读
+              </Button>
+            ) : selectable(focused) ? (
               <>
                 <Button
                   size="sm"
@@ -825,6 +830,18 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
         count: counts.pick + queue.length,
         skipCount: counts.skip,
         ready: ready.length,
+        unfinished: queue.length > 0 || todo > 0,
+        hasSelection: rows.some((r) => selectable(r) && r.checked),
+        hold: !!(
+          modal ||
+          busy ||
+          saving ||
+          checking ||
+          connection ||
+          problem ||
+          (detail && focused?.id === detail) ||
+          (query && counts.pick)
+        ),
         detailOpen: !!detail && !!focused,
         query,
         search: (value) => {
@@ -839,13 +856,15 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
           }
           setFilter(skip ? "skip" : "pick");
           setMine(true);
-          void sync(true);
         },
         leave: () => {
           setMine(false);
           refresh((v) => v + 1);
         },
-        toolbar,
+        preferences: () => {
+          setPrefs(batch.prefs);
+          setModal("prefs");
+        },
         alert,
         list,
         preview: previewPane,

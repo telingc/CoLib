@@ -155,6 +155,92 @@ test("A small fork shares one hillside even when its houses are many rows apart"
   }
 });
 
+test("A shared pass preserves each independent link, branch, member filter and gap", () => {
+  // There is no logical connection between these pairs, despite the long
+  // overlap in the centre. A second set of bridges is needed on the far bank.
+  const nodes = Array.from({ length: 74 }, (_, i) => ({
+    id: "p" + i,
+    label: "x" + i,
+    kind: i === 73 ? "gap" : "concept",
+    revision: 74 - i,
+    contributors: ["author-" + (i % 4)],
+  }));
+  const edges = Array.from({ length: 10 }, (_, i) => ({
+    source: "p" + (i % 2 ? i : 70 - i),
+    target: "p" + (i % 2 ? 70 - i : i),
+    kind: i === 1 ? "section" : "wikilink",
+  }));
+  edges.push({ source: "p55", target: "p73", kind: "gap" });
+  const graph = { nodes, edges };
+  const copy = structuredClone(graph);
+  for (const compact of [true, false]) {
+    const layout = layoutGraph(graph, compact);
+    const network = roadNetwork(layout);
+    const center = layout.rows[35].y;
+    const survey = (_, y) => (Math.abs(y - center) < 7 ? Surface.Face : Surface.Plain);
+    const trails = createTrails(layout, survey);
+    const middle = network.visible(center - 40, center + 40);
+    assert.ok(middle.length <= 4 && middle.some((r) => r.role === "trunk"));
+    for (const r of middle) {
+      const path = trails(r, center - 40, center + 40).flatMap((part) => part.points);
+      const { material } = roadProfile(path, r.kind, survey);
+      const starts = material.filter((v, i) => v === Surface.Face && material[i - 1] !== v);
+      assert.equal(starts.length, 1);
+    }
+    const physical = network.visible(-50, layout.svgHeight + 50);
+    assert.equal(physical.filter((r) => r.kind === "gap").length, 1);
+    const sources = new Map();
+    for (const n of nodes) {
+      const endpoints = new Set();
+      for (const r of network.active(n.id)) {
+        assert(physical.includes(r));
+        if (r.role === "trunk") {
+          if (!sources.has(r)) sources.set(r, new Set());
+          for (const m of n.contributors) sources.get(r).add(m);
+        }
+        if (!r.segment || r.segment.spur) {
+          endpoints.add(r.from.node.id);
+          endpoints.add(r.to.node.id);
+        }
+      }
+      endpoints.delete(n.id);
+      assert.deepEqual(endpoints, new Set((layout.adjacency[n.id] ?? []).map((n) => n.other)));
+    }
+    for (const r of physical.filter((r) => r.role === "trunk")) {
+      assert.deepEqual(r.members, sources.get(r));
+      const path = trails(r, 0, layout.svgHeight);
+      assert.deepEqual(path[0].points[0], r.segment.start);
+      assert.deepEqual(path.at(-1).points.at(-1), r.segment.end);
+      for (let i = 1; i < path.length; i++) {
+        assert.deepEqual(path[i - 1].points.at(-1), path[i].points[0]);
+      }
+    }
+    assert.deepEqual(network.visible(center - 40, center + 40, false, "p0"), middle);
+  }
+  assert.deepEqual(graph, copy);
+});
+
+test("Every arm of a fork finds the same dry landing regardless of which one loads first", () => {
+  const { layout, route } = fixture();
+  const end = { x: 215, y: 70, junction: true };
+  const roads = [route.from, route.to].map((node) => ({
+    ...route,
+    from: node,
+    to: node,
+    role: "access",
+    segment: { start: { x: node.x, y: node.y + 10 }, end, spur: true },
+  }));
+  const survey = (x) => (Math.abs(x - end.x) < 5 ? Surface.Face : Surface.Plain);
+  for (const order of [roads, [...roads].reverse()]) {
+    const plan = createTrails(layout, survey);
+    const exits = order.map((r) => plan(r, 0, 200)[0].points.at(-1));
+    assert.equal(exits[0], exits[1]);
+    assert.equal(plan.junction(end), exits[0]);
+    assert.equal(survey(exits[0].x), Surface.Plain);
+  }
+  assert.deepEqual(end, { x: 215, y: 70, junction: true });
+});
+
 test("A thousand-spoke hub keeps a bounded number of visible shared segments", () => {
   const nodes = Array.from({ length: 1001 }, (_, i) => ({
     id: "n" + i,
@@ -319,6 +405,8 @@ test("The road brush distinguishes plain, stairs, dry beach and continuous water
     assert.ok(bridgeEnds[0].x < 126 && bridgeEnds.at(-1).x >= 188);
     const verge = roadProfile(line, kind, (_, y) => (y > 42 ? Surface.Water : Surface.Shore));
     assert.ok(verge.material.every((m) => m === Surface.Plain));
+    const ledge = roadProfile(line, kind, (_, y) => (y > 42 ? Surface.Face : Surface.Plain));
+    assert.ok(ledge.material.every((m) => m === Surface.Plain));
   }
 });
 

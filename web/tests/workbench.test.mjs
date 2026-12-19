@@ -44,6 +44,28 @@ test(
     const { frame, button, page } = host;
     await button("开始整理 1 篇").click();
     await button("暂停").waitFor();
+    // Other windows can be in the middle of a read or a manual entry
+    // while the same queue is being processed.
+    // Hold the next cloud list until the reader has actually left their
+    // preview. The local receipt may arrive first on a slow connection.
+    let hold = false, releaseList;
+    const waiting = new Promise((resolve) => { releaseList = resolve; });
+    t.after(() => releaseList());
+    const reader = await open(t, {
+      ...c,
+      tool: async (name, args) => {
+        if (hold && args?.review?.action === "list") await waiting;
+        return c.tool(name, args);
+      },
+    }, 364, "dark");
+    await reader.frame.locator('button[aria-label="上传笔记"]:enabled').waitFor();
+    hold = true;
+    await reader.frame.locator(".wb-row button").filter({ hasText: "Orbit" }).click();
+    await reader.frame.locator(".nb-ink").waitFor();
+    const writer = await open(t, c, 1024);
+    await writer.button("上传笔记").click();
+    const input = writer.frame.locator("textarea.nb-textarea");
+    await input.fill("仍在输入的一句话。");
     const first = await c.agent("next");
     assert.equal(first.path, "2024-10-17-Orbit.md");
     const req = {
@@ -80,7 +102,20 @@ test(
     assert.equal((await notes("list")).pending.length, 1);
     assert(!JSON.stringify(full.request).includes(file));
     assert.equal((await c.agent("next")).state, "idle");
-    await button("待确认").click();
+    // The review list opens on completion, without a synthetic prompt or a click.
+    await frame.locator('.nb-filters button[aria-label="待确认"][aria-pressed="true"]').waitFor();
+    assert.equal(await button("本机").count(), 0);
+    assert.equal(host.ui.filter((m) => m.method === "ui/message").length, 1);
+    await reader.button("完成阅读").waitFor();
+    assert.match(await reader.frame.locator(".nb-ink").textContent(), /面积速度/);
+    assert.equal(await input.inputValue(), "仍在输入的一句话。");
+    assert(![...reader.ui, ...writer.ui].some((m) => m.method === "ui/message"));
+    await reader.button("完成阅读").click();
+    await reader.button("本机").waitFor({ state: "hidden" });
+    assert.equal(await reader.button("待确认").getAttribute("aria-pressed"), "true");
+    hold = false;
+    releaseList();
+    await reader.frame.locator(".nb-row").filter({ hasText: "轨道" }).waitFor();
     await frame.locator(".nb-row").filter({hasText:"轨道"}).click();
     await button("交给 Agent 修改").click();
     await button("保留原推导").click();
@@ -109,7 +144,7 @@ test(
     const receipt = await notes("status", { request_ids: [first.request] });
     assert.equal(receipt.statuses[first.request], "saved");
     assert.equal((await notes("list")).published.length, 1);
-    await button("本机").click();
+    assert.equal(await button("本机").count(), 0);
     await frame.locator(".wb-row").filter({hasText:"Orbit"}).waitFor({state:"hidden"});
     assert.equal(await frame.getByRole("heading",{name:"我的笔记"}).count(),1);
     assert.equal(scan(root, state).to_read, 0);
@@ -122,6 +157,34 @@ test(
     assert.equal((await c.agent("next")).state, "idle");
   },
 );
+
+test("An empty shortlist closes locally and skipped notes remain recoverable", async (t) => {
+  const { dir, state } = sandbox(t);
+  const lab = await laboratory();
+  t.after(lab.cleanup);
+  const token = lab.identity("conway");
+  await lab.start();
+  writeFileSync(join(state, "credentials.json"), JSON.stringify({ member_id: "conway", token, url: lab.host }));
+  const root = join(dir, "Notes");
+  mkdirSync(root);
+  writeFileSync(join(root, "Field.md"), "# 电场\n\n我发现这两种表示用了相同的对称性。");
+  const c = await client(t, state, scan(root, state).batch, false);
+  const host = await open(t, c, 1000);
+  const { frame, button, ui } = host;
+  await button("以后略过").click();
+  await frame.getByText(/本次没有待整理的笔记/).waitFor();
+  assert.equal(await button("本机").count(), 0);
+  await frame.getByLabel("更多笔记").click();
+  await button("筛选偏好").waitFor();
+  await button("已略过").click();
+  await button("撤销略过").click();
+  await button("本机").click();
+  await frame.locator(".wb-row").filter({ hasText: "Field" }).waitFor();
+  assert.equal((await c.agent("next")).state, "idle");
+  assert(!ui.some(m => m.method === "ui/message"));
+  assert(!host.calls.some(c => ["submit", "prepare", "publish"].includes(c.arguments.action)));
+  await noOverflow(host);
+});
 
 const script =
   process.env.COLIB_TEST_WORKBENCH ??
@@ -275,6 +338,17 @@ test("On-device notebook · progress, keyboard, manual dates, retry and resume w
   assert.equal((await c.agent("list")).remaining, 0);
   await frame.getByText("2 篇 · 仅本机可见").waitFor();
   assert.equal(await frame.locator(".wb-row input:checked").count(), 2);
+  await button("取消全选").click();
+  await button("开始整理").waitFor();
+  await button("已发布").click();
+  assert.equal(await button("本机").count(), 0);
+  await frame.getByLabel("更多笔记").click();
+  await button("继续选稿").click();
+  await frame.getByRole("checkbox", { name: "全选", exact: true }).click();
+  await button("开始整理 2 篇").waitFor();
+  await button("待确认").click();
+  await button("本机").click();
+  assert.equal(ui.filter((m) => m.method === "ui/message").length, 0);
   await button("改日期").click();
   const dialog = frame.getByRole("dialog", { name: "批量更改日期" });
   await dialog.getByLabel("批量学习日期").fill("2025-01-02");
@@ -285,6 +359,9 @@ test("On-device notebook · progress, keyboard, manual dates, retry and resume w
   assert(!JSON.stringify(ui).includes("Field.md"));
   await button("暂停").click();
   await button("继续").waitFor();
+  await button("待确认").click();
+  await button("本机").click();
+  assert.equal(ui.filter((m) => m.method === "ui/message").length, 1);
   assert.equal((await c.agent("next")).state, "paused");
   await button("继续").click();
   await button("暂停").waitFor();
@@ -293,6 +370,8 @@ test("On-device notebook · progress, keyboard, manual dates, retry and resume w
   assert.equal((await c.agent("next")).state, "busy");
   await c.agent("failed", { id: first.id, lease: first.lease, message: "可重试的异常" });
   await frame.getByText("可重试的异常", { exact: true }).waitFor();
+  await button("已发布").click();
+  await button("本机").click();
   await button("重新接手").click();
   await frame.getByText("可重试的异常", { exact: true }).waitFor({ state: "hidden" });
   const again = await c.agent("next");

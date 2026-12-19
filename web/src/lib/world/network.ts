@@ -1,11 +1,15 @@
 import type { GraphLayout, GraphRoute, PositionedNode } from "../graphLayout";
 import type { Point } from "./camera";
+import { shareCorridors } from "./corridors";
 
 // Only the pixel map has junctions. They are not graph nodes, and walking
 // past a door on a shared stretch does not mean the two Wikis are linked.
+export type Waypoint = Point & { junction?: boolean };
 export type Road = GraphRoute & {
-  segment?: { start: Point; end: Point; spur: boolean };
+  segment?: { start: Waypoint; end: Waypoint; spur: boolean };
   shortcut?: boolean;
+  role?: "trunk" | "access";
+  members?: Set<string>;
 };
 
 function components(count: number) {
@@ -157,12 +161,13 @@ function build(layout: GraphLayout) {
   }
   for (const link of links.values()) if (!spurs.has(link.from.row)) separate.push(link);
   separate.push(...spurs.values());
+  const corridors = shareCorridors(layout, separate);
 
   // A pan only visits nearby blocks. Very long links on sparse maps retain
   // the same focus-only behaviour as the graph, without indexing every row.
   const blocks = new Map<number, Road[]>();
   const long: Road[] = [];
-  for (const r of separate) {
+  for (const r of corridors.visible) {
     if (r.last - r.first > blockHeight) {
       long.push(r);
       continue;
@@ -228,8 +233,8 @@ function build(layout: GraphLayout) {
         }
       }
     }
-    cached = { id, detail, paths };
-    return paths;
+    cached = { id, detail, paths: corridors.expand(paths) };
+    return cached.paths;
   }
   return { visible, active };
 }

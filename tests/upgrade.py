@@ -1,6 +1,6 @@
 """Exercise the last two releases, rollback and re-upgrade against synthetic local data.
 
-    python tests/upgrade.py --previous path/to/0.7.3/colib --current target/release/colib
+    python tests/upgrade.py --previous path/to/0.7.4/colib --current target/release/colib
 
 The previous program only sees a disposable directory. The server is bound to
 loopback, auto-push is off and neither client installers nor GitHub are used.
@@ -84,7 +84,7 @@ class Upgrade(ServerCase):
         accepted = self.bounty(owner, bid, "accept", submission_id=sid)["bounty"]
         initial, initial_head = self.inventory(), self.head()
         self.start_server(self.current)
-        self.assertIn(self.version(),("0.7.1","0.7.2","0.7.3","0.7.4"))
+        self.assertIn(self.version(),("0.7.1","0.7.2","0.7.3","0.7.4","0.7.5"))
         current = self.version()
         self.assertNotEqual(current, previous)
         self.assertEqual(self.inventory(),initial)
@@ -140,7 +140,7 @@ class Upgrade(ServerCase):
         db.close()
 
     def test_devices_originals_receipts_and_bounty_decisions_survive_upgrade(self):
-        if self.version() in ("0.7.0","0.7.1","0.7.2","0.7.3"):
+        if self.version() in ("0.7.0","0.7.1","0.7.2","0.7.3","0.7.4"):
             return self.notebook_upgrade()
         self.assertEqual(self.version(), "0.6.9")
         owner = self.add("owner", "--admin")
@@ -184,7 +184,7 @@ class Upgrade(ServerCase):
         pending, old_review, body = reviewed("只完成了评阅的问题")
         before, initial_head = self.inventory(), self.head()
         self.start_server(self.current)
-        self.assertIn(self.version(), ("0.7.0","0.7.1","0.7.2","0.7.3","0.7.4"))
+        self.assertIn(self.version(), ("0.7.0","0.7.1","0.7.2","0.7.3","0.7.4","0.7.5"))
         for device in [win, mac]:
             self.authorized(device)
             devices = self.devices(device)

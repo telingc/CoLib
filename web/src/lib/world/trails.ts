@@ -1,5 +1,5 @@
 import { GRAPH_TOP, routeGuide, type GraphLayout } from "../graphLayout";
-import type { Road } from "./network";
+import type { Road, Waypoint } from "./network";
 import type { Point } from "./camera";
 
 // Align the search corridor with the graph. Each station can move sideways
@@ -28,10 +28,22 @@ export interface Trail {
 
 // Keep anchors in the same place regardless of which Wiki linked to which.
 // Roads meet at the front of buildings, curving around the lower one's roof.
-function approaches(route: Road) {
+function approaches(route: Road, resolve: (point: Waypoint) => Point) {
   if (route.segment) {
-    const { start, end, spur } = route.segment;
+    const { spur } = route.segment;
+    const start = resolve(route.segment.start),
+      end = resolve(route.segment.end);
     const span = end.y - start.y;
+    if (route.role === "access" && Math.abs(end.x - start.x) > 26) {
+      // Leave the door nearly level and meet the main path on a diagonal.
+      const dx = end.x - start.x;
+      return [
+        start,
+        { x: start.x + dx * 0.28, y: start.y + span * 0.08 },
+        { x: start.x + dx * 0.68, y: start.y + span * 0.48 },
+        end,
+      ];
+    }
     if (spur || span < 58 || Math.abs(start.x - end.x) > 48) return [start, end];
     // A low-amplitude bend along a lane keeps the path off the roof line.
     // Keep the same endpoints when the trail is split across two bands.
@@ -103,6 +115,7 @@ function plan(layout: GraphLayout, route: Road, guide: Point[], survey: Survey) 
     length.push(length[i - 1] + distance(guide[i - 1], guide[i]));
   }
   const total = length.at(-1)!;
+  if (!total) return [start, end];
   const count = Math.max(1, Math.ceil(total / STEP));
   const nx = (start.y - end.y) / distance(start, end);
   const ny = (end.x - start.x) / distance(start, end);
@@ -129,7 +142,13 @@ function plan(layout: GraphLayout, route: Road, guide: Point[], survey: Survey) 
       const k = i * stride + lane;
       const level = survey(x, y);
       levels[k] = level;
-      let cost = d * d * 0.0018;
+      let cost = d * d * 0.0017;
+      if (level !== Surface.Face && level !== Surface.Water) {
+        const left = survey(x - nx * 3, y - ny * 3);
+        const right = survey(x + nx * 3, y + ny * 3);
+        if (left === Surface.Face || right === Surface.Face) cost += 4;
+        else if (left !== right && Math.max(left, right) >= Surface.Plateau) cost += 2;
+      }
       if (level === Surface.Face) cost += 12;
       else if (level === Surface.Water) cost += 8;
       else if (level === Surface.Shore) cost += 1.6;
@@ -137,7 +156,9 @@ function plan(layout: GraphLayout, route: Road, guide: Point[], survey: Survey) 
       const house = layout.rows[Math.round((y - GRAPH_TOP) / layout.rowStep)];
       if (
         house &&
-        (route.segment ? !route.segment.spur : house !== route.from && house !== route.to) &&
+        (route.segment
+          ? !route.segment.spur || house !== route.from
+          : house !== route.from && house !== route.to) &&
         Math.abs(house.x - x) < (house.isHub ? 29 : 20) &&
         Math.abs(house.y - y) < 21
       ) {
@@ -194,8 +215,39 @@ function plan(layout: GraphLayout, route: Road, guide: Point[], survey: Survey) 
 }
 
 export function createTrails(layout: GraphLayout, survey: Survey) {
+  // Set each fork on a level patch once, before any of the incident paths
+  // are drawn. Use the immutable terrain survey, independent of pan order.
+  const forks = new WeakMap<Waypoint, Point>();
+  function junction(p: Waypoint): Point {
+    if (!p.junction) return p;
+    const cached = forks.get(p);
+    if (cached) return cached;
+    let best: Point = p,
+      cost = Infinity;
+    for (const dx of [0, -7, 7, -14, 14]) {
+      for (const dy of [0, -6, 6, -12, 12]) {
+        const x = p.x + dx,
+          y = p.y + dy;
+        const level = survey(x, y);
+        let score = dx * dx + dy * dy;
+        if (score >= cost) continue;
+        if (level === Surface.Face || level === Surface.Water) score += 2000;
+        for (const sign of [-1, 1]) {
+          if (survey(x + sign * 8, y) !== level) score += 360;
+          if (survey(x, y + sign * 8) !== level) score += 360;
+        }
+        if (score < cost) {
+          best = dx || dy ? { x, y } : p;
+          cost = score;
+        }
+      }
+      if (cost === 0) break;
+    }
+    forks.set(p, best);
+    return best;
+  }
   const cache = new Map<string, Trail>();
-  return (route: Road, top: number, bottom: number) => {
+  function trace(route: Road, top: number, bottom: number) {
     if (route.from.y > route.to.y) route = { ...route, from: route.to, to: route.from };
     const count = Math.max(1, Math.ceil((route.last - route.first) / 640));
     const step = (route.last - route.first) / count || 1;
@@ -204,10 +256,16 @@ export function createTrails(layout: GraphLayout, survey: Survey) {
     const last = Math.min(count - 1, Math.floor((bottom + ROAD_PAD - route.first) / step));
     let path: Point[] | undefined;
     for (let i = first; i <= last; i++) {
-      const key = (route.segment ? "r" : "g") + route.from.row + "/" + route.to.row + "/" + i;
+      // A single doorway can feed a corridor on either side of its column.
+      const prefix = route.role
+        ? route.role + route.segment!.end.x + "/"
+        : route.segment
+          ? "r"
+          : "g";
+      const key = prefix + route.from.row + "/" + route.to.row + "/" + i;
       let trail = cache.get(key);
       if (!trail) {
-        path ??= approaches(route);
+        path ??= approaches(route, junction);
         const low = route.first + i * step,
           high = low + step;
         const guide =
@@ -240,5 +298,6 @@ export function createTrails(layout: GraphLayout, survey: Survey) {
       trails.push(trail);
     }
     return trails;
-  };
+  }
+  return Object.assign(trace, { junction });
 }

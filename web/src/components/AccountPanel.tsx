@@ -8,7 +8,7 @@ import {
   ChevronRight,
   CircleUserRound,
   Clock3,
-  PencilLine,
+  Route,
   Laptop,
   Monitor,
   Pencil,
@@ -27,22 +27,19 @@ import type { BoardSync } from "./useBoardSync";
 import { version as release } from "../../package.json";
 const highlights = [
   [
+    Laptop,
+    "「本机」按需出现",
+    "日常只看待确认和已发布。在笔记目录说「初始化 CoLib」即可打开本机选稿。",
+  ],
+  [
     BookOpen,
-    "一个「我的笔记」",
-    "本机、待确认和已发布共用一个界面。直接勾选要发布的笔记，右侧核对 Wiki。",
+    "整理完成后核对",
+    "选稿页空闲时会转到待确认。正在读的原稿会留在原处，暂停或失败的任务也能找回。",
   ],
-  [
-    ShieldCheck,
-    "批量发布可以关页",
-    "看到「服务器已接收」后即可退出。重新打开我的笔记查看结果，内容变化时会停下。",
-  ],
-  [
-    PencilLine,
-    "手动输入可恢复",
-    "宿主允许存储时，新增笔记会在本机暂存 7 天。保存成功或放弃编辑后清除。",
-  ],
+  [Route, "探索地图的道路更清晰", "重叠的长路共用山口，点选建筑只高亮直接关联的笔记。"],
 ] as const;
 const history = [
+  ["0.7.4", "合并「我的笔记」。服务器接收批量发布后可以关页，手动输入支持本机恢复。"],
   ["0.7.3", "本机选稿支持滑动、连选和改日期。所有新笔记都要先核对 Wiki。"],
   ["0.7.2", "支持本机选稿、增量初始化和在看板向 Agent 反馈修改意见。"],
   ["0.7.1", "我的笔记支持手动投稿、版本对照、撤回和恢复。"],

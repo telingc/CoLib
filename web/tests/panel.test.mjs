@@ -618,6 +618,8 @@ test("Map and graph share landmarks and connections, including the animated hand
     // Inspect the actual road strokes. The path can bend around the relief
     // between the two gates, independently of the SVG in the board.
     const lines = new WeakMap();
+    const gates = new Set(Object.values(anchors).map(([x, y]) => x + "/" + (y + 10)));
+    const captured = new WeakSet();
     window.roads = [];
     for (const name of ["moveTo", "lineTo"]) {
       const original = Path2D.prototype[name];
@@ -629,7 +631,13 @@ test("Map and graph share landmarks and connections, including the animated hand
     }
     const stroke = CanvasRenderingContext2D.prototype.stroke;
     CanvasRenderingContext2D.prototype.stroke = function (path) {
-      if (this.lineWidth === 7.25 && lines.has(path)) window.roads.push(lines.get(path));
+      // Road widths vary. Capture actual door-to-door strokes once, ignoring
+      // the shorter paths used for individual stairs, snow and bridge planks.
+      const line = lines.get(path);
+      if (line && !captured.has(path) && gates.has(line[0].join("/")) && gates.has(line.at(-1).join("/"))) {
+        captured.add(path);
+        window.roads.push(line);
+      }
       return stroke.apply(this, arguments);
     };
     return { nodes, paths, anchors };
@@ -1361,6 +1369,31 @@ test("Map search and off-screen Wiki links retain the target in a tablet reader"
     }),
   );
   assert.equal(calls.length, 2);
+});
+
+test("Dark exploration tints each small foliage frame off the terrain canvas", async (t) => {
+  const { frame, button } = await workspace(t, mapFixture(90), () => null, {
+    colorScheme: "dark",
+    host: { context: { theme: "dark" } },
+  });
+  await button("探索").waitFor();
+  await frame.locator("body").evaluate(() => {
+    const proto = CanvasRenderingContext2D.prototype;
+    const filter = Object.getOwnPropertyDescriptor(proto, "filter");
+    window.tinted = [];
+    Object.defineProperty(proto, "filter", {
+      ...filter,
+      set(value) {
+        if (value.includes("hue-rotate")) window.tinted.push([this.canvas.width, this.canvas.height]);
+        filter.set.call(this, value);
+      },
+    });
+  });
+  await button("探索").click();
+  await frame.locator("[data-world-id]").first().waitFor();
+  const tinted = await frame.locator("body").evaluate(() => window.tinted);
+  assert.ok(tinted.length > 0 && tinted.length < 60);
+  assert.ok(tinted.every(([w, h]) => w <= 64 && h <= 32));
 });
 
 test("The map reuses short pans and does not leave holes in the viewport", async (t) => {
@@ -4010,7 +4043,7 @@ test("Obsidian callouts, display equations, table and footnotes stay in the same
 
 test("Account devices require preview and approval, remove individually, and distinguish release history", async (t) => {
   const live = liveHost();
-  const release = { version: "0.7.4", unseen: true, client: "0.6.9", updated: false };
+  const release = { version: "0.7.5", unseen: true, client: "0.6.9", updated: false };
   const devices = [
     { id: "one", platform: "Windows", current: true, version: "0.6.9", client: "Codex" },
     { id: "two", platform: "macOS", name: "MacBook", current: false },
@@ -4039,8 +4072,8 @@ test("Account devices require preview and approval, remove individually, and dis
     },
     { viewport: { width: 352, height: 635 }, colorScheme: "dark", host: { scriptOnly: true } },
   );
-  await frame.getByText("CoLib 看板已更新至 v0.7.4").waitFor();
-  for (const label of ["一个「我的笔记」", "批量发布可以关页", "手动输入可恢复"]) {
+  await frame.getByText("CoLib 看板已更新至 v0.7.5").waitFor();
+  for (const label of ["「本机」按需出现", "整理完成后核对", "探索地图的道路更清晰"]) {
     await frame.getByText(label, { exact: true }).waitFor();
   }
   await button("知道了").click();
@@ -4084,10 +4117,10 @@ test("Account devices require preview and approval, remove individually, and dis
   );
   await button("关闭账号窗口").click();
   assert.equal(actions.filter((a) => a.action === "seen").length, 1);
-  release.client = "0.7.4";
+  release.client = "0.7.5";
   release.updated = true;
   await wake();
-  await frame.getByText("本机插件已更新至 v0.7.4").waitFor();
+  await frame.getByText("本机插件已更新至 v0.7.5").waitFor();
   await button("知道了").click();
 });
 

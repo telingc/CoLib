@@ -40,7 +40,7 @@ import type { NotebookEntry } from "./types";
 type Selection = { kind: "draft" | "note"; key: string };
 
 import { useLayoutEffect, type ReactNode } from "react";
-import { BookOpen, Ellipsis, Laptop, Undo2 } from "lucide-react";
+import { BookOpen, Ellipsis, Laptop, Settings2, Undo2 } from "lucide-react";
 import { readInput, clearInput } from "./recovery";
 
 // Local-source access stays with the local MCP bridge. Both hosts render the
@@ -52,13 +52,17 @@ export interface LocalPane {
   count: number;
   skipCount: number;
   ready: number;
+  // The local bridge reports state. Navigation never initiates a scan or chat turn.
+  unfinished: boolean;
+  hasSelection: boolean;
+  hold: boolean;
   detailOpen: boolean;
   query: string;
   search: (text: string) => void;
   activate: (skipped: boolean) => void;
   leave: () => void;
   back: () => void;
-  toolbar: ReactNode;
+  preferences: () => void;
   alert: ReactNode;
   list: ReactNode;
   preview: ReactNode;
@@ -434,21 +438,55 @@ export function NotebookView({
         : { kind: filter === "pending" ? ("draft" as const) : ("note" as const), key: firstKey };
     select(next);
   }, [here, selection, locked, bulk.active, firstKey, error, filter, shelf, query]);
+  // A completed hand-off can open review, but only from the idle shortlist.
+  // An explicit preview stays pinned until its reader returns to the list.
+  const previousReady = useRef(local?.ready ?? 0);
+  useEffect(() => {
+    const arrived = (local?.ready ?? 0) > previousReady.current;
+    previousReady.current = local?.ready ?? 0;
+    if (
+      !local ||
+      !here ||
+      locked ||
+      local.skipped ||
+      local.offline ||
+      local.hold ||
+      local.unfinished ||
+      (local.count > 0 && !arrived)
+    )
+      return;
+    first.current = false;
+    local.leave();
+    if (!local.count && !local.ready) {
+      setToast(
+        local.skipCount
+          ? "本次没有待整理的笔记，可在「更多笔记」查看已略过项。"
+          : "本次没有待整理的笔记。",
+      );
+    }
+    if (local.ready) {
+      // The local receipt can precede the cloud list, especially when a
+      // reader closes a pinned preview. Avoid flashing a stale empty list.
+      if (shelf && !shelf.pending.length && !shelf.publication) setShelf(undefined);
+      setFilter("pending");
+      setQuery("");
+    } else if (!shelf) {
+      first.current = true;
+    } else {
+      setFilter(shelf.pending.length || shelf.publication ? "pending" : "published");
+    }
+  }, [here, locked, local, shelf]);
+  const showLocal =
+    local && (local.unfinished || local.hasSelection || (here && (!skipped || local.count > 0)));
   const detail = here ? !!local?.detailOpen : !!(selection || editor);
   const back = () => {
     if (here) local?.back();
     else if (detail && window.matchMedia("(max-width:759px)").matches) show();
-    else if (local) local.activate(false);
-    else goHome();
+    else if (!local) goHome();
   };
   function chooseLocal(skip = false) {
     if (menu.current) menu.current.open = false;
-    if (!local) {
-      ask(
-        "请只打开本机 CoLib 上次的 workbench。若尚未初始化，在当前笔记目录初始化 CoLib 并展示选稿。不要发布。",
-      );
-      return;
-    }
+    if (!local || (here && skip === local.skipped)) return;
     first.current = false;
     if (selection) remembered.current[filter] = selection;
     show();
@@ -457,10 +495,7 @@ export function NotebookView({
   const goto = (key: Filter) => {
     if (menu.current) menu.current.open = false;
     first.current = false;
-    if (here) {
-      local?.leave();
-      retry();
-    }
+    if (here) local?.leave();
     if (key === filter && !here) return;
     tab(key);
   };
@@ -480,9 +515,7 @@ export function NotebookView({
     }
   }
   const total = (key: Filter) =>
-    key === "pending"
-      ? Math.max(shelf?.pending.length ?? 0, local?.ready ?? 0)
-      : shelf?.[key].length;
+    key === "pending" ? (shelf?.pending.length ?? local?.ready ?? 0) : shelf?.[key].length;
   const updating = !!shelf?.publication && inFlight(shelf.publication);
   const available = !!shelf && !local?.offline;
   const hasRecovery = useMemo(
@@ -514,7 +547,17 @@ export function NotebookView({
         <BookOpen className="nb-book" aria-hidden="true" />
         <h1>我的笔记</h1>
         <div className="flex-1" />
-        {here && local?.toolbar}
+        {here && local && (
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label="筛选偏好"
+            title="筛选偏好"
+            onClick={local.preferences}
+          >
+            <Settings2 />
+          </Button>
+        )}
         {!local && (
           <Button
             variant="ghost"
@@ -573,14 +616,16 @@ export function NotebookView({
       <section className="nb-stage">
         <aside ref={list} className="nb-list" inert={locked}>
           <nav className="nb-filters" aria-label="笔记状态">
-            <button
-              aria-label="本机"
-              aria-pressed={here}
-              onClick={() => chooseLocal()}
-              title={local ? "查看本机笔记" : "请 Agent 打开这台设备的本机笔记"}
-            >
-              本机{local && <span>{local.count}</span>}
-            </button>
+            {local && showLocal && (
+              <button
+                aria-label="本机"
+                aria-pressed={here}
+                onClick={() => chooseLocal()}
+                title="查看本次选稿"
+              >
+                本机{local.count > 0 && <span>{local.count}</span>}
+              </button>
+            )}
             {(["pending", "published"] as const).map((key) => (
               <button
                 key={key}
@@ -622,10 +667,27 @@ export function NotebookView({
                 <Ellipsis size={16} />
               </summary>
               <div>
-                {local && (
+                {local && !showLocal && local.count > 0 && (
+                  <button onClick={() => chooseLocal()}>
+                    <Laptop size={14} />
+                    继续选稿
+                  </button>
+                )}
+                {local && (local.skipCount > 0 || skipped) && (
                   <button aria-label="已略过" onClick={() => chooseLocal(true)}>
                     <Laptop size={14} />
                     已略过<span>{local.skipCount}</span>
+                  </button>
+                )}
+                {local && !here && !showLocal && (
+                  <button
+                    onClick={() => {
+                      if (menu.current) menu.current.open = false;
+                      local.preferences();
+                    }}
+                  >
+                    <Settings2 size={14} />
+                    筛选偏好
                   </button>
                 )}
                 {!local?.offline && (
