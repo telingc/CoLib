@@ -465,33 +465,50 @@ async fn ingest(
             }
         };
         let kind = kind_opt.unwrap_or_default();
+        let raw = CommitRawInput {
+            title,
+            content,
+            kind,
+            note_date,
+            revision_of,
+            transcription_confirmed,
+        };
+        // Keep the upload rate-limit response, but only spend a slot on
+        // confirmation (under the write lock, with a fresh quota check).
         match service
-            .archive_raw(
+            .db
+            .write_window(&member.id, service.config.member_hourly_limit)
+            .map(|quota| quota.retry_after())
+        {
+            Ok(None) => {}
+            Ok(Some(retry_after_seconds)) => {
+                return submission_error(
+                    crate::core::service::SubmissionLimit {
+                        retry_after_seconds,
+                    }
+                    .into(),
+                    StatusCode::TOO_MANY_REQUESTS,
+                )
+            }
+            Err(e) => return submission_error(e, StatusCode::INTERNAL_SERVER_ERROR),
+        }
+        // The upload scripts have no way to review Wiki changes. Stage
+        // Markdown privately, then use the same notebook as the MCP app.
+        match service
+            .notebook(
                 &member,
-                CommitRawInput {
-                    title,
-                    content,
-                    kind,
-                    note_date,
-                    revision_of,
-                    transcription_confirmed,
-                },
+                json!({"action":"prepare", "operation":"publish",
+                "request":{"raw":raw}}),
+                false,
             )
             .await
         {
             Ok(res) => (
-                StatusCode::CREATED,
+                StatusCode::ACCEPTED,
                 Json(json!({
-                    "status": "archived",
-                    "kind": "markdown",
-                    "raw_path": res.raw_path,
-                    "note_date": res.note_date,
-                    "raw_reused":res.raw_reused,
-                    "raw_revision":res.raw_revision,
-                    "raw_url": res.raw_url,
-                    "commit_hash": res.commit_hash,
-                    "member_id": res.member_id,
-                    "bytes": res.bytes
+                    "status":"pending", "kind":"markdown", "draft_id":res["draft_id"],
+                    "note_date":res["impact"]["note_date"], "member_id":member.id,
+                    "next":res["next"]
                 })),
             )
                 .into_response(),

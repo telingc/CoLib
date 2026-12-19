@@ -1003,7 +1003,10 @@ impl CoreService {
             git::ensure_repo(&cfg.vault_dir, &cfg.git_branch, cfg.git_remote.as_deref())?;
             anyhow::ensure!(
                 !cfg.vault_dir.join(".git/index.lock").try_exists()?,
-                super::reject("git_busy", "Git 正在处理其他操作。草稿仍在，请稍后重试。")
+                super::reject(
+                    "git_busy",
+                    "Git 正在处理其他操作。笔记仍在待确认区，请稍后重试。"
+                )
             );
         }
         let checked = std::time::Instant::now();
@@ -1229,7 +1232,8 @@ impl CoreService {
         })
     }
 
-    /// Direct raw `.md` upload endpoint (`POST /api/upload`), deterministic git archive without LLM.
+    /// Low-level archive for legacy data. Public Markdown uploads always
+    /// go through notebook preparation and member review with a Wiki.
     pub async fn archive_raw_markdown(
         &self,
         member: &MemberRecord,

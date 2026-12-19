@@ -32,4 +32,4 @@ python3 scripts/review.py --draft "/path/to/电势-草稿.md" --source "/path/to
 - 仍有 `⟦待核`、缺页或作者尚未核对时停在本地。作者明确决定保留无法辨识处时，请作者核定最终文字如「原稿此处不可辨」，禁止自行去标记。
 - 重新读取已核稿，按 [投稿流程](./upload-transform.md) 核实原始笔记日期、隐私、校正说明和目标 Wiki。保留完整原文，在共享 Wiki 另列纠错和引证，正文使用 `{{colib:raw-citation}}`。手写照片或扫描 PDF 不随稿传输。
 - 核对工具声明支持以下字段。`raw.kind="handwritten"`、`raw.transcription_confirmed=true`、`raw.content` 为本人核定的完整 Markdown。修订时另附 `raw.revision_of` 指向本人的最新原稿，每一次都要核对。`transcription_unconfirmed` 或 `transcription_unresolved` 返回核对阶段。不能改成普通稿绕过检查。
-- 核定转写且获准同步后，用 `notes(action="prepare")` 准备待确认稿，打开本人「我的笔记」逐篇核对。待确认不等于已发布。本人确认后按回执报告 `raw_path` 和 Wiki 路径。说明保存的是已核对转写稿，手写原件仍由本人保存。完成后告知本机私有草稿和预填页面位置，交由本人决定保留或清理。
+- 核定转写且获准同步后，用 `notes(action="prepare")` 同时准备核定原稿和中文 Wiki，打开本人「我的笔记」逐篇核对。待确认不等于已发布。本人确认后按回执报告 `raw_path` 和 Wiki 路径。说明保存的是已核对转写稿，手写原件仍由本人保存。完成后告知本机私有草稿和预填页面位置，交由本人决定保留或清理。

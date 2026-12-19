@@ -1,3 +1,4 @@
+mod common;
 use colib::adapters::mcp_stdio::process_stdio_line;
 use colib::core::{
     auth::create_member,
@@ -31,6 +32,16 @@ async fn call(service: &CoreService, who: &MemberRecord, name: &str, args: Value
     assert!(res["result"]["structuredContent"].is_object(), "{res}");
     res["result"]["structuredContent"].clone()
 }
+// Historical data can contain uncited editions. Seed it through the storage
+// layer so the public MCP interface never has to permit raw-only publishing.
+async fn archive(s: &CoreService, owner: &MemberRecord, req: Value) -> Value {
+    let saved = s
+        .commit_knowledge(owner, serde_json::from_value(req).unwrap())
+        .await
+        .unwrap();
+    serde_json::to_value(saved).unwrap()
+}
+
 fn page(body: &str) -> Value {
     json!({"slug":"orbit","tags":["轨道","orbit","周期","力场"],"markdown_body":body})
 }
@@ -42,10 +53,9 @@ async fn revisions_keep_original_study_day_and_citations_across_restart() {
     let vault = &s.config.vault_dir;
     let original = "# 轨道\r\n\r\n  v1  \r\n";
     let mut update = page("# 轨道\n\n原推导 {{colib:raw-citation}}");
-    let peer = call(
+    let peer = archive(
         &s,
         &admin,
-        "commit",
         json!({"raw":{"title":"另一条推导","content":"对照推导","note_date":DAY}}),
     )
     .await;
@@ -78,14 +88,13 @@ async fn revisions_keep_original_study_day_and_citations_across_restart() {
         Arc::new(PromptStore::embedded()),
     );
     assert_eq!(call(&another, &owner, "commit", req.clone()).await, second);
-    let replay = call(&another, &owner, "commit", json!({"raw":req["raw"]})).await;
+    let replay = archive(&another, &owner, json!({"raw":req["raw"]})).await;
     assert_eq!(replay["raw_reused"], true, "{replay}");
     assert_eq!(replay["raw_path"], path);
     assert_eq!(replay["commit_hash"], second["commit_hash"]);
-    let same = call(
+    let same = archive(
         &another,
         &owner,
-        "commit",
         json!({"raw":{"title":"orbit","revision_of":path,"content":"# 轨道\n\n  v2  \n"}}),
     )
     .await;
@@ -161,13 +170,18 @@ async fn revisions_keep_original_study_day_and_citations_across_restart() {
     };
     check(another.dashboard_overview().unwrap());
     check(rebuild_derived_files(vault, &another.db).unwrap());
-    let stale = call(&another, &owner, "commit", json!({"raw":req["raw"]})).await;
-    assert_eq!(stale["error_code"], "raw_revision_conflict");
-    // A truly new note with the same title is not an implicit revision.
-    let separate = call(
+    let stale = call(
         &another,
         &owner,
-        "commit",
+        "notes",
+        json!({"action":"prepare","request":{"raw":req["raw"]}}),
+    )
+    .await;
+    assert_eq!(stale["error_code"], "raw_revision_conflict");
+    // A truly new note with the same title is not an implicit revision.
+    let separate = archive(
+        &another,
+        &owner,
         json!({"raw":{"title":"orbit","content":"独立的新推导","note_date":DAY}}),
     )
     .await;
@@ -191,7 +205,7 @@ async fn wiki_reader_separates_uncited_middle_and_later_editions_from_sources() 
         if n == 4 {
             req["wiki_updates"] = json!([page("# 轨道\n\n{{colib:raw-citation}}")]);
         }
-        let saved = call(&s, &owner, "commit", req).await;
+        let saved = archive(&s, &owner, req).await;
         paths.push(
             saved["raw_path"]
                 .as_str()
@@ -239,26 +253,28 @@ async fn wiki_reader_separates_uncited_middle_and_later_editions_from_sources() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_devices_get_one_successor_only_and_other_members_cannot_revise() {
     let (_temp, s, owner, admin) = setup();
-    let base = call(
+    let base = archive(
         &s,
         &owner,
-        "commit",
         json!({"raw":{"title":"field","content":"第一版","note_date":DAY}}),
     )
     .await;
     let root = base["raw_path"].as_str().unwrap();
-    let revision =
-        |content: &str| json!({"raw":{"title":"field","revision_of":root,"content":content}});
+    let revision = |content: &str| {
+        json!({"raw":{"title":"field","revision_of":root,"content":content},
+        "wiki_updates":[page("# 场的两种推导\n\n{{colib:raw-citation}}")]})
+    };
     let start = s.db.revisions().unwrap();
     let denied = call(&s, &admin, "commit", revision("别人的原稿")).await;
     assert_eq!(denied["error_code"], "permission_denied");
-    for invalid in [
+    for mut invalid in [
         json!({"raw":{"title":"field","content":"另一份","revision_of":"raw/yukawa/2020/../../../.git/config"}}),
         json!({"raw":{"title":"field","content":"另一份","revision_of":"raw/yukawa/2020/2020-01-01-gone.md"}}),
         json!({"raw":{"title":"field","content":"另一份","revision_of":root,"note_date":"2021-02-28"}}),
         json!({"raw":{"title":"field","content":"另一份"},"revision_of":root}),
         json!({"raw":{"title":"field","content":"另一份","revision_of":null}}),
     ] {
+        invalid["wiki_updates"] = json!([page("# 核对推导")]);
         let res = call(&s, &owner, "commit", invalid).await;
         assert!(res["error_code"].is_string(), "{res}");
     }
@@ -283,10 +299,10 @@ async fn concurrent_devices_get_one_successor_only_and_other_members_cannot_revi
     let reader = s
         .inspect_note_on_demand(&owner, Some(root), None, false)
         .unwrap();
-    assert!(reader.polished.is_none());
+    assert_eq!(reader.polished.as_ref().unwrap().title, "场的两种推导");
     assert_eq!(reader.raw_sources.len(), 2);
-    assert_eq!(reader.raw_sources[0].revision.as_ref().unwrap().number, 2);
-    assert_eq!(reader.raw_sources[1].path, root);
+    assert_eq!(reader.raw_sources[0].path, root);
+    assert_eq!(reader.raw_sources[1].revision.as_ref().unwrap().number, 2);
     let dash = s.dashboard_overview().unwrap();
     assert_eq!(dash.activities.len(), 1);
     assert_eq!(dash.activities[0].date, DAY);
@@ -311,7 +327,9 @@ async fn handwriting_requires_human_confirmation_and_no_unresolved_marks() {
     let note = call(&s, &owner, "read", json!({"targets":[path]})).await;
     assert_eq!(note["items"][0]["tags"], json!(["handwritten"]));
     assert_eq!(note["items"][0]["markdown"], "# 电势\n\n$V=-q/r$");
-    let revise = json!({"raw":{"title":"手写电势","content":"第二次转写","revision_of":path}});
+    let revise = json!({"raw":{"title":"手写电势","content":"第二次转写","revision_of":path},
+        "wiki_updates":[{"slug":"potential","tags":["电势","手写","推导","第二稿"],
+            "markdown_body":"# 电势的另一种推导\n\n{{colib:raw-citation}}"}]});
     assert_eq!(
         call(&s, &owner, "commit", revise.clone()).await["error_code"],
         "transcription_unconfirmed"
@@ -355,7 +373,7 @@ async fn upload_guide_scopes_local_receipts_by_server_and_account_without_tokens
 #[tokio::test]
 async fn multipart_upload_checks_handwriting_and_keeps_previous_versions() {
     let (_temp, service, _, _) = setup();
-    let (_, token) = create_member(&service.db, "test", "Test", false, None).unwrap();
+    let (tester, token) = create_member(&service.db, "test", "Test", false, None).unwrap();
     let app = colib::adapters::http::build_router(service.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/api/upload", listener.local_addr().unwrap());
@@ -384,9 +402,10 @@ async fn multipart_upload_checks_handwriting_and_keeps_previous_versions() {
         400
     );
     let first = post("# 已核稿", &fields).await.unwrap();
-    assert_eq!(first.status(), 201);
+    assert_eq!(first.status(), 202);
     let receipt: Value = first.json().await.unwrap();
-    let parent = receipt["raw_path"].as_str().unwrap();
+    let view = common::finish_upload(&service, &tester, &receipt, "orbit").await;
+    let parent = view["impact"]["raw_path"].as_str().unwrap();
     let original = fs::read(service.config.vault_dir.join(parent)).unwrap();
     for mut duplicate in [
         vec![("revision_of", parent), ("revision_of", parent)],
@@ -401,11 +420,13 @@ async fn multipart_upload_checks_handwriting_and_keeps_previous_versions() {
     )
     .await
     .unwrap();
-    assert_eq!(newer.status(), 201);
+    assert_eq!(newer.status(), 202);
     let saved: Value = newer.json().await.unwrap();
     assert_eq!(saved["note_date"], DAY);
-    assert_eq!(saved["raw_revision"]["previous"], parent);
-    assert_eq!(saved["raw_revision"]["number"], 2);
+    let v2 = common::finish_upload(&service, &tester, &saved, "orbit-correction").await;
+    assert_eq!(v2["request"]["raw"]["revision_of"], parent);
+    assert_eq!(v2["impact"]["version"], 2);
+    assert_eq!(v2["impact"]["kind"], "handwritten");
     assert_eq!(
         fs::read(service.config.vault_dir.join(parent)).unwrap(),
         original

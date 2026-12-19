@@ -38,22 +38,15 @@ test(
     writeFileSync(join(root, "Revision card.md"), "deck: example\n\n私人复习内容");
     const result = scan(root, state);
     const c = await client(t, state, result.batch, false);
-    const items = (await c.agent("list")).todo.map(({ id, path }) => ({
-      id,
-      group: path.includes("Orbit") ? "pick" : "skip",
-      reason: "分离推导与复习卡片。",
-    }));
-    await c.agent("classify", { scan: result.scan, items });
+    assert.equal((await c.agent("list")).todo.length, 0);
     const host = await open(t, c, 1240);
     host.page.setDefaultTimeout(14500);
     const { frame, button, page } = host;
-    await button("全选推荐").click();
-    await button("交给 Agent 整理 1").click();
+    await button("开始整理 1 篇").click();
     await button("暂停").waitFor();
     const first = await c.agent("next");
     assert.equal(first.path, "2024-10-17-Orbit.md");
     const req = {
-      raw: { content, title: "Orbit", note_date: first.date },
       wiki_updates: [
         {
           slug: "orbit",
@@ -62,10 +55,32 @@ test(
         },
       ],
     };
-    const draft = await notes("prepare", { request: req, request_id: first.request });
+    const pinned = { id: first.id, lease: first.lease, wiki_updates: req.wiki_updates };
+    assert.equal(first.original_in_content, true);
+    assert.equal(
+      (
+        await c.tool("organize", {
+          action: "prepare",
+          batch: result.batch,
+          ...pinned,
+          raw: { content: "篡改" },
+        })
+      ).isError,
+      true,
+    );
+    assert.equal((await notes("list")).pending.length, 0);
+    const receiptBefore = await c.agent("prepare", pinned);
+    assert.equal(receiptBefore.state, "pending");
+    const draft = { id: receiptBefore.draft_id };
     assert.equal((await c.agent("done", { id: first.id, lease: first.lease })).draft_id, draft.id);
+    const full = await notes("get", { draft_id: draft.id });
+    assert.equal(full.request.raw.content, content);
+    assert.equal(full.request.raw.note_date, "2024-10-17");
+    assert.equal(full.request.raw.title, "轨道");
+    assert.equal((await notes("list")).pending.length, 1);
+    assert(!JSON.stringify(full.request).includes(file));
     assert.equal((await c.agent("next")).state, "idle");
-    await button("核对草稿").click();
+    await button("查看待确认笔记").click();
     await button("交给 Agent 修改").click();
     await button("保留原推导").click();
     await button("补充解释").click();
@@ -97,8 +112,11 @@ test(
     await frame.getByText("原稿未变，无需重复整理。").waitFor();
     assert.equal(scan(root, state).to_read, 0);
     writeFileSync(file, content + "\n\n新的想法。");
-    assert.equal(scan(root, state).to_read, 1);
-    assert.equal((await c.agent("list")).todo.length, 1);
+    assert.equal(scan(root, state).to_read, 0);
+    assert.equal((await c.agent("list")).todo.length, 0);
+    const after = (await c.tool("app_local", { ...c.toolResult._meta, action: "list" }))._meta;
+    assert.equal(after.rows.find((r) => r.title.endsWith("Orbit")).state, "changed");
+    assert(!after.rows.some((r) => r.checked));
     assert.equal((await c.agent("next")).state, "idle");
   },
 );
@@ -170,7 +188,7 @@ async function client(t, state, id, offline = true) {
   };
   await rpc("initialize", { protocolVersion: "2025-11-25" });
   const list = (await rpc("tools/list")).tools;
-  if (process.env.COLIB_TEST_WORKBENCH) {
+  {
     for (const name of ["workbench", "organize"]) {
       const icons = list.find((t) => t.name === name).icons;
       assert.deepEqual(
@@ -178,11 +196,17 @@ async function client(t, state, id, offline = true) {
         ["light", "dark"],
       );
       assert.notEqual(icons[0].src, icons[1].src);
+      const svg = Buffer.from(icons[0].src.split(",")[1], "base64").toString();
+      assert(svg.includes("lucide-book-open") && svg.includes('fill="none"'));
+      assert(svg.includes(name === "workbench" ? "#797B7D" : "#8E8F90"));
     }
   }
   assert.equal(list.find((t) => t.name === "app_local")._meta.ui.visibility[0], "app");
   const uri = list.find((t) => t.name === "workbench")._meta.ui.resourceUri;
+  const resource = (await rpc("resources/list")).resources.find((r) => r.uri === uri);
+  assert.deepEqual(resource.icons, list.find((t) => t.name === "workbench").icons);
   const html = (await rpc("resources/read", { uri })).contents[0].text;
+  assert(html.includes('rel="icon"'));
   const toolResult = await tool("workbench", { batch: id });
   assert(!toolResult.isError);
   assert(!JSON.stringify(toolResult.structuredContent).includes("secret"));
@@ -243,18 +267,14 @@ test("On-device notebook · progress, keyboard, manual dates, retry and resume w
   const c = await client(t, state, result.batch, false);
   const host = await open(t, c, 1280);
   const { frame, button, page, ui } = host;
-  const { todo } = await c.agent("list");
-  await frame.getByText("已分析 0 / 2 篇").waitFor();
-  await c.agent("classify", {
-    scan: result.scan,
-    items: todo.map(({ id }) => ({ id, group: "pick", reason: "完整推导与个人疑问。" })),
-  });
-  await frame.getByText("已分析 2 篇 · 仅本机可见").waitFor();
-  assert.equal(await frame.getByRole("checkbox", { checked: true }).count(), 0);
-  await button("全选推荐").click();
-  await button("交给 Agent 整理 2").click();
-  await frame.getByRole("dialog").getByLabel("Field 学习日期").fill("2025-01-02");
-  await frame.getByRole("dialog").getByRole("button", { name: "交给 Agent 整理 2" }).click();
+  assert.equal((await c.agent("list")).remaining, 0);
+  await frame.getByText("2 篇 · 仅本机可见").waitFor();
+  assert.equal(await frame.locator(".wb-row input:checked").count(), 2);
+  await button("改日期").click();
+  const dialog = frame.getByRole("dialog", { name: "批量更改日期" });
+  await dialog.getByLabel("批量学习日期").fill("2025-01-02");
+  await dialog.getByRole("button", { name: "应用到 1 篇" }).click();
+  await button("开始整理 2 篇").click();
   await button("暂停").waitFor();
   assert.equal(ui.filter((m) => m.method === "ui/message").length, 1);
   assert(!JSON.stringify(ui).includes("Field.md"));
@@ -325,7 +345,7 @@ test(
     const before = digest(profile);
     const result = scan(root, state);
     assert.equal(result.count, entries.size);
-    assert.equal(result.to_read, 76);
+    assert(result.to_read > 0 && result.to_read < entries.size / 2);
     assert.equal(result.limited, false);
     assert.equal(result.reference_dates, 21);
     const c = await client(t, state, result.batch);
@@ -333,62 +353,80 @@ test(
     const ui = async (args) =>
       (await c.tool("app_local", { ...c.toolResult._meta, ...args }))._meta;
     const host = await open(t, c, 1360);
-    const { frame, button, page } = host;
-    await frame.getByText("已分析 0 / 76 篇").waitFor();
+    const { frame, button } = host;
+    await frame.getByText("还在核对 " + result.to_read + " 篇 · 可先选择").waitFor();
+    // Compare the complete local view against the allowlisted originals.
+    // Do not print a filename, a body, a hash or a private screenshot.
+    const beforeRows = (await ui({ action: "list" })).rows;
+    const notSeen = new Set(entries.values());
+    const mapped = new Map();
+    for (const row of beforeRows) {
+      const data = await ui({ action: "preview", id: row.id });
+      const entry = Array.from(notSeen).find(
+        (e) => data.text === readFileSync(e.path, "utf8").replace(/^\uFEFF/, ""),
+      );
+      assert(entry, "Unexpected or changed preview.");
+      mapped.set(row.id, entry);
+      notSeen.delete(entry);
+    }
+    assert.equal(notSeen.size, 0);
     let read = 0;
-    while (read < 76) {
+    while (read < result.to_read) {
       const { todo, scan } = await c.agent("list");
       assert(todo.length);
       const items = [];
       for (const item of todo.slice(0, 12)) {
         const entry = entries.get(item.path);
         assert(entry, "Unexpected source outside the reference.");
-        const data = await ui({ action: "preview", id: item.id });
-        assert(
-          data.text === readFileSync(entry.path, "utf8").replace(/^\uFEFF/, ""),
-          "Preview changed the original",
-        );
+        assert(mapped.get(item.id) === entry, "Source selection mismatch.");
         items.push({ id: item.id, group: entry.group, reason: entry.reason });
       }
       await c.agent("classify", { scan, items });
       read += items.length;
     }
-    await frame.getByText("已分析 76 篇 · 仅本机可见").waitFor();
+    await frame.getByText("76 篇 · 仅本机可见").waitFor();
     const batch = await ui({ action: "list" });
-    assert.deepEqual(
-      ["pick", "review", "skip"].map((g) => batch.rows.filter((r) => r.group === g).length),
-      [4, 27, 45],
-    );
+    const candidates = batch.rows.filter((r) => r.group !== "skip");
+    const retained = candidates.filter((r) => mapped.get(r.id).group !== "skip").length;
+    assert.equal(retained, 31);
+    assert(candidates.length <= retained + 2);
+    assert(batch.rows.every((r) => r.ranked));
     assert.equal(batch.rows.filter((r) => r.hint_kind === "建题").length, 7);
     assert.equal(batch.rows.filter((r) => r.hint_kind === "建卡").length, 14);
-    assert.equal(batch.rows.filter((r) => r.date).length, 0);
-    assert.equal(await frame.getByRole("checkbox", { checked: true }).count(), 0);
-    const sample = batch.rows.find((r) => r.group === "pick").title;
+    assert(batch.rows.every((r) => r.auto_date && r.date === batch.today));
+    assert(batch.rows.every((r) => !r.checked || !r.flags.includes("local-path")));
+    const n = batch.rows.filter((r) => r.checked).length;
+    assert.equal(await frame.locator(".wb-row input:checked").count(), n);
+    const sample = candidates.find((r) => r.checked).title;
     await frame.getByText(sample, { exact: true }).first().click();
     await frame.locator(".nb-ink").waitFor();
     await noOverflow(host);
-    await shot(page, "private-desktop");
-    await button("全选推荐").click();
-    await button("交给 Agent 整理 4").click();
-    await frame.getByRole("dialog", { name: "核对学习日期" }).waitFor();
-    assert(await button("还有 4 篇缺少日期").isDisabled());
-    await button("关闭").click();
+    assert(await button("开始整理 " + n + " 篇").isDisabled());
+    await button("取消全选").click();
+    await button("开始整理").waitFor();
     await frame.getByLabel("搜索候选").fill(sample);
-    await frame.getByRole("checkbox", { name: "选择 " + sample, exact: true }).click();
-    await button("交给 Agent 整理 3").waitFor();
+    await frame.getByRole("checkbox", { name: "全选搜索结果" }).click();
+    await button("开始整理 1 篇").waitFor();
+    await button("改日期").click();
+    const modal = frame.getByRole("dialog", { name: "批量更改日期" });
+    await modal.getByLabel("批量学习日期").fill("2024-02-29");
+    await modal.getByRole("button", { name: "应用到 1 篇" }).click();
+    await frame.getByRole("button", { name: "恢复默认" }).waitFor();
+    const updated = await ui({ action: "list" });
+    assert.equal(updated.rows.find((r) => r.checked).date, "2024-02-29");
     const second = scan(root, state);
     assert.equal(second.to_read, 0);
     assert.equal(second.batch, result.batch);
-    assert.equal((await ui({ action: "list" })).rows.filter((r) => r.checked).length, 3);
+    assert.equal((await ui({ action: "list" })).rows.filter((r) => r.checked).length, 1);
     for (const width of [320, 390, 760, 1440]) {
       const narrow = await open(t, c, width, "dark");
-      await narrow.button("交给 Agent 整理 3").waitFor();
+      await narrow.button("开始整理 1 篇").waitFor();
       await noOverflow(narrow);
-      if (width === 390) await shot(narrow.page, "private-narrow");
+
       await narrow.frame.getByText(sample, { exact: true }).first().click();
       await narrow.frame.locator(".nb-ink").waitFor();
       await noOverflow(narrow);
-      if (width === 1440) await shot(narrow.page, "private-dark");
+
       assert(!narrow.calls.some((x) => x.arguments.action === "review"));
     }
     assert.equal((await c.agent("next")).state, "idle");
@@ -400,7 +438,100 @@ test(
     assert.equal(digest(profile), before);
     assert.deepEqual(readdirSync(join(state, "profiles")), ["isolated.json"]);
     console.log(
-      "Read-only acceptance: 76/76 byte-identical, 4/27/45 reviewed, 21 creation hints, 0 repeated analyses, no draft or publish.",
+      "Read-only acceptance: 76/76 unchanged, " +
+        read +
+        " cached judgments replayed, " +
+        candidates.length +
+        " candidates, " +
+        n +
+        " selected, 21 hints, zero re-analysis or sync.",
     );
   },
 );
+
+test("Visible selection · click, shift range, drag in both directions, rapid input and bulk dates", async (t) => {
+  const { dir, state } = sandbox(t);
+  const root = join(dir, "Ideas");
+  mkdirSync(root);
+  for (let n = 0; n < 9; n++) {
+    const name = (n < 5 ? "Alpha" : "Beta") + n;
+    writeFileSync(
+      join(root, name + ".md"),
+      "# 想法 " + n + "\n\n我猜这个结论可以推广到 " + n + " 维。",
+    );
+  }
+  const result = scan(root, state);
+  const c = await client(t, state, result.batch);
+  const host = await open(t, c, 1140);
+  const { frame, button, page } = host;
+  const selected = () => frame.locator(".wb-row input:checked").count();
+  const box = (n) => frame.locator(".wb-row input").nth(n);
+  const visible = frame.getByRole("checkbox", { name: "全选", exact: true });
+  await visible.waitFor();
+  assert.equal(await selected(), 9);
+  await visible.click();
+  assert.equal(await selected(), 0);
+  await box(1).focus();
+  await box(1).press("Space");
+  await box(3).click({ modifiers: ["Shift"] });
+  assert.equal(await selected(), 3);
+  assert.equal(await visible.evaluate((input) => input.indeterminate), true);
+  const drag = async (a, b) => {
+    const p = await box(a).boundingBox(),
+      q = await box(b).boundingBox();
+    await page.mouse.move(p.x + p.width / 2, p.y + p.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(q.x + q.width / 2, q.y + q.height / 2, { steps: 10 });
+    await page.mouse.up();
+  };
+  await drag(4, 7);
+  assert.equal(await selected(), 7);
+  await drag(6, 2);
+  assert.equal(await selected(), 2);
+  await frame.getByLabel("搜索候选").fill("Alpha");
+  const found = frame.getByRole("checkbox", { name: "全选搜索结果", exact: true });
+  await found.click();
+  assert.equal(await selected(), 5);
+  await button("开始整理 6 篇").waitFor();
+  await found.click();
+  assert.equal(await selected(), 0);
+  await button("开始整理 1 篇").waitFor();
+  await frame.getByLabel("搜索候选").fill("");
+  await frame.locator(".wb-row input").evaluateAll((nodes) => {
+    for (const n of [0, 1, 2, 3, 4, 5, 6, 7, 8]) nodes[n].click();
+  });
+  await button("开始整理 8 篇").waitFor();
+  await button("改日期").click();
+  await frame.getByLabel("批量学习日期").fill("2024-02-29");
+  await button("应用到 8 篇").click();
+  await button("改日期").click();
+  await frame.getByRole("dialog").getByRole("button", { name: "取消", exact: true }).click();
+  const now = (await c.tool("app_local", { ...c.toolResult._meta, action: "list" }))._meta;
+  assert.equal(now.rows.filter((r) => r.checked && r.date === "2024-02-29").length, 8);
+  assert.equal(now.rows.filter((r) => !r.checked && r.auto_date).length, 1);
+  await noOverflow(host);
+  await shot(page, "selection");
+  assert.equal((await c.agent("next")).state, "idle");
+  assert(!host.ui.some((m) => m.method === "ui/message"));
+});
+
+test("More than 50 selected notes can be reduced to one batch locally without starting it", async (t) => {
+  const { dir, state } = sandbox(t);
+  const root = join(dir, "Thoughts");
+  mkdirSync(root);
+  for (let i = 0; i < 54; i++)
+    writeFileSync(join(root, "Idea" + i + ".md"), "我猜还有另一种证明 " + i + "。");
+  const result = scan(root, state);
+  const c = await client(t, state, result.batch);
+  const host = await open(t, c, 390);
+  const { frame, button } = host;
+  await button("开始整理 50 篇").waitFor();
+  const all = frame.getByRole("checkbox", { name: "全选", exact: true });
+  await all.click();
+  await button("只选前 50 篇").click();
+  await button("开始整理 50 篇").waitFor();
+  assert.equal(await frame.locator(".wb-row input:checked").count(), 50);
+  await noOverflow(host);
+  assert.equal((await c.agent("next")).state, "idle");
+  assert(!host.ui.some((m) => m.method === "ui/message"));
+});

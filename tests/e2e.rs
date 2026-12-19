@@ -1,3 +1,4 @@
+mod common;
 use base64::Engine;
 use colib::adapters::client_pack::{
     export_client_pack, export_client_pack_with_options, LocalStdioSpec,
@@ -588,13 +589,9 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
     assert_eq!(icons.as_array().unwrap().len(), 2);
     let tools_art: Value =
         serde_json::from_str(include_str!("../web/dist/tool-icons.json")).unwrap();
-    for (idx, (theme, svg)) in [
-        ("light", include_str!("../web/src/colib.svg")),
-        ("dark", include_str!("../web/src/colib-dark.svg")),
-    ]
-    .iter()
-    .enumerate()
-    {
+    for (idx, theme) in ["light", "dark"].iter().enumerate() {
+        let svg = tools_art["dashboard"][*theme].as_str().unwrap();
+        assert!(svg.contains("lucide-book-open") && svg.contains("fill=\"none\""));
         assert_eq!(icons[idx]["theme"], *theme);
         assert_eq!(icons[idx]["mimeType"], "image/svg+xml");
         let encoded = icons[idx]["src"]
@@ -623,7 +620,18 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
                     )
                     .unwrap();
                 assert_eq!(svg, tools_art[name][*theme].as_str().unwrap().as_bytes());
-                assert!(!String::from_utf8(svg).unwrap().contains("#FFFFFF"));
+                let svg = String::from_utf8(svg).unwrap();
+                let color = match (name, *theme) {
+                    ("explore", "light") => "#474849",
+                    ("dashboard", "light") => "#797B7D",
+                    ("explore" | "dashboard", _) => "#D0D0D0",
+                    (_, "light") => "#8E8F90",
+                    _ => "#A0A0A0",
+                };
+                assert!(svg.contains(color) && svg.contains("fill=\"none\""));
+                if matches!(name, "dashboard" | "explore") {
+                    assert!(svg.contains("lucide-book-open"));
+                }
             }
         }
     }
@@ -1842,12 +1850,18 @@ async fn test_skill_example_and_commit_preflight() {
         .split("```")
         .next()
         .unwrap();
-    let proposal: Value = serde_json::from_str(example).unwrap();
-    let request = proposal["request"].clone();
+    // The guide shows only the Wiki fields the model supplies. The local
+    // workbench adds the member-selected source before calling notes.
+    let updates: Value = serde_json::from_str(example).unwrap();
+    assert_eq!(updates.as_array().unwrap().len(), 1);
+    let request = json!({
+        "raw": {"title":"电势零点","content":"把电势整体抬高，边界上的差值会变吗？"},
+        "wiki_updates":updates
+    });
+    let proposal = json!({"action":"prepare","operation":"publish","request":request});
     let service = CoreService::new(Arc::new(cfg), db, prompts);
-    // Exercise the exact outer example via MCP, then the shared inner contract
+    // Test the assembled request via MCP, then the shared inner contract
     // against each validation error. A preview must not create a vault file.
-    assert_eq!(proposal["action"], "prepare");
     let rpc = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
         "name":"notes","arguments":proposal}});
     let preview = process_stdio_line(&service, &member, &rpc.to_string())
@@ -2612,7 +2626,7 @@ async fn test_library_catalog_fast_path_and_invalid_replacement_preserve_origina
 }
 
 #[tokio::test]
-async fn test_one_markdown_upload_one_quota_and_unchanged_graph() {
+async fn test_markdown_upload_is_private_and_uses_one_quota_only_at_wiki_confirmation() {
     let tmp = TempDir::new().unwrap();
     let mut cfg = AppConfig::for_test(tmp.path().join("data"));
     cfg.member_hourly_limit = 1;
@@ -2641,9 +2655,13 @@ async fn test_one_markdown_upload_one_quota_and_unchanged_graph() {
     };
     assert!(service.dashboard_overview().unwrap().activities.is_empty());
     let response = upload().await.unwrap();
-    assert_eq!(response.status(), 201);
+    assert_eq!(response.status(), 202);
     let meta: Value = response.json().await.unwrap();
-    let path = meta["raw_path"].as_str().unwrap();
+    assert!(service.dashboard_overview().unwrap().activities.is_empty());
+    assert_eq!(fs::read(vault.join("graph.json")).unwrap(), graph);
+    assert!(!vault.join("raw/student/2020/2020-02-29-lab.md").exists());
+    let view = common::finish_upload(&service, &member, &meta, "lab").await;
+    let path = view["impact"]["raw_path"].as_str().unwrap();
     assert_eq!(path, "raw/student/2020/2020-02-29-lab.md");
     assert_eq!(meta["note_date"], "2020-02-29");
     assert!(fs::read_to_string(vault.join(path))
@@ -2656,12 +2674,14 @@ async fn test_one_markdown_upload_one_quota_and_unchanged_graph() {
     assert!(service
         .read_raw_note_on_demand("raw/../.git/config")
         .is_err());
-    assert_eq!(
-        service.dashboard_overview().unwrap().activities[0]
-            .target_path
-            .as_deref(),
-        Some(path)
-    );
+    assert!(service
+        .dashboard_overview()
+        .unwrap()
+        .activities
+        .iter()
+        .any(|a| a.target_path.as_deref() == Some("wiki/lab.md")));
+    let published_graph = fs::read(vault.join("graph.json")).unwrap();
+    assert_ne!(published_graph, graph);
     let limited = upload().await.unwrap();
     assert_eq!(limited.status(), 429);
     let seconds = limited.headers()["retry-after"]
@@ -2675,14 +2695,14 @@ async fn test_one_markdown_upload_one_quota_and_unchanged_graph() {
         seconds
     );
     let req = json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"commit",
-        "arguments":{"raw":{"title":"more","content":"another note"}}}});
+        "arguments":{"raw":{"title":"more","content":"another note"},"wiki_updates":[{"slug":"more","tags":["甲","乙","丙","丁"],"markdown_body":"# 另一篇"}]}}});
     let reply = process_stdio_line(&service, &member, &req.to_string())
         .await
         .unwrap();
     let error = &reply["result"]["structuredContent"];
     assert_eq!(error["error_code"], "rate_limited");
     assert!((1..=seconds).contains(&error["retry_after_seconds"].as_u64().unwrap()));
-    assert_eq!(fs::read(vault.join("graph.json")).unwrap(), graph);
+    assert_eq!(fs::read(vault.join("graph.json")).unwrap(), published_graph);
     let dashboard_path = vault.join("dashboard-data.json");
     let mut external: Value = serde_json::from_slice(&fs::read(&dashboard_path).unwrap()).unwrap();
     external["activities"][0]["summary"] = json!("外部刷新后的活动");
@@ -3349,7 +3369,8 @@ async fn invalid_or_misplaced_note_dates_fail_before_writing() {
         json!(null),
         json!(20201231),
     ] {
-        cases.push(json!({"raw":{"title":"a","content":"b","note_date":date}}));
+        cases.push(json!({"raw":{"title":"a","content":"b","note_date":date},
+            "wiki_updates":[{"slug":"test","tags":["甲","乙","丙","丁"],"markdown_body":"# 核对日期"}]}));
     }
     let before = s.db.revisions().unwrap();
     for args in cases {

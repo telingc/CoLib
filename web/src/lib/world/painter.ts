@@ -37,7 +37,7 @@ const verticalGutter = (height: number) => Math.min(164, Math.round(height * 0.2
 function createPainter(layout: GraphLayout, dark: boolean, art: Art) {
   const terrain = createTerrain(layout, dark, art);
   const water = ocean(dark);
-  const drawRoad = roadPainter(dark, terrain);
+  const drawRoads = roadPainter(dark, terrain);
   const network = roadNetwork(layout);
   const buildings = layout.rows.map((point) => building(layout, point));
 
@@ -113,7 +113,8 @@ function createPainter(layout: GraphLayout, dark: boolean, art: Art) {
     ctx.fillRect(left, top, w, h);
     terrain.draw(ctx, top, bottom);
     snapshots.set(canvas, { ...frame, left, top });
-    const active: GraphRoute[] = [];
+    const ordinary: { route: GraphRoute; alpha: number }[] = [];
+    const active: typeof ordinary = [];
     const highlighted = focus && network.active(focus, detail);
     const gates = new Map<Point, { count: number; alpha: number; active: boolean }>();
     const join = (point: Point, alpha: number, active: boolean) => {
@@ -127,19 +128,14 @@ function createPainter(layout: GraphLayout, dark: boolean, art: Art) {
     for (const road of network.visible(top - ROAD_PAD, bottom + ROAD_PAD, detail, focus)) {
       const { from, to } = road;
       const onRoute = !!highlighted && highlighted.has(road);
-      if (onRoute) {
-        active.push(road);
-      } else {
-        const muted =
-          member &&
-          !from.node.contributors.includes(member) &&
-          !to.node.contributors.includes(member);
-        ctx.globalAlpha = muted ? 0.26 : focus ? 0.39 : road.shortcut ? 0.8 : 1;
-        drawRoad(ctx, road, false);
-      }
+      const muted =
+        member &&
+        !from.node.contributors.includes(member) &&
+        !to.node.contributors.includes(member);
+      const alpha = onRoute ? 1 : muted ? 0.26 : focus ? 0.39 : road.shortcut ? 0.8 : 1;
+      (onRoute ? active : ordinary).push({ route: road, alpha });
       if (road.segment) {
         const { start, end, spur } = road.segment;
-        const alpha = onRoute ? 1 : ctx.globalAlpha;
         if (!spur) join(start, alpha, onRoute);
         join(end, alpha, onRoute);
       }
@@ -147,7 +143,8 @@ function createPainter(layout: GraphLayout, dark: boolean, art: Art) {
     ctx.globalAlpha = 1;
     const trace: string[] | undefined =
       pulse && !matchMedia("(prefers-reduced-motion: reduce)").matches ? [] : undefined;
-    for (const road of active) drawRoad(ctx, road, true, trace);
+    drawRoads(ctx, ordinary, false);
+    drawRoads(ctx, active, true, trace);
     for (const [point, gate] of gates) {
       if (gate.count < 3) continue;
       ctx.globalAlpha = gate.alpha;

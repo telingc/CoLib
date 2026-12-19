@@ -30,13 +30,13 @@ npm --prefix web run test:windows
 cargo build --release --locked
 ```
 
-升级到 v0.7.2 前，另存一份已验证的 v0.7.1 可执行文件。运行以下命令会在临时目录用旧程序创建测试账号、设备、邀请、笔记和修订。新程序检查旧回执和私有预览，测试撤回，再回退到旧程序新增一份投稿。最后切回新程序，检查草稿保留、恢复原稿、引用和新投稿。全部使用合成数据，无需复制线上文件。
+升级到 v0.7.3 前，另存一份已验证的 v0.7.2 可执行文件。下面的命令在临时目录模拟成员、设备、邀请、笔记、撤回和回退期间的新增投稿，最后检查数据库及 Git。不要使用正式数据运行。
 
 ```powershell
-python -B tests/upgrade.py --previous C:\staging\colib-0.7.1.exe --current target\release\colib.exe
+python -B tests/upgrade.py --previous C:\staging\colib-0.7.2.exe --current target\release\colib.exe
 ```
 
-选稿测试使用虚构原文、回环服务和临时成员。默认跳过真实笔记验收。经笔记所有者授权后，可在本机设置 `COLIB_READONLY_PROFILE` 和 `COLIB_READONLY_REFERENCE` 指向本机映射和既有评审清单，仅运行 `node --test --test-name-pattern="Real workspace" web/tests/workbench.test.mjs`。这项测试按 76 篇样本校验，不从网络获取数据。它使用独立的本机状态和离线模式，逐篇比对原文与哈希，复用已有分组评审，核对日期线索、未勾选默认值和再次扫描的增量结果。不要把真实路径、截图或清单上传至 CI。
+选稿测试使用虚构原文、回环服务和临时成员。真实验收需本人授权，在本机设置 `COLIB_READONLY_PROFILE` 和 `COLIB_READONLY_REFERENCE` 指向本机映射和先前的筛选参考。测试在临时状态目录使用虚构账号、不可连接的地址和 `--offline`，只为存疑项回放历史判断。核对原文哈希和不重复筛选，不截图、不同步、不发布。
 
 Windows 演练和 CI 仅使用临时签名密钥。手动演练可双击 `scripts/Xavier-Lab.cmd`，它使用本地调试程序和系统 .NET Framework 编译器，启动回环服务、临时管理员看板和空白用户目录。演练版内置模拟旧版 v0.5.99，使用独立服务的签名包做真实升级。点「模拟下次登录」调用更新器。关闭安装器后点「结束并清理」，也可以在终端按 Ctrl+C。浏览器下载目录里的演练版 EXE 没有账号信息，结束后可删除。
 
@@ -73,6 +73,10 @@ Mac 安装器和 Windows 使用同一份已签名的 `client.zip` 和 `release.j
 3. 保留上一版二进制和安装包。暂停服务，按 [数据备份与恢复](SELF-HOST.md) 同步保存 SQLite、Git 资料库、PDF 原件与配置。将三件套放进 `$COLIB_DATA_DIR/client-release/`，两件套放进 `$COLIB_DATA_DIR/mac-release/`。切换二进制后重启。缺包或校验不匹配时相应平台回退到通用 ZIP。
 4. 核对公开 HTTPS 站点的 `/health`、`/join`、`/install/CoLib.zip`、`/install/CoLib-Setup.exe`、`/install/CoLib-Setup.pkg`、`/install/release.json` 与 `/install/client.zip`。确认摘要一致、未认证 MCP 被拒绝，保留既有用户和邀请。写入测试只在隔离环境运行。
 5. 如有问题先停止写入，还原二进制和上一组签名文件。v0.6.9 在首次启动时将原账号凭据登记为独立设备，v0.6.8 仅识别原凭据，无法识别后来新增的设备。已被移除的原凭据不能复用。保留当前数据库和新增设备记录，优先发布版本号更高的修正版。不要用旧备份覆盖已有新写入的数据库。v0.7.0 的多轮提交和原稿版本需要对应版本的服务端读取，回退旧程序前要先核对新增的悬赏讨论与修订记录。
+
+### 从 v0.7.3 回退到 v0.7.2
+
+切换前保存同一版的服务、三个 Windows 文件、两个 Mac 文件和各自摘要。限制备份访问，记录 Git HEAD、工作区、设备及待确认计数。停服后核查 `note_journal` 为空，备份数据库并验证完整性。回退时只换成上版程序和安装包，沿用当前数据库及资料库。不要覆盖期间的新内容。恢复后验证健康、版本、Git、设备及请求回执。旧服务允许单独发布原稿，回退期间暂缓投稿。已升级的设备无需降级。修复后按正常发布流程切回。
 
 ### 从 v0.7.1 回退到 v0.7.0
 

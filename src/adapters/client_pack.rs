@@ -249,6 +249,14 @@ pub(super) fn skill_files(
         // v0.6.9's native Mac updater copies all skill assets, but only one
         // top-level logo. Keep both Codex variants available on old installs.
         ("assets/colib.svg", LIGHT_ICON.into()),
+        (
+            "assets/book-light.svg",
+            tool_art()["dashboard"]["light"].as_str().unwrap().into(),
+        ),
+        (
+            "assets/book-dark.svg",
+            tool_art()["dashboard"]["dark"].as_str().unwrap().into(),
+        ),
         ("assets/colib-dark.svg", DARK_ICON.into()),
         (
             "assets/tool-light.svg",

@@ -19,7 +19,11 @@
   --nb-line: var(--surface-border);
   --nb-sub: var(--muted-foreground);
   --nb-tint: color-mix(in srgb, var(--foreground) 4%, transparent);
-  --nb-blue: color-mix(in oklab, #6383b0 82%, var(--foreground));
+  --nb-ink: var(--foreground);
+  --primary: var(--foreground);
+  --primary-foreground: var(--background);
+  --ring: color-mix(in srgb, var(--foreground) 42%, transparent);
+  accent-color: var(--foreground);
   --nb-paper: color-mix(in oklab, var(--background) 76%, var(--surface));
   display: flex;
   flex-direction: column;
@@ -73,8 +77,8 @@
   font-size: 12px;
 }
 .nb-top .nb-follow[aria-pressed="true"] svg {
-  fill: var(--nb-blue);
-  color: var(--nb-blue);
+  fill: var(--nb-ink);
+  color: var(--nb-ink);
 }
 .nb-stage {
   display: grid;
@@ -137,7 +141,7 @@
 .nb-filters i,
 .nb-meta span:before {
   display: inline-block;
-  background: var(--nb-blue);
+  background: var(--nb-ink);
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -232,8 +236,8 @@
   color: var(--nb-sub);
 }
 .nb-row[aria-current="true"] .nb-glyph {
-  background: color-mix(in oklab, var(--nb-blue) 12%, transparent);
-  color: var(--nb-blue);
+  background: color-mix(in oklab, var(--nb-ink) 12%, transparent);
+  color: var(--nb-ink);
 }
 .nb-privacy,
 .nb-empty,
@@ -380,7 +384,7 @@
   padding-left: 14px;
 }
 .nb-compare section:last-child {
-  border-color: var(--nb-blue);
+  border-color: var(--nb-ink);
 }
 .nb-compare h4 {
   color: var(--nb-sub);
@@ -473,7 +477,7 @@
   font-size: inherit;
 }
 .nb-reason {
-  background: color-mix(in srgb, var(--nb-blue) 9%, transparent);
+  background: color-mix(in srgb, var(--nb-ink) 9%, transparent);
   margin-bottom: 10px;
   white-space: pre-wrap;
 }
@@ -678,7 +682,7 @@
     padding-block: 12px;
   }
   .nb-glyph {
-    color: var(--nb-blue);
+    color: var(--nb-ink);
   }
   .nb-row b {
     font-size: 14px;

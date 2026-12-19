@@ -268,7 +268,7 @@ pub const DEFAULT_SCHEMA_MD: &str = r#"# CoLib 知识库结构规范（SCHEMA.md
 - 作者修订须用 `raw.revision_of` 指向本人最新版，服务端另存 `--v2.md` 等完整原稿，在原稿头部的 `colib_revision` 保留前版、首稿与修订日。首稿日期只计算一次。
 - 手写稿只归档作者核对后的转写文字。用 `raw.kind="handwritten"` 和 `raw.transcription_confirmed=true`，正文不可遗留待核标记。
 - 导入旧笔记用 `raw.note_date` 指定已核实的原稿日期（YYYY-MM-DD）。省略时使用 UTC 当天。Git 和操作回执仍保留实际提交时间。
-- `wiki/<slug>.md`：扁平共享概念页（不再拆分 concepts/topics/sources 子目录），由各成员的本地 Agent 检索定位并在用户确认后通过 `commit` 工具写入或合并。
+- `wiki/<slug>.md` 为扁平共享概念页。每份投稿都要关联至少一页中文 Wiki。一句想法也可以，原稿按原样保存。成员的本地 Agent 整理或合并 Wiki，提交到个人待确认区，由本人在看板核对后发布。
 - `library/books/<book_slug>/`：PDF 馆藏编目，按需下载或按页预览。
 
 ## 2. 极简 5 字段 YAML Frontmatter（`wiki/<slug>.md`）

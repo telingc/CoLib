@@ -1,4 +1,3 @@
-use super::client_pack::{DARK_ICON, LIGHT_ICON};
 use crate::adapters::ui::render_mcp_panel_html;
 use crate::core::bounty::{reward_label, AnswerStatus, ReplyKind, REWARDS, REWARD_SCOPES};
 use crate::core::db::MemberRecord;
@@ -20,31 +19,10 @@ const LEGACY_PANEL_URI: &str = "ui://colib/panel.html";
 // Discovery always advertises PANEL_URI, never these compatibility aliases.
 const PANEL_RELEASES: &[&str] = &[
     "0.5.0", "0.5.1", "0.6.0", "0.6.1", "0.6.2", "0.6.3", "0.6.4", "0.6.5", "0.6.6", "0.6.7",
-    "0.6.8", "0.6.9", "0.7.0", "0.7.1", "0.7.2",
+    "0.6.8", "0.6.9", "0.7.0", "0.7.1", "0.7.2", "0.7.3",
 ];
 
-// Source the app entry points and server identity from the same offline
-// artwork as the plugin. No remote icon URL or image-origin permission.
-fn panel_icons() -> &'static Value {
-    static ICONS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-    ICONS.get_or_init(|| {
-        Value::Array(
-            [("light", LIGHT_ICON), ("dark", DARK_ICON)]
-                .into_iter()
-                .map(|(theme, svg)| {
-                    let data = base64::engine::general_purpose::STANDARD.encode(svg);
-                    json!({
-                        "src": format!("data:image/svg+xml;base64,{data}"),
-                        "mimeType": "image/svg+xml",
-                        "sizes": ["any"],
-                        "theme": theme
-                    })
-                })
-                .collect(),
-        )
-    })
-}
-
+// Embedded, theme-specific artwork works even with network access disabled.
 fn tool_icons(name: &str) -> &'static Value {
     static TOOLS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
     let icons = TOOLS.get_or_init(|| {
@@ -295,7 +273,7 @@ async fn dispatch_method(
             "resources": [{
                 "uri": PANEL_URI,
                 "name": "CoLib Companion Panel",
-                "icons": panel_icons(),
+                "icons": tool_icons("dashboard"),
                 "description": "Compact / full-canvas shadcn/ui workspace for CoLib",
                 "mimeType": "text/html;profile=mcp-app"
             }]
@@ -431,7 +409,7 @@ fn list_tools(member: &MemberRecord) -> Vec<Value> {
         }),
         json!({
             "name": "commit",
-            "description": "Archive a raw/<member>/ note and/or update/create flat 5-field YAML wiki/<slug>.md pages (with optimistic base_sha lock, H1/tags/sources validation, shrink guardrail, SQLite graph reindex, and git push). Use notes(action='prepare') for interactive notebook writes. Direct commit is for bounties and previously authorized legacy integrations or explicit batch imports.",
+            "description": "Archive a raw/<member>/ note together with one or more Wiki pages, or update/create flat 5-field YAML wiki/<slug>.md pages (with optimistic base_sha lock, H1/tags/sources validation, shrink guardrail, SQLite graph reindex, and git push). Use notes(action='prepare') for interactive notebook writes. Direct commit is for bounties and previously authorized legacy integrations or explicit batch imports.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -492,7 +470,7 @@ fn list_tools(member: &MemberRecord) -> Vec<Value> {
         }),
         json!({
             "name":"dashboard","title":"CoLib",
-            "icons": panel_icons(),
+            "icons": tool_icons("dashboard"),
             "description": "Open CoLib as a content tab only on a display request. Use show_colib in an existing tab when available. Background searches use locate/read. Views: view='notebook' (personal review, optional draft_id or own raw target), view='overview' (searchable Wiki graph, activity heatmap, bounties, bookshelf), view='library' (all books, optional query), view='bounties' (optional query or exact bounty_id, only opens details), view='note' (Wiki and on-demand original notes with section navigation and wide-screen comparison), or view='pdf' (PDF library reader).",
             "inputSchema": {
                 "type": "object",
@@ -521,7 +499,6 @@ fn list_tools(member: &MemberRecord) -> Vec<Value> {
         }),
         json!({
             "name":"explore","title":"CoLib",
-            "icons": panel_icons(),
             "description": "Open the CoLib graph and study dashboard (default view='global') or the same graph as a pixel map (view='pixel'). Buildings represent Wiki notes and ruins mark missing notes. Focusing a node only selects it. This tool never posts a bounty.",
             "inputSchema": {
                 "type": "object",
@@ -677,7 +654,7 @@ fn list_tools(member: &MemberRecord) -> Vec<Value> {
         "action":{"type":"string","enum":["list","get","prepare","status"]},
         "target":{"type":"string","description":"An exact raw path owned by this member, including any revision."},
         "draft_id":{"type":"string","description":"Private pending item returned by prepare. Never confirm it for the user."},
-        "edit_ticket":{"type":"string","description":"For prepare only. After a member requests changes, use exactly the matching get.edit.ticket and draft_id. Preserve raw unchanged. Replaces only that private suggestion."},
+        "edit_ticket":{"type":"string","description":"For prepare after a member requests Wiki work. Use get.edit.ticket and draft_id with request.wiki_updates only. The original and study date are reused. Replaces only that private suggestion."},
         "operation":{"type":"string","enum":["publish","withdraw","restore"],"default":"publish"},
         "reason":{"type":"string","maxLength":400,"description":"Private rationale for the user, e.g. the original derivation or uncertainty worth sharing."},
         "request_id":{"type":"string","maxLength":128,"description":"Stable identifier from the local import plan. Supply only to prepare a publication. Reuse for a retry."},
@@ -689,6 +666,7 @@ fn list_tools(member: &MemberRecord) -> Vec<Value> {
     app_input["properties"]["action"]["enum"] = json!([
         "clock",
         "list",
+        "batch",
         "get",
         "prepare",
         "status",
@@ -696,11 +674,12 @@ fn list_tools(member: &MemberRecord) -> Vec<Value> {
         "discard",
         "request_edit"
     ]);
+    app_input["properties"]["draft_ids"] = json!({"type":"array","items":{"type":"string"},"minItems":1,"maxItems":50,"uniqueItems":true});
     app_input["properties"]["feedback"] = json!({"type":"string","maxLength":800});
     app_input["properties"]["viewer_id"] = json!({"type":"string"});
     app_input["properties"]["guard"] = json!({"type":"string"});
     tools.push(json!({"name":"notes",
-        "description":"Manage only your own notebook. list returns metadata. get reads one target or draft_id. prepare saves a PRIVATE pending review (publish with request, withdraw/restore a complete family with target), never publishes. Ask before syncing private content. Display with show_colib(view='notebook',draft_id=...) or dashboard(view='notebook',draft_id=...). The member confirms in the app. Use status with draft_id to check the result, or request_ids for old receipts.",
+        "description":"Personal notebook. list returns metadata. get reads one target or draft_id. prepare saves a PRIVATE review only with permission. Each new or revised note needs a Wiki. With an edit_ticket send only request.wiki_updates. Use target for withdraw/restore. The member confirms in the app. Reuse the open review or show_colib(view='notebook',draft_id=...). Use status for receipts.",
         "inputSchema":input}));
     tools.push(json!({"name":"app_notes","description":"Member notebook and explicit user decisions in the private review panel.",
         "inputSchema":app_input,"_meta":{"ui":{"visibility":["app"]}}}));
@@ -815,7 +794,7 @@ async fn call_tool(
         "notes" => {
             let data = service.notebook(member, args, false).await?;
             let text = if data["status"] == "pending" {
-                "已保存为本人待确认草稿，尚未发布。"
+                "已加入你的待确认笔记，尚未发布。"
             } else {
                 "我的笔记 · 仅当前成员可见"
             };
@@ -1282,7 +1261,25 @@ async fn call_tool(
                 return Err(crate::core::reject("manual_confirmation_required",
                     "笔记和 Wiki 请先用 notes(action=prepare) 建立待确认项，在「我的笔记」中由本人核对发布。"));
             }
-            let res = service.commit_identified(member, req, key).await?;
+            // Old clients can recover an exact pre-upgrade receipt after a
+            // dropped connection. Never route a raw-only retry to a writer.
+            let res = if req.raw.is_some() && req.wiki_updates.is_empty() {
+                let denied = || {
+                    crate::core::reject(
+                        "wiki_required",
+                        "投稿必须同时整理 Wiki。请用 notes 准备原稿和 Wiki，由本人核对。",
+                    )
+                };
+                let key = key.as_deref().ok_or_else(denied)?;
+                let hash = crate::core::vault::content_sha256(&serde_json::to_string(&req)?);
+                let prior = service
+                    .db
+                    .receipt(&member.id, key, Some(&hash))?
+                    .ok_or_else(denied)?;
+                serde_json::from_str(&prior)?
+            } else {
+                service.commit_identified(member, req, key).await?
+            };
 
             let mut out = format!(
                 "已提交 @{} 的知识库更新（commit `{}`）：\n",

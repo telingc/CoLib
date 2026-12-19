@@ -17,6 +17,41 @@ function heading(text: string) {
   return text.match(/^# +([^\r\n]+)/m)?.[1].trim();
 }
 
+function inferredTitle(text: string) {
+  const body = text.replace(/^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)\s*/, "");
+  return (
+    Array.from(
+      body
+        .trim()
+        .split(/\r?\n/, 1)[0]
+        .replace(/^[-#>*\s]+/, ""),
+    )
+      .slice(0, 46)
+      .join("") || "随手记"
+  );
+}
+
+function originalDay(text: string, file: string, today: string) {
+  const meta = text.match(/^---\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)\s*(?:\r?\n|$)/)?.[1] ?? "";
+  const dates = Array.from(
+    meta.matchAll(
+      /^(?:note_date|date|created|created_at|笔记日期|学习日期|创建日期|日期)[ \t]*[:：][ \t]*['"]?(\d{4}-\d{2}-\d{2})(?!\d)/gim,
+    ),
+    (m) => m[1],
+  );
+  const filenameDate = file.match(/^(\d{4}-\d{2}-\d{2})(?=[-_ .])/)?.[1];
+  if (filenameDate) dates.push(filenameDate);
+  const day = dates[0];
+  return day &&
+    day >= "0001-01-01" &&
+    day <= today &&
+    new Set(dates).size === 1 &&
+    Number.isFinite(Date.parse(day)) &&
+    new Date(day).toISOString().slice(0, 10) === day
+    ? day
+    : today;
+}
+
 export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) {
   const [raw, setRaw] = useState(initial.raw);
   const [wikis, setWikis] = useState(initial.wiki_updates ?? []);
@@ -27,6 +62,8 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) 
   const [leaving, setLeaving] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const revision = !!raw?.revision_of;
+  const organize = !!raw && !wikis.length;
+  const [dateTouched, setDateTouched] = useState(!!initial.raw?.content);
   const handwritten = raw?.kind === "handwritten";
   const h1 = raw && heading(raw.content);
   const disabled = busy || reading;
@@ -45,11 +82,11 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) 
       if (file.size > maxBytes) throw Error("文件超过本次上传大小限制。");
       const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
       if (!text.trim() || text.includes("\0")) throw Error("文件为空或不是可读的 UTF-8 文本。");
-      const day = file.name.match(/^(\d{4}-\d{2}-\d{2})[-_ ]/)?.[1];
+      const day = originalDay(text, file.name, today);
       update({
         title: heading(text) || file.name.replace(/\.[^.]+$/, ""),
         content: text,
-        ...(!revision && day && day <= today ? { note_date: day } : {}),
+        ...(!revision && !dateTouched ? { note_date: day } : {}),
       });
     } catch (e) {
       setError(e instanceof TypeError ? "无法读取该文件，请使用 UTF-8 编码。" : errorText(e));
@@ -59,7 +96,7 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) 
   }
   function submit() {
     if (raw) {
-      if (!raw.content.trim() || !(h1 || raw.title.trim())) return setError("请填写标题和正文。");
+      if (!raw.content.trim()) return setError("请写下一句想法或选择笔记文件。");
       if (new TextEncoder().encode(raw.content).length > maxBytes)
         return setError("原稿超过大小限制，请拆分后上传。");
       if (raw.note_date && raw.note_date > today) return setError("学习日期不能晚于今天。");
@@ -70,8 +107,8 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) 
       raw: raw
         ? {
             ...raw,
-            title: h1 || raw.title.trim(),
-            note_date: raw.note_date || undefined,
+            title: h1 || raw.title.trim() || inferredTitle(raw.content),
+            note_date: raw.note_date || (revision ? undefined : today),
             ...(handwritten ? { transcription_confirmed: true } : {}),
           }
         : undefined,
@@ -153,7 +190,7 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) 
                     value={h1 || raw.title}
                     readOnly={!!h1}
                     disabled={disabled}
-                    placeholder="可直接使用正文的一级标题"
+                    placeholder="留空时取正文首行"
                     onChange={(e) => update({ title: e.target.value })}
                   />
                 </label>
@@ -164,7 +201,11 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) 
                     value={raw.note_date ?? ""}
                     max={today}
                     disabled={disabled || revision}
-                    onChange={(e) => update({ note_date: e.target.value })}
+                    onChange={(e) => {
+                      setDateTouched(true);
+                      update({ note_date: e.target.value });
+                    }}
+                    onBlur={() => !raw.note_date && update({ note_date: today })}
                   />
                 </label>
               </div>
@@ -174,9 +215,17 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) 
                   className="nb-textarea"
                   spellCheck={false}
                   disabled={disabled}
-                  placeholder={"也可以直接粘贴 Markdown，保留你的推导、疑问和想法。"}
+                  placeholder="一句想法也可以。留一点上下文，让同伴知道你在想什么。"
                   value={raw.content}
-                  onChange={(e) => update({ content: e.target.value })}
+                  onChange={(e) => {
+                    const content = e.target.value;
+                    update({
+                      content,
+                      ...(!dateTouched && !revision && !raw.content
+                        ? { note_date: originalDay(content, "", today) }
+                        : {}),
+                    });
+                  }}
                 />
               </label>
               {h1 && <p className="nb-muted">标题取自正文的第一行一级标题，可在正文中修改。</p>}
@@ -224,7 +273,9 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) 
         )}
         <p className="nb-hint">
           <LockKeyhole />
-          保存后，草稿将同步到服务端的个人待确认区。小组成员暂时看不到它。
+          {organize
+            ? "笔记将同步至个人待确认区，由本机 Agent 整理 Wiki。你确认后才与小组共享。"
+            : "仅本人可见，确认后才与小组共享。"}
         </p>
       </div>
       {error && (
@@ -256,7 +307,7 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) 
             </Button>
             <div className="flex-1" />
             <Button size="sm" disabled={disabled} onClick={submit}>
-              {busy ? "保存中…" : "保存并预览"}
+              {busy ? "保存中…" : organize ? "开始整理" : "保存并预览"}
               <ArrowRight />
             </Button>
           </>

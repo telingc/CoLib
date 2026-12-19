@@ -86,7 +86,7 @@ class LocalSelection(unittest.TestCase):
         self.scan()
         self.assertEqual(self.out["to_read"],0)
         self.assertEqual(self.agent("list")["prefs"],prefs)
-        self.assertFalse(self.entry["checked"])
+        self.assertTrue(self.entry["checked"])
         self.ui("choose", changes=[dict(id=self.entry["id"], checked=True)])
         self.paper = self.paper.rename(self.root/"renamed.md")
         self.scan()
@@ -114,6 +114,118 @@ class LocalSelection(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ui("submit",picks={key:"2024-10-02"})
         self.assertEqual(self.agent("next")["state"],"idle")
+
+    def test_undated_ideas_are_selected_but_never_queued_until_a_click(self):
+        self.scan()
+        key = self.entry["id"]
+        self.assertTrue(self.entry["auto_date"])
+        self.assertTrue(self.entry["checked"])
+        self.assertEqual(self.agent("list")["remaining"], 0)
+        self.assertEqual(self.agent("next")["state"], "idle")
+        with patch.object(w, "today", return_value="2026-05-02"):
+            with self.assertRaises(ValueError):
+                self.ui("submit", picks={key:"2026-05-01"})
+            self.assertEqual(self.ui("list")["rows"][0]["date"], "2026-05-02")
+            self.ui("submit", picks={key:"2026-05-02"})
+        self.assertEqual(self.agent("next")["date"], "2026-05-02")
+
+    def test_preselection_is_bounded_and_never_refills_on_uncheck(self):
+        for n in range(54):
+            (self.root / f"thought-{n}.md").write_text(f"我想检验猜想 {n}。", encoding="utf8")
+        self.scan()
+        selected = [r for r in self.ui("list")["rows"] if r["checked"]]
+        self.assertEqual(len(selected), 50)
+        self.ui("choose",changes=[dict(id=selected[0]["id"],checked=False)])
+        self.scan()
+        self.assertEqual(sum(r["checked"] for r in self.ui("list")["rows"]),49)
+        self.assertEqual(self.agent("next")["state"],"idle")
+
+    def test_late_ranking_after_uncheck_does_not_expand_selection(self):
+        (self.root / "unsure.md").write_text("非齐次方程及其边界条件", encoding="utf8")
+        self.scan()
+        item, = self.agent("list")["todo"]
+        self.assertTrue(self.entry["checked"])
+        self.ui("choose", changes=[dict(id=self.entry["id"], checked=False)])
+        self.agent("classify", scan=self.scan_id, items=[dict(id=item["id"], group="pick")])
+        self.assertTrue(all(r["ranked"] and not r["checked"] for r in self.ui("list")["rows"]))
+        self.assertEqual(self.agent("next")["state"], "idle")
+
+    def test_quick_notes_can_be_ideas_but_templates_and_duplicates_are_not_preselected(self):
+        examples = {"card": "deck: vocab\n\n给出定义",
+                    "my-card": "deck: vocab\n\n我发现这个定义会排除零。",
+                    "outline": "# 标题\n## 内容\n<!-- 暂空 -->",
+                    "short": "这个边界是开的吗？",
+                    "duplicate": self.paper.read_text(encoding="utf8"),
+                    "path": "我想核对 file:///tmp/private.png",
+                    "quote": "> 一段引文"}
+        for name, content in examples.items():
+            (self.root / (name + ".md")).write_text(content, encoding="utf8")
+        self.scan()
+        rows = {r["title"]: r for r in self.ui("list")["rows"]}
+        self.assertTrue(rows["my-card"]["checked"])
+        for name in ("card","outline","quote"):
+            self.assertEqual(rows[name]["group"],"skip")
+        self.assertFalse(rows["path"]["checked"])
+        self.assertEqual(sum(rows[n]["checked"] for n in ("duplicate","note")),1)
+        key = rows["short"]["id"]
+        self.assertNotEqual(rows["short"]["group"],"skip")
+        self.ui("choose",changes=[dict(id=key,checked=True)])
+        self.agent("classify",scan=self.scan_id,items=[dict(id=key,group="skip",reason="较短")])
+        item = next(r for r in self.ui("list")["rows"] if r["id"] == key)
+        self.assertTrue(item["checked"])
+        self.assertNotEqual(item["group"],"skip")
+
+    def test_clear_returns_to_source_day_and_private_globs_are_enforced_per_read(self):
+        self.paper.write_text("---\nnote_date: 2023-07-01\n---\n我猜边界不变。",encoding="utf8")
+        self.scan()
+        key = self.entry["id"]
+        for value, expected in (("2023-08-01","2023-08-01"),("","2023-07-01")):
+            self.assertEqual(self.ui("choose",changes=[dict(id=key,date=value)])["rows"][0]["date"],expected)
+        profile=next((self.state/"profiles").glob("*.json"))
+        data=json.loads(profile.read_text(encoding="utf8"))
+        data["exclude_globs"]=["*.md"]
+        profile.write_text(json.dumps(data),encoding="utf8")
+        with self.assertRaises(ValueError):
+            self.ui("preview",id=key)
+        with self.assertRaises(ValueError):
+            self.ui("submit",picks={key:"2023-07-01"})
+        self.assertEqual(self.agent("next")["state"],"idle")
+
+    def test_prepare_is_bound_to_source_lease_and_owner_and_never_takes_model_raw(self):
+        self.scan()
+        self.pick()
+        reply = w.call(self.state, False, "organize", dict(action="next",batch=self.key))
+        self.assertEqual(reply["content"][1]["text"],self.paper.read_bytes().decode("utf8"))
+        work = reply["structuredContent"]
+        self.assertNotIn("original", work)
+        args = dict(action="prepare",batch=self.key,id=work["id"],lease=work["lease"],wiki_updates=[
+            dict(slug="field", tags=["甲","乙","丙","丁"], markdown_body="# 电场")])
+        for changes in ({"raw":{"content":"touched"}},{"date":"2024-10-09"},{"action":"confirm"},
+                        {"lease":"another"},{"wiki_updates":[]},{"wiki_updates":[{"title":"oops"}]},
+                        {"wiki_updates":[dict(args["wiki_updates"][0],markdown_body="file:///tmp/raw")]}):
+            with self.assertRaises(ValueError):
+                w.call(self.state,False,"organize",{**args,**changes})
+        with self.assertRaises(ValueError):
+            w.call(self.state,True,"organize",args)
+        expected = self.paper.read_bytes()
+        self.paper.write_text("发生变化",encoding="utf8")
+        with self.assertRaises(ValueError):
+            w.call(self.state,False,"organize",args)
+        self.paper.write_bytes(expected)
+        with patch.object(w, "remote",return_value={"draft_id":"d-"+"a"*32}) as send:
+            self.assertEqual(w.call(self.state,False,"organize",args)["structuredContent"]["state"],"pending")
+            submitted=send.call_args.args[2]
+            self.assertTrue(send.call_args.kwargs["from_selection"])
+            self.assertEqual(submitted["request"]["raw"]["content"].encode("utf8"),expected)
+            self.assertNotIn(str(self.root),json.dumps(submitted,ensure_ascii=False))
+            self.assertEqual(submitted["request"]["raw"]["note_date"],work["date"])
+            self.assertEqual(submitted["request_id"],work["request"])
+            self.assertEqual(submitted["action"],"prepare")
+            self.assertEqual(self.agent("next")["state"],"idle")
+            with self.assertRaises(ValueError):
+                w.call(self.state,False,"organize",args)
+            send.assert_called_once()
+        self.assertEqual(self.ui("list")["rows"][0]["state"],"pending")
 
     def test_old_worker_cannot_resume_or_confirm_on_behalf_of_member(self):
         self.scan()
@@ -184,7 +296,8 @@ atlas_updated: 2025-07-01
 ---
 # 推导""", encoding="utf8")
         self.scan()
-        self.assertEqual((self.entry["hint_kind"],self.entry["hint"],self.entry["date"]),("建题","2025-01-02",""))
+        self.assertEqual((self.entry["hint_kind"],self.entry["hint"],self.entry["date"]),("建题","2025-01-02",w.today()))
+        self.assertTrue(self.entry["auto_date"])
         profile=next((self.state/"profiles").glob("*.json"))
         data=json.loads(profile.read_text(encoding="utf8"))
         data["workflow"]["date_fields"]=["studied_on","atlas_updated","updated"]
@@ -195,7 +308,8 @@ atlas_updated: 2025-07-01
         self.paper.write_text("---\natlas_card_date: 2024-02-29\n---\n",encoding="utf8")
         self.scan()
         self.assertEqual(self.entry["hint_kind"],"建卡")
-        self.assertFalse(self.entry["date"])
+        self.assertEqual(self.entry["date"], w.today())
+        self.assertTrue(self.entry["auto_date"])
         self.assertEqual(self.entry["group"],"skip")
 
     def test_changed_while_in_progress_needs_new_approval_and_rechecks_receipt(self):

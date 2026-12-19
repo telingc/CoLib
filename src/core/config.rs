@@ -79,7 +79,7 @@ impl AppConfig {
             max_md_bytes: env_parse("COLIB_MAX_MD_BYTES", 2 * 1024 * 1024),
             max_pdf_bytes: env_parse("COLIB_MAX_PDF_BYTES", 150 * 1024 * 1024),
             pdf_cache_bytes: env_parse("COLIB_PDF_CACHE_BYTES", 512 * 1024 * 1024),
-            member_hourly_limit: env_parse("COLIB_MEMBER_HOURLY_LIMIT", 30),
+            member_hourly_limit: env_parse("COLIB_MEMBER_HOURLY_LIMIT", 60),
         })
     }
 

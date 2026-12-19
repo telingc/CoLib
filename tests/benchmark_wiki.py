@@ -219,7 +219,9 @@ def verify_upgrade(previous, current):
                 for query in ["习题 2.111", "Griffiths 99.999"]:
                     assert not call("locate", {"queries": [query]})[0]["hits"]
                 assert call("locate", {"queries": ["Gauss’s law"]})[0]["hits"][0]["slug"] == "preserved"
-                reused = call("commit", {"raw": raw})[0]
+                reused = call("notes", {"action": "prepare", "request": {"raw": raw,
+                                "wiki_updates": [{"slug":"reuse-check","tags":["复用","原稿","推导","轨道"],
+                                "markdown_body":"# 复用核对\n\n{{colib:raw-citation}}"}]}})[0]["impact"]
                 assert reused["raw_reused"] and reused["raw_path"] == saved["raw_path"]
             assert before == inventory()
         print(json.dumps({"restarts": 2, "unchanged_files": len(before), "known": 42, "absent": 2}))

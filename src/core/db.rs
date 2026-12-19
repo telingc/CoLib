@@ -10,6 +10,18 @@ use std::sync::{
     Arc, Mutex,
 };
 
+#[derive(Serialize)]
+pub(crate) struct WriteWindow {
+    pub remaining: usize,
+    pub next_in_seconds: Option<i64>,
+}
+
+impl WriteWindow {
+    pub(crate) fn retry_after(&self) -> Option<i64> {
+        (self.remaining == 0).then_some(self.next_in_seconds.unwrap_or(3601))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemberRecord {
     pub id: String,
@@ -1218,28 +1230,48 @@ impl Db {
         .map_err(Into::into)
     }
 
+    /// Show capacity without spending a write on a private preview.
+    pub(crate) fn write_window(&self, member_id: &str, max_per_hour: usize) -> Result<WriteWindow> {
+        self.write_limit(member_id, max_per_hour, false)
+    }
+
     /// Reserve one write, or report how many seconds until a slot opens.
     pub fn reserve_write(&self, member_id: &str, max_per_hour: usize) -> Result<Option<i64>> {
+        Ok(self
+            .write_limit(member_id, max_per_hour, true)?
+            .retry_after())
+    }
+
+    fn write_limit(
+        &self,
+        member_id: &str,
+        max_per_hour: usize,
+        reserve: bool,
+    ) -> Result<WriteWindow> {
         let now = Utc::now().timestamp();
         let cutoff = now - 3600;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM rate_events WHERE created_at < ?1", [cutoff])?;
+        if reserve {
+            tx.execute("DELETE FROM rate_events WHERE created_at < ?1", [cutoff])?;
+        }
         let (count, oldest): (i64, Option<i64>) = tx.query_row(
             "SELECT COUNT(*), MIN(created_at) FROM rate_events WHERE member_id = ?1 AND created_at >= ?2",
             params![member_id, cutoff],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        if (count as usize) >= max_per_hour {
-            tx.commit()?;
-            return Ok(Some(oldest.unwrap_or(now) - cutoff + 1));
+        let remaining = max_per_hour.saturating_sub(count as usize);
+        if reserve && remaining != 0 {
+            tx.execute(
+                "INSERT INTO rate_events (member_id, created_at) VALUES (?1, ?2)",
+                params![member_id, now],
+            )?;
         }
-        tx.execute(
-            "INSERT INTO rate_events (member_id, created_at) VALUES (?1, ?2)",
-            params![member_id, now],
-        )?;
         tx.commit()?;
-        Ok(None)
+        Ok(WriteWindow {
+            remaining,
+            next_in_seconds: oldest.map(|timestamp| timestamp - cutoff + 1),
+        })
     }
 }
 

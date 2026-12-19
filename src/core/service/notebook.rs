@@ -11,6 +11,16 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+const ORGANIZE_WIKI: &str =
+    "为这篇笔记新建或补充中文 Wiki，保留个人观点、疑问和来源，按原文的详略整理。";
+
+fn wiki_required() -> anyhow::Error {
+    reject(
+        "wiki_required",
+        "这篇笔记还没有 Wiki。请在「我的笔记 → 待确认」中先交给 Agent 整理。",
+    )
+}
+
 pub(in crate::core) fn migrate_notebook(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS note_drafts(
@@ -141,7 +151,19 @@ impl CoreService {
             let owner=&actor.id;
             match action.as_str() {
                 "list"=>s.shelf(owner),
-                "get" if args["draft_id"].is_string()=>s.inspect_draft(&actor, &args, app),
+                "get" if args["draft_id"].is_string()=>s.inspect_draft(&actor, field(&args,"draft_id")?, app, false),
+                "batch" if app=>{
+                    let ids: Vec<String> = serde_json::from_value(args["draft_ids"].clone())?;
+                    ensure!((1..=50).contains(&ids.len()), "一次可核对 1 到 50 篇笔记。");
+                    let mut items = BTreeMap::new();
+                    for id in ids {
+                        ensure!(!items.contains_key(&id), "请勿重复选择笔记。");
+                        let view = s.inspect_draft(&actor, &id, true, true)?;
+                        items.insert(id, view);
+                    }
+                    let quota = s.db.write_window(owner, s.config.member_hourly_limit)?;
+                    Ok(json!({"items":items,"quota":quota}))
+                },
                 "get"=>s.note_detail(owner,field(&args,"target")?),
                 "prepare"=>s.prepare_draft(&actor,&args,app),
                 "request_edit"=>s.request_edit(owner,&args),
@@ -290,8 +312,13 @@ impl CoreService {
         Ok(json!({"ticket":ticket,"id":id}))
     }
 
-    fn inspect_draft(&self, actor: &MemberRecord, args: &Value, app: bool) -> Result<Value> {
-        let id = field(args, "draft_id")?;
+    fn inspect_draft(
+        &self,
+        actor: &MemberRecord,
+        id: &str,
+        app: bool,
+        compact: bool,
+    ) -> Result<Value> {
         let d = self.load_draft(&actor.id, id)?;
         ensure!(d.summary["status"] == "pending", conflict());
         let p: Proposal = serde_json::from_str(&d.payload)?;
@@ -302,6 +329,36 @@ impl CoreService {
             p.request.as_ref(),
         );
         let stale = preview.as_ref().is_ok_and(|v| v != &p.impact) || preview.is_err();
+        // One bounded read covers the visible selection. No source text, Wiki
+        // bodies or previous versions travel until a member expands one note.
+        if compact {
+            let eligible = !stale
+                && p.edit.is_none()
+                && d.summary["operation"] == "publish"
+                && p.impact["raw_reused"] == false
+                && p.request.as_ref().is_some_and(|req| {
+                    req.raw
+                        .as_ref()
+                        .is_some_and(|r| r.revision_of.is_none() && r.kind != "handwritten")
+                        && !req.wiki_updates.is_empty()
+                        && req
+                            .wiki_updates
+                            .iter()
+                            .all(|u| u.base_sha.as_deref().is_none_or(str::is_empty))
+                });
+            let pages: Vec<_> = p.impact["pages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|v| json!({"slug":v["slug"],"title":v["title"],"policy":v["policy"]}))
+                .collect();
+            return Ok(
+                json!({"draft":d.summary,"stale":stale,"bulk_eligible":eligible,
+                "guard":if eligible {Some(d.guard)} else {None},
+                "impact":{"title":p.impact["title"],"raw_path":p.impact["raw_path"],
+                          "note_date":p.impact["note_date"],"pages":pages}}),
+            );
+        }
         let mut view =
             json!({"draft":d.summary,"impact":p.impact,"request":p.request,"stale":stale});
         if let Some(edit) = p.edit {
@@ -318,6 +375,9 @@ impl CoreService {
             // Previous bodies are needed for a visual comparison only. They
             // never appear in the shelf, the Agent navigation or the event log.
             if let Some(req) = p.request.as_ref() {
+                view["quota"] = json!(self
+                    .db
+                    .write_window(&actor.id, self.config.member_hourly_limit)?);
                 let mut before = BTreeMap::new();
                 let targets = req
                     .wiki_updates
@@ -362,13 +422,22 @@ impl CoreService {
             let old: Proposal = serde_json::from_str(&d.payload)?;
             let edit = old.edit.context("请先在待确认页提出修改意见。")?;
             ensure!(edit["ticket"] == ticket, conflict());
-            let prior = old.request.context("需要已有的投稿草稿。")?;
-            let next = request.as_ref().context("需要完整的建议稿。")?;
+            let prior = old.request.context("需要已有的待确认笔记。")?;
+            let next = request.as_mut().context("需要完整的建议稿。")?;
+            // A ticket can only supply Wiki changes. Reuse the exact private
+            // original so the model need not echo it back (or risk altering it).
+            if next.raw.is_none() {
+                next.raw.clone_from(&prior.raw);
+            }
             ensure!(
                 serde_json::to_value(&prior.raw)? == serde_json::to_value(&next.raw)?,
                 reject("original_changed", "修改润色建议时须完整保留原稿及日期。")
             );
-            previous = Some(json!({"feedback":edit["feedback"],"wiki_updates":prior.wiki_updates}));
+            ensure!(!next.wiki_updates.is_empty(), wiki_required());
+            if !prior.wiki_updates.is_empty() {
+                previous =
+                    Some(json!({"feedback":edit["feedback"],"wiki_updates":prior.wiki_updates}));
+            }
             edit_guard = Some(d.guard);
         }
         let request_id = args["request_id"].as_str();
@@ -428,10 +497,21 @@ impl CoreService {
         }
         let title = field(&impact, "title")?;
         let canonical = impact["root"].as_str().unwrap_or("");
+        let needs_wiki = request
+            .as_ref()
+            .is_some_and(|r| r.raw.is_some() && r.wiki_updates.is_empty());
+        // The editor has one hand-off. Persist its ticket atomically with the
+        // private note, so closing the tab or losing the reply is recoverable.
+        let edit = (app && needs_wiki).then(|| {
+            json!({
+                "ticket":format!("edit-{:032x}",rand::random::<u128>()),
+                "feedback":ORGANIZE_WIKI
+            })
+        });
         let data = serde_json::to_string(&Proposal {
             request,
             impact: impact.clone(),
-            edit: None,
+            edit: edit.clone(),
             previous,
         })?;
         ensure!(
@@ -450,7 +530,7 @@ impl CoreService {
                     app || edit_guard.is_some(),
                     reject(
                         "manual_confirmation_required",
-                        "Agent 可另存新建议，不能覆盖他人已核对的草稿。"
+                        "Agent 可另存新建议，不能覆盖他人已核对的笔记。"
                     )
                 );
                 let token = match &edit_guard {
@@ -475,7 +555,7 @@ impl CoreService {
             )?;
             ensure!(
                 count < 50 && bytes + data.len() <= 64 * 1024 * 1024,
-                reject("too_many_drafts", "待确认区已满，请先处理现有草稿。")
+                reject("too_many_drafts", "待确认区已满，请先处理待确认的笔记。")
             );
             tx.execute("INSERT INTO note_drafts(id,member_id,created,origin,operation,title,target,reason,status,guard,payload)
                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'pending',?9,?10)",
@@ -486,10 +566,17 @@ impl CoreService {
             }
             tx.commit()?;
         }
-        Ok(
-            json!({"id":id,"draft_id":id,"status":"pending","title":title,"operation":op,
-            "impact":impact,"next":"在 CoLib 标签页打开 notebook，使用 draft_id 展示待确认详情。由本人核对后确认。"}),
-        )
+        let next = if needs_wiki {
+            "已保存个人笔记。请在「我的笔记 → 待确认」中整理 Wiki，核对后才能发布。"
+        } else {
+            "在 CoLib 标签页打开 notebook，使用 draft_id 展示待确认详情。由本人核对后确认。"
+        };
+        let mut reply = json!({"id":id,"draft_id":id,"status":"pending","title":title,"operation":op,
+            "impact":impact,"next":next});
+        if let Some(edit) = edit {
+            reply["edit"] = edit;
+        }
+        Ok(reply)
     }
 
     fn preview(
@@ -507,7 +594,7 @@ impl CoreService {
         let req = req.context("请提供要预览的原稿或完整 Wiki")?;
         ensure!(
             req.bounty.is_none() && (req.raw.is_some() || !req.wiki_updates.is_empty()),
-            "笔记草稿只能包含原稿和 Wiki，悬赏请单独操作。"
+            "笔记只能包含原稿和 Wiki，悬赏请单独操作。"
         );
         ensure!(req.wiki_updates.len() <= 16, "一次最多预览 16 页 Wiki");
         let now = Utc::now().date_naive();
@@ -579,6 +666,9 @@ impl CoreService {
             .map_err(|_| conflict())?;
         ensure!(current == p.impact, conflict());
         if let Some(mut req) = p.request {
+            // Apply to cached v0.7.2 drafts and every confirmation path,
+            // including batch review. Wiki-only proposals remain supported.
+            ensure!(!req.wiki_updates.is_empty(), wiki_required());
             // Never let the private reason or arbitrary text land in LOG.md.
             req.log_summary = None;
             let key = self

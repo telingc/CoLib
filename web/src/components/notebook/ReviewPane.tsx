@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { Button } from "../ui/button";
 import { Compare, Ink, Pages } from "./Content";
-import { previewBody, verbs, type Review } from "./types";
+import { organizeNote, previewBody, verbs, type Review } from "./types";
 
 interface Props {
   review: Review;
@@ -31,6 +31,7 @@ export function ReviewPane({ review, viewer, busy, edit, decide, requestEdit }: 
   const previous = raw?.revision_of && before?.[raw.revision_of];
   const handwritten = raw?.kind === "handwritten";
   const publishing = draft.operation === "publish";
+  const needsWiki = publishing && !!raw && !impact.pages.length;
   const removing = draft.operation === "withdraw";
   const kept = impact.pages.some((p) => p.policy === "keep");
   const action = raw?.revision_of ? "发布新版" : verbs[draft.operation];
@@ -76,6 +77,12 @@ export function ReviewPane({ review, viewer, busy, edit, decide, requestEdit }: 
               <LockKeyhole size={13} />
               确认前仅本人可见，发布后小组成员可读。
             </p>
+            {!needsWiki && review.quota?.remaining === 0 && (
+              <p className="nb-hint nb-warning" role="status">
+                <CircleAlert />
+                <span>核对时本小时的写入次数已用完。笔记已保留，可稍后再确认。</span>
+              </p>
+            )}
             {review.previous && (
               <details className="nb-sources mb-3">
                 <summary>Agent 已修改 · 查看上版建议</summary>
@@ -86,7 +93,7 @@ export function ReviewPane({ review, viewer, busy, edit, decide, requestEdit }: 
                 {!review.previous.wiki_updates.length && <p>上版仅包含原稿。</p>}
               </details>
             )}
-            {review.edit && (
+            {review.edit && !needsWiki && (
               <p className="nb-reason">
                 已保存修改意见，等待 Agent 返回新版 · {review.edit.feedback}
               </p>
@@ -104,8 +111,12 @@ export function ReviewPane({ review, viewer, busy, edit, decide, requestEdit }: 
                 ) : (
                   <Ink text={raw.content} title={impact.title} />
                 )}
-                {!impact.pages.length && (
-                  <p className="nb-muted mt-4">这次只发布原稿，Wiki 和图谱保持不变。</p>
+                {needsWiki && (
+                  <p className="nb-reason" role="status">
+                    {review.edit
+                      ? "等待 Agent 返回 Wiki。没有收到回应时，可以重新发送整理请求。"
+                      : "先整理 Wiki，核对后笔记和 Wiki 一起发布。"}
+                  </p>
                 )}
               </section>
             )}
@@ -158,7 +169,7 @@ export function ReviewPane({ review, viewer, busy, edit, decide, requestEdit }: 
                 我已对照手写原件核对公式和符号
               </label>
             )}
-            {editing ? (
+            {needsWiki ? null : editing ? (
               <div className="nb-feedback" data-colib-draft>
                 <div className="flex flex-wrap gap-1">
                   {["保留原推导", "补充解释", "修正公式", "调整 Wiki 关联"].map((label) => (
@@ -252,7 +263,7 @@ export function ReviewPane({ review, viewer, busy, edit, decide, requestEdit }: 
       <div className="nb-actions">
         {discard ? (
           <>
-            <span className="text-xs">丢弃这份草稿？</span>
+            <span className="text-xs">取消这次投稿？</span>
             <div className="flex-1" />
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDiscard(false)}>
               取消
@@ -263,7 +274,7 @@ export function ReviewPane({ review, viewer, busy, edit, decide, requestEdit }: 
               disabled={busy}
               onClick={() => decide("discard")}
             >
-              确认丢弃
+              确认取消投稿
             </Button>
           </>
         ) : (
@@ -274,7 +285,7 @@ export function ReviewPane({ review, viewer, busy, edit, decide, requestEdit }: 
               disabled={busy}
               onClick={() => (publishing ? setDiscard(true) : decide("discard"))}
             >
-              {publishing ? "丢弃" : removing ? "取消撤回" : "取消恢复"}
+              {publishing ? "取消投稿" : removing ? "取消撤回" : "取消恢复"}
             </Button>
             <div className="flex-1" />
             {publishing && (
@@ -283,15 +294,26 @@ export function ReviewPane({ review, viewer, busy, edit, decide, requestEdit }: 
                 编辑
               </Button>
             )}
-            <Button
-              size="sm"
-              variant={removing ? "destructive" : "default"}
-              disabled={busy || review.stale || (handwritten && !checked)}
-              onClick={() => decide("confirm")}
-            >
-              {removing ? <Undo2 /> : publishing ? <Check /> : <ArrowUpFromLine />}
-              {busy ? "处理中…" : "确认" + action}
-            </Button>
+            {needsWiki ? (
+              <Button
+                size="sm"
+                disabled={busy || review.stale}
+                onClick={() => requestEdit(organizeNote)}
+              >
+                <MessageSquareText />
+                {review.edit ? "重新发送" : "整理 Wiki"}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant={removing ? "destructive" : "default"}
+                disabled={busy || review.stale || (handwritten && !checked)}
+                onClick={() => decide("confirm")}
+              >
+                {removing ? <Undo2 /> : publishing ? <Check /> : <ArrowUpFromLine />}
+                {busy ? "处理中…" : "确认" + action}
+              </Button>
+            )}
           </>
         )}
       </div>

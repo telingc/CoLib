@@ -23,6 +23,7 @@ import {
   errorText,
   labels,
   notebookClient,
+  wikiHandoff,
   type Call,
   verbs,
   type Draft,
@@ -55,7 +56,7 @@ interface Props {
 
 const blank = {
   published: "你还没有发布过笔记",
-  pending: "没有需要确认的草稿",
+  pending: "没有待确认的笔记",
   withdrawn: "撤回后的笔记会保留在这里",
 };
 
@@ -235,6 +236,7 @@ export function NotebookView({
       setQuery("");
       show({ kind: "draft", key: created.id });
       retry();
+      if (created.edit?.ticket) ask(wikiHandoff(created.id, created.edit.ticket));
     });
   }
   function decide(action: "confirm" | "discard") {
@@ -246,7 +248,7 @@ export function NotebookView({
       if (action === "discard") {
         if (draft.operation === "publish") {
           show();
-          setToast("已丢弃草稿");
+          setToast("已取消投稿");
         } else {
           const cancelWithdraw = draft.operation === "withdraw";
           setFilter(cancelWithdraw ? "published" : "withdrawn");
@@ -287,13 +289,7 @@ export function NotebookView({
       });
       setReview({ ...review, edit: { ticket, feedback } });
       retry();
-      ask(
-        "请修改我的 CoLib 待确认稿 " +
-          id +
-          "。用 notes(get) 核对本次 edit.ticket 为 " +
-          ticket +
-          "，按 edit.feedback 修改 Wiki，完整保留 request.raw，用 notes(prepare, draft_id, edit_ticket, request) 更新建议。看板会自动刷新。无需另开标签，不要发布。",
-      );
+      ask(wikiHandoff(id, ticket));
     });
   }
   const rows =
@@ -555,7 +551,7 @@ export function NotebookView({
                 {!selection && shelf && (
                   <p>
                     {filter === "pending"
-                      ? "你和 Agent 准备的草稿都在这里核对。"
+                      ? "在这里核对笔记和 Wiki，确认后才共享。"
                       : filter === "withdrawn"
                         ? "恢复前，你可以逐一查看原稿版本和关联页面。"
                         : rows.length

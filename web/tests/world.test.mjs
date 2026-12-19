@@ -93,6 +93,68 @@ test("Dense roads share junctions, but only direct neighbours get highlighted do
   assert.deepEqual({ nodes, edges }, before);
 });
 
+test("A small fork shares one hillside even when its houses are many rows apart", () => {
+  // Five connected houses, a separate long crossing and a short local path.
+  // No high-degree hub. The parallel edges used to build two sets of stairs.
+  const nodes = Array.from({ length: 29 }, (_, i) => ({
+    id: "n" + i,
+    revision: 29 - i,
+    kind: "concept",
+    label: "n" + i,
+    contributors: [],
+  }));
+  const edges = [
+    [1, 25],
+    [26, 1],
+    [25, 26],
+    [2, 25],
+    [22, 25],
+    [3, 24],
+    [11, 12],
+    [12, 11],
+  ].map(([a, b]) => ({
+    source: "n" + a,
+    target: "n" + b,
+    kind: "wikilink",
+  }));
+  for (const compact of [true, false]) {
+    const layout = layoutGraph({ nodes, edges }, compact);
+    const net = roadNetwork(layout);
+    const plan = createTrails(layout, (_, y) =>
+      Math.abs(y - layout.rows[15].y) < 7 ? Surface.Face : Surface.Plain,
+    );
+    for (const detail of [false, true]) {
+      const middle = net.visible(layout.rows[14].y, layout.rows[16].y, detail);
+      const shared = middle.filter((r) => r.segment);
+      assert.equal(shared.length, 1);
+      assert.equal(middle.length, 2);
+      assert.equal(net.active("n1", detail).has(shared[0]), true);
+      assert.equal(net.active("n3", detail).has(shared[0]), false);
+      const doors = [...net.active("n1", detail)]
+        .filter((r) => r.segment?.spur)
+        .map((r) => r.from.row)
+        .sort((a, b) => a - b);
+      assert.deepEqual(doors, [1, 25, 26]);
+      const parts = plan(shared[0], 0, layout.svgHeight);
+      assert.ok(parts.length > 1);
+      for (let i = 1; i < parts.length; i++) {
+        assert.deepEqual(parts[i - 1].points.at(-1), parts[i].points[0]);
+      }
+      const path = parts.flatMap((p) => p.points);
+      const { material } = roadProfile(path, "wikilink", (_, y) =>
+        Math.abs(y - layout.rows[15].y) < 7 ? Surface.Face : Surface.Plain,
+      );
+      assert.equal(
+        material.filter((m, i) => m === Surface.Face && material[i - 1] !== Surface.Face).length,
+        1,
+      );
+      const local = [...net.active("n12", detail)];
+      assert.equal(local.length, 1);
+      assert.equal(local[0].segment, undefined);
+    }
+  }
+});
+
 test("A thousand-spoke hub keeps a bounded number of visible shared segments", () => {
   const nodes = Array.from({ length: 1001 }, (_, i) => ({
     id: "n" + i,

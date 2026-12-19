@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { AgentHandoff } from "@/components/AgentHandoff";
 import { Workbench } from "@/components/notebook/Workbench";
 import type { Call } from "@/components/notebook/types";
-import { setPageTheme } from "@/lib/pageTheme";
+import { followSystemTheme, setPageTheme } from "@/lib/pageTheme";
 import "./index.css";
 
 type Session = { batch: string; secret: string; viewer: string; offline: boolean };
@@ -121,6 +121,8 @@ async function restore() {
   if (!received) status("未能恢复这次选稿，请在原设备重新打开。", true);
 }
 
+// Honour the device theme until the first explicit host theme arrives.
+const stopSystemTheme = followSystemTheme();
 status("正在读取本机选稿…");
 app.ontoolinput = (input) => {
   if (typeof input.arguments?.batch === "string") batch = input.arguments.batch;
@@ -132,6 +134,7 @@ app.ontoolresult = (result) => {
 };
 function context(ctx: NonNullable<ReturnType<App["getHostContext"]>>) {
   if (ctx.theme) {
+    stopSystemTheme();
     applyDocumentTheme(ctx.theme);
     setPageTheme(ctx.theme === "dark");
   }

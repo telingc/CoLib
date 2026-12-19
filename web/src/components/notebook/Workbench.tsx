@@ -23,6 +23,7 @@ import { Button } from "../ui/button";
 import { Ink } from "./Content";
 import { NotebookView } from "./NotebookView";
 import { errorText, type Call, type NotebookEntry } from "./types";
+import { ToggleAll, useRangeSelection } from "./Selection";
 import "./workbench.css";
 
 type Preferences = { cards: boolean; extracts: boolean; attempts: boolean };
@@ -32,6 +33,7 @@ type Entry = {
   date: string;
   source?: string;
   manual_date?: boolean;
+  auto_date?: boolean;
   hint?: string;
   hint_kind?: string;
   group: "pick" | "review" | "skip";
@@ -71,12 +73,12 @@ const states = {
   queued: "等待 Agent",
   working: "整理中",
   failed: "需处理",
-  pending: "待核对草稿",
+  pending: "待确认",
   changed_pending: "待核对旧稿",
   saved: "已发布",
   withdrawn: "已撤回",
 };
-const groups = { pick: "推荐", review: "待核对", skip: "已略过", queue: "进度", all: "全部" };
+const groups = { pick: "候选笔记", skip: "已略过", queue: "进度" };
 const options = {
   cards: "默认略过复习卡片",
   extracts: "默认略过纯摘抄与模板",
@@ -96,7 +98,7 @@ function selectable(r: Entry) {
   return r.state === "new" || r.state === "changed";
 }
 function group(r: Entry) {
-  return !selectable(r) ? "queue" : r.ignored ? "skip" : r.group;
+  return !selectable(r) ? "queue" : r.ignored || r.group === "skip" ? "skip" : "pick";
 }
 function Modal({
   title,
@@ -140,6 +142,30 @@ function DateInput({ row, today, set }: { row: Entry; today: string; set: (v: st
     />
   );
 }
+type Change = { id: string; checked?: boolean; ignored?: boolean; date?: string };
+function optimistic(batch: Batch, pending: Map<string, Change>): Batch {
+  if (!pending.size) return batch;
+  return {
+    ...batch,
+    rows: batch.rows.map((r) => {
+      const c = pending.get(r.id);
+      if (!c || !selectable(r)) return r;
+      const next = { ...r, ...c };
+      if (c.ignored) next.checked = false;
+      else if (c.checked || c.ignored === false) {
+        if (next.group === "skip") next.reason = "";
+        next.group = "pick";
+        next.ignored = false;
+      }
+      if (c.date !== undefined) {
+        next.manual_date = !!c.date;
+        next.auto_date = !c.date;
+        next.date = c.date || batch.today;
+      }
+      return next;
+    }),
+  };
+}
 type Props = { call: Call; viewer: string; offline: boolean; ask: (text: string) => void };
 
 export function Workbench({ call, viewer, offline, ask }: Props) {
@@ -152,6 +178,11 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
   const [modal, setModal] = useState<"prefs" | "dates">();
   const [prefs, setPrefs] = useState<Preferences>();
   const [busy, setBusy] = useState(false);
+  const [bulkDay, setBulkDay] = useState("");
+  const [automaticOnly, setAutomaticOnly] = useState(true);
+  const pending = useRef(new Map<string, Change>());
+  const writing = useRef(false);
+  const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState("");
   const [connection, setConnection] = useState("");
   const [review, setReview] = useState<NotebookEntry>();
@@ -162,10 +193,18 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
   const running = useRef(false);
   const apply = useCallback(
     (data: Batch) => {
-      if (!data.rows || data.viewer !== viewer || (latest.current && data.rev < latest.current.rev))
-        return;
+      const prev = latest.current;
+      if (data.viewer !== viewer || (prev && data.rev < prev.rev)) return;
+      if (!data.rows) {
+        if (!prev || data.rev !== prev.rev || data.today === prev.today) return;
+        data = {
+          ...prev,
+          today: data.today,
+          rows: prev.rows.map((r) => (r.auto_date ? { ...r, date: data.today } : r)),
+        };
+      }
       latest.current = data;
-      setBatch(data);
+      setBatch(optimistic(data, pending.current));
     },
     [viewer],
   );
@@ -178,17 +217,28 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
         apply(reply);
         if (canSync || !data) setConnection("");
       } catch (e) {
+        // A slow or failed receipt check must not hide local progress.
+        if (canSync) {
+          try {
+            apply(await call<Batch>({ action: "list", rev: data?.rev }));
+          } catch {
+            /* Show the original connection error below. */
+          }
+        }
         setConnection(errorText(e));
       }
     },
     [call, apply, offline],
   );
 
+  const tracking = batch?.rows.some((r) => r.state === "working" || r.state === "queued");
   useEffect(() => {
     if (review) return;
     let active = true;
     let timer = 0;
-    let lastSync = 0;
+    // Re-evaluate the timer as soon as a queue starts. The worker reports
+    // to the local ledger first, so the first poll needs no network request.
+    let lastSync = tracking ? Date.now() : 0;
     let polling = false;
     const run = async () => {
       if (!active || document.hidden || polling) return;
@@ -218,7 +268,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", run);
     };
-  }, [sync, review]);
+  }, [sync, review, tracking]);
   // The same private review component is used by both MCP entry points.
   const localReview: Call = useCallback(
     async <T,>(review: Record<string, unknown>) => {
@@ -260,7 +310,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
   }, [review, localReview]);
 
   async function update(args: Record<string, unknown>, done?: (result: Batch) => void) {
-    if (running.current || !batch) return;
+    if (running.current || writing.current || !batch) return;
     running.current = true;
     setBusy(true);
     setProblem("");
@@ -285,7 +335,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
     const timer = window.setTimeout(() => setResumeScreening(true), 45000);
     return () => clearTimeout(timer);
   }, [todo, batch?.scan, offline]);
-  const counts = { pick: 0, review: 0, skip: 0, queue: 0, all: rows.length };
+  const counts = { pick: 0, skip: 0, queue: 0 };
   for (const row of rows) counts[group(row)]++;
   const queue = rows.filter((r) => ["queued", "working", "failed"].includes(r.state));
   const active = queue.some((r) => r.state !== "failed");
@@ -294,14 +344,17 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
     (r) => !!r.draft && (r.state === "pending" || r.state === "changed_pending"),
   );
   const selected = rows.filter((r) => r.checked && selectable(r));
-  const missing = selected.filter((r) => !r.date);
-  const current = filter ?? (active || ready.length ? "queue" : counts.pick ? "pick" : "all");
+  const automatic = selected.filter((r) => r.auto_date);
+  const dateTargets = automaticOnly && automatic.length ? automatic : selected;
+  const current =
+    filter ??
+    (active || ready.length ? "queue" : counts.pick ? "pick" : counts.skip ? "skip" : "pick");
   const shown = useMemo(() => {
     const search = query.toLocaleLowerCase().trim();
     const filtered =
       batch?.rows.filter(
         (r) =>
-          (current === "all" || group(r) === current) &&
+          group(r) === current &&
           (!search || (r.title + " " + r.reason).toLocaleLowerCase().includes(search)),
       ) ?? [];
     if (current === "queue") {
@@ -318,6 +371,11 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
     }
     return filtered;
   }, [batch, current, query]);
+  const choices = shown.filter(selectable);
+  const visibleSelected = choices.filter((r) => r.checked).length;
+  const selectRange = (changes: { id: string; checked: boolean }[]) =>
+    choose(changes.map((c) => ({ ...c, ignored: false })));
+  const checkbox = useRangeSelection(choices, selectRange);
   const focused = shown.find((r) => r.id === detail) ?? shown[0];
   const id = focused?.id;
   useEffect(() => {
@@ -368,33 +426,44 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
       />
     );
 
-  const choose = (
-    changes: { id: string; checked?: boolean; ignored?: boolean; date?: string }[],
-  ) => {
-    if (running.current || !changes.length) return;
-    const byId = new Map(changes.map((c) => [c.id, c]));
-    setBatch({
-      ...batch,
-      rows: batch.rows.map((r) => {
-        const change = byId.get(r.id);
-        if (!change) return r;
-        return { ...r, ...change, ...(change.ignored ? { checked: false } : {}) };
-      }),
-    });
-    void update({ action: "choose", changes });
-  };
+  function choose(changes: Change[]) {
+    if (running.current || !changes.length || !batch) return;
+    for (const c of changes) {
+      pending.current.set(c.id, { ...pending.current.get(c.id), ...c });
+    }
+    setBatch(optimistic(batch, pending.current));
+    if (!writing.current) void flush(batch.scan);
+  }
+  async function flush(scan: string) {
+    writing.current = true;
+    setSaving(true);
+    setProblem("");
+    try {
+      while (pending.current.size) {
+        const changes = [...pending.current.values()];
+        const result = await call<Batch>({ action: "choose", changes, scan });
+        for (const c of changes) if (pending.current.get(c.id) === c) pending.current.delete(c.id);
+        apply(result);
+      }
+    } catch (e) {
+      pending.current.clear();
+      setBatch(latest.current);
+      setProblem(errorText(e));
+      void sync();
+    } finally {
+      writing.current = false;
+      setSaving(false);
+    }
+  }
   const toggle = (r: Entry) => choose([{ id: r.id, checked: !r.checked, ignored: false }]);
   const request = (b: Batch) =>
     ask(
       "请继续 CoLib 本机整理任务 " +
         b.id +
-        "。仅处理 organize(next) 返回的已勾选稿，按本机学习日期整理，逐篇核验 check 后同步个人待确认区并 done 回报。不要发布，不另开标签页，不生成清单文件。",
+        "。仅处理 organize(next) 领取的笔记，查重后用 organize(prepare, batch, id, lease, wiki_updates) 返回中文 Wiki。本机沿用原稿并同步到我的待确认区。不要代发布、重开页面或生成清单。",
     );
   const submit = () => {
-    if (missing.length) {
-      setModal("dates");
-      return;
-    }
+    if (offline || saving || !selected.length || selected.length > 50) return;
     void update(
       { action: "submit", picks: Object.fromEntries(selected.map((r) => [r.id, r.date])) },
       (next) => {
@@ -407,7 +476,6 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
     );
   };
   const retry = (r: Entry) => void update({ action: "retry", id: r.id }, request);
-  const recommended = rows.filter((r) => group(r) === "pick" && !r.checked);
   const dateInput = (r: Entry) => (
     <DateInput row={r} today={batch.today} set={(date) => choose([{ id: r.id, date }])} />
   );
@@ -457,7 +525,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
           <Button
             size="sm"
             variant="outline"
-            aria-label="查看待确认稿"
+            aria-label="打开待确认列表"
             onClick={() =>
               setReview(ready[0]?.draft ? { draft_id: ready[0].draft } : { pending: true })
             }
@@ -499,8 +567,8 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
                       ? "Agent 正在整理"
                       : "已选稿，等待 Agent"
                   : todo
-                    ? "已分析 " + (rows.length - todo) + " / " + rows.length + " 篇"
-                    : "已分析 " + rows.length + " 篇 · 仅本机可见"}
+                    ? "还在核对 " + todo + " 篇 · 可先选择"
+                    : rows.length + " 篇 · 仅本机可见"}
               </small>
             </div>
             {!active && resumeScreening && todo > 0 && (
@@ -567,17 +635,39 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
               }}
             />
           </label>
-          <div className="nb-rows" key={current}>
+          {current !== "queue" && (
+            <div className="wb-select">
+              <ToggleAll
+                rows={choices}
+                change={selectRange}
+                disabled={busy}
+                label={query.trim() ? "全选搜索结果" : "全选"}
+              />
+              <span>
+                {visibleSelected} / {choices.length}
+              </span>
+              {selected.length > 0 && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={busy || saving}
+                  onClick={() => {
+                    setBulkDay(batch.today);
+                    setAutomaticOnly(automatic.length > 0);
+                    setModal("dates");
+                  }}
+                >
+                  <CalendarDays />
+                  改日期
+                </Button>
+              )}
+            </div>
+          )}
+          <div className="nb-rows" key={current} data-pick-list>
             {shown.map((r) => (
-              <div key={r.id} className="wb-row" data-current={r.id === id}>
+              <div key={r.id} className="wb-row" data-current={r.id === id} data-pick={r.id}>
                 {selectable(r) ? (
-                  <input
-                    type="checkbox"
-                    aria-label={"选择 " + r.title}
-                    disabled={busy}
-                    checked={r.checked}
-                    onChange={() => toggle(r)}
-                  />
+                  <input {...checkbox(r)} aria-label={"选择 " + r.title} disabled={busy} />
                 ) : (
                   <FileText size={15} />
                 )}
@@ -593,8 +683,17 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
                   <small>
                     {!selectable(r)
                       ? states[r.state] + (r.error ? " · " + r.error : "")
-                      : (r.state === "changed" ? "有改动 · " : "") +
-                        (r.ignored ? "已手动略过" : r.reason)}
+                      : r.ignored
+                        ? "已手动略过"
+                        : r.group === "skip"
+                          ? r.reason
+                          : [
+                              r.state === "changed" ? "有改动" : "",
+                              r.auto_date ? "今天" : r.date,
+                              ...r.flags.map((f) => flags[f]),
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
                   </small>
                 </button>
                 <ChevronRight size={14} />
@@ -619,38 +718,38 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
                 </>
               ) : (
                 <>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy || !recommended.length || selected.length >= 50}
-                    onClick={() =>
-                      choose(
-                        recommended
-                          .slice(0, 50 - selected.length)
-                          .map((r) => ({ id: r.id, checked: true })),
-                      )
-                    }
-                  >
-                    全选推荐
-                  </Button>
-                  {!!selected.length && (
+                  {selected.length > 0 && (
                     <Button
                       size="sm"
                       variant="ghost"
+                      title="取消所有选择，包括当前未显示的笔记"
                       disabled={busy}
                       onClick={() => choose(selected.map((r) => ({ id: r.id, checked: false })))}
                     >
-                      清空
+                      取消全选
                     </Button>
                   )}
-                  <Button
-                    size="sm"
-                    disabled={busy || !selected.length || selected.length > 50}
-                    onClick={submit}
-                  >
-                    交给 Agent 整理{selected.length ? " " + selected.length : ""}
-                    <ArrowUpRight />
-                  </Button>
+                  {selected.length > 50 ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || saving}
+                      onClick={() =>
+                        choose(selected.slice(50).map(({ id }) => ({ id, checked: false })))
+                      }
+                    >
+                      只选前 50 篇
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      disabled={busy || saving || offline || !selected.length}
+                      onClick={submit}
+                    >
+                      开始整理{selected.length ? " " + selected.length + " 篇" : ""}
+                      <ArrowUpRight />
+                    </Button>
+                  )}
                 </>
               )}
             </div>
@@ -659,8 +758,12 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
               {offline
                 ? "本机验收 · 已禁用联网与发布"
                 : selected.length > 50
-                  ? "每批最多 50 篇，请减少选择。"
-                  : "仅所选稿件同步至个人待确认区，确认后才共享。"}
+                  ? "已选 " + selected.length + " 篇，每批最多 50 篇。"
+                  : selected.length > visibleSelected && !active
+                    ? "含当前未显示的 " +
+                      (selected.length - visibleSelected) +
+                      " 篇，确认发布后才共享。"
+                    : "缺日期用今天。所选笔记同步至待确认区，确认后才共享。"}
             </small>
           </footer>
         </aside>
@@ -680,7 +783,13 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
                 <div className="wb-dates">
                   <CalendarDays size={15} />
                   学习日期 {dateInput(focused)}
-                  {focused.manual_date && focused.date ? "已手动核对" : focused.source || ""}
+                  {focused.auto_date ? (
+                    "默认今天"
+                  ) : focused.manual_date && selectable(focused) ? (
+                    <button onClick={() => choose([{ id: focused.id, date: "" }])}>恢复默认</button>
+                  ) : (
+                    focused.source || ""
+                  )}
                   {focused.hint && (
                     <button
                       type="button"
@@ -694,7 +803,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
                 </div>
               </div>
               <div className="nb-body" key={focused.id}>
-                <p className="nb-reason">{focused.reason}</p>
+                {focused.reason && <p className="nb-reason">{focused.reason}</p>}
                 {focused.error && (
                   <p role="alert" className="nb-error">
                     {focused.error}
@@ -768,7 +877,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
                     )}
                     {focused.draft && !offline && (
                       <Button size="sm" onClick={() => setReview({ draft_id: focused.draft })}>
-                        核对草稿
+                        查看待确认笔记
                         <ArrowUpRight />
                       </Button>
                     )}
@@ -805,6 +914,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
             onClick={() =>
               void update({ action: "prefs", prefs }, (result) => {
                 setModal(undefined);
+                if (offline || !result.rows.some((r) => !r.ranked)) return;
                 ask(
                   "按本机筛选偏好重新筛选 CoLib " +
                     result.id +
@@ -818,37 +928,42 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
         </Modal>
       )}
       {modal === "dates" && (
-        <Modal title="核对学习日期" close={() => setModal(undefined)}>
-          <p>建题日和建卡日仅供参考。没有把握的可以先取消选择。</p>
-          {selected.map((r) => (
-            <div key={r.id} className="wb-date-row">
-              <b>{r.title}</b>
-              {dateInput(r)}
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label={"移除 " + r.title}
-                onClick={() => toggle(r)}
-              >
-                <X />
-              </Button>
-              {r.hint && (
-                <button onClick={() => choose([{ id: r.id, date: r.hint }])}>
-                  采用{r.hint_kind}日 {r.hint}
-                </button>
-              )}
-            </div>
-          ))}
-          {problem && <p role="alert">{problem}</p>}
-          <Button
-            size="sm"
-            disabled={busy || !selected.length || !!missing.length}
-            onClick={submit}
-          >
-            {missing.length
-              ? "还有 " + missing.length + " 篇缺少日期"
-              : "交给 Agent 整理 " + selected.length}
-          </Button>
+        <Modal title="批量更改日期" close={() => setModal(undefined)}>
+          <p>已选 {selected.length} 篇。更改学习日期不会修改本机原稿。</p>
+          <input
+            type="date"
+            className="wb-date"
+            aria-label="批量学习日期"
+            value={bulkDay}
+            min="0001-01-01"
+            max={batch.today}
+            onChange={(e) => setBulkDay(e.target.value)}
+          />
+          {automatic.length > 0 && automatic.length !== selected.length && (
+            <label className="nb-check">
+              <input
+                type="checkbox"
+                checked={automaticOnly}
+                onChange={(e) => setAutomaticOnly(e.target.checked)}
+              />
+              仅更改默认使用今天的 {automatic.length} 篇
+            </label>
+          )}
+          <div className="wb-row-actions">
+            <Button size="sm" variant="ghost" onClick={() => setModal(undefined)}>
+              取消
+            </Button>
+            <Button
+              size="sm"
+              disabled={busy || saving || !dateTargets.length || !bulkDay || bulkDay > batch.today}
+              onClick={() => {
+                choose(dateTargets.map((r) => ({ id: r.id, date: bulkDay })));
+                setModal(undefined);
+              }}
+            >
+              应用到 {dateTargets.length} 篇
+            </Button>
+          </div>
         </Modal>
       )}
     </main>

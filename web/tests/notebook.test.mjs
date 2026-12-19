@@ -21,12 +21,13 @@ const binary = resolve(
     ),
 );
 
-function localService(t) {
+function localService(t, limit) {
   const cwd = mkdtempSync(join(tmpdir(), "colib-notes-"));
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith("COLIB_")),
   );
   Object.assign(env, { COLIB_DATA_DIR: join(cwd, "data"), COLIB_GIT_AUTO_PUSH: "false" });
+  if (limit !== undefined) env.COLIB_MEMBER_HOURLY_LIMIT = String(limit);
   const options = { env, cwd, windowsHide: true };
   execFileSync(binary, ["member", "add", "conway", "--admin"], options);
   const child = spawn(binary, ["mcp-stdio", "--member", "conway"], options);
@@ -70,8 +71,8 @@ async function shot(page, label) {
   await page.screenshot({ path: join(dir, label + ".png") });
 }
 
-async function start(t, width = 1280, mode = "global", theme = "light") {
-  const call = localService(t);
+async function start(t, width = 1280, mode = "global", theme = "light", limit) {
+  const call = localService(t, limit);
   const result = await call("explore");
   assert.equal(result.viewer_id, "conway", JSON.stringify(result?.content));
   await call("app_devices", {
@@ -139,7 +140,26 @@ test(
     await shot(page, "02-published");
     await button("上传新版").click();
     await input.fill(raw.content + "\n\n第二版补充了对球面边界的分析。");
-    await button("保存并预览").click();
+    await button("开始整理").click();
+    await button("重新发送").waitFor();
+    const handoff = frame.getByRole("dialog", { name: "发给我的 Agent" });
+    const message = await handoff.locator("textarea").inputValue();
+    assert(!message.includes("第二版补充"));
+    assert(message.includes("wiki_updates"));
+    await button("关闭指令").click();
+    assert.equal(await button("确认发布新版").count(), 0);
+    const revision = (await call("notes", { action: "list" })).pending[0];
+    const pending = await call("notes", { action: "get", draft_id: revision.id });
+    assert.equal(pending.request.raw.revision_of, target);
+    assert(pending.edit.ticket && message.includes(pending.edit.ticket));
+    const prepared = await call("notes", {
+      action: "prepare",
+      draft_id: revision.id,
+      edit_ticket: pending.edit.ticket,
+      request: { wiki_updates: [{ ...wiki, slug: "mirror-boundary" }] },
+    });
+    assert.equal(prepared.status, "pending");
+    await wake();
     await button("对照修改").click();
     await frame.getByText("当前内容", { exact: true }).waitFor();
     await button("确认发布新版").click();
@@ -152,7 +172,8 @@ test(
     await button("放弃编辑").click();
     await button("撤回").click();
     await button("确认撤回").waitFor();
-    await frame.getByText("随原稿下架").waitFor();
+    await frame.getByText("随原稿下架").nth(1).waitFor();
+    assert.equal(await frame.getByText("随原稿下架").count(), 2);
     assert.equal((await call("notes", { action: "list" })).published.length, 1);
     await shot(page, "04-withdraw");
     await button("取消撤回").click();
@@ -199,8 +220,10 @@ test(
     assert.equal((await show({ view: "library" })).isError, true);
     await button("继续编辑").click();
     await shot(page, "05-dark-edit");
-    await button("保存并预览").click();
-    await button("确认发布").waitFor();
+    await button("开始整理").click();
+    await button("关闭指令").click();
+    await button("重新发送").waitFor();
+    assert.equal(await button("确认发布").count(), 0);
     await shot(page, "06-dark-review");
     assert.equal((await call("notes", { action: "list" })).published.length, 0);
     assert.equal((await call("notes", { action: "list" })).pending.length, 1);
@@ -219,9 +242,9 @@ test(
       );
     }
     await page.setViewportSize({ width: 364, height: 710 });
-    await button("丢弃").click();
-    await button("确认丢弃").click();
-    await frame.getByText("没有需要确认的草稿", { exact: true }).first().waitFor();
+    await button("取消投稿").click();
+    await button("确认取消投稿").click();
+    await frame.getByText("没有待确认的笔记", { exact: true }).first().waitFor();
     const empty = await call("notes", { action: "list" });
     assert.equal(empty.pending.length + empty.published.length + empty.withdrawn.length, 0);
   },
@@ -272,6 +295,16 @@ test(
         action: "prepare",
         request: {
           raw: { title, content: "关于" + title + "的独立思考", note_date: "2025-10-0" + n },
+          wiki_updates:
+            n === 3
+              ? []
+              : [
+                  {
+                    ...wiki,
+                    slug: "page-" + n,
+                    markdown_body: "# " + title + "\n\n推导 {{colib:raw-citation}}",
+                  },
+                ],
         },
       });
       ids.push(d.id);
@@ -280,8 +313,12 @@ test(
     await button("待确认").click();
     await button("批量核对").click();
     assert.equal(await button("确认发布 0 篇").isDisabled(), true);
+    await button("全选可批量发布的笔记").click();
+    await frame.getByText("请先在这篇笔记中完成 Wiki 整理。").waitFor();
+    assert.equal(calls.filter((c) => c.arguments.action === "batch").length, 1);
+    assert(await frame.getByLabel("选择「磁通」").isDisabled());
+    await frame.getByLabel("选择「边界」").uncheck();
     await frame.getByLabel("选择「边界」").check();
-    await frame.getByLabel("选择「电流」").check();
     await button("确认发布 2 篇").waitFor();
     await shot(page, "08-shortlist");
     await button("确认发布 2 篇").click();
@@ -297,3 +334,47 @@ test(
     );
   },
 );
+
+test("Batch review checks available writes before selecting a smaller batch, with no automatic confirmation", async (t) => {
+  const { call, frame, button, calls, page } = await start(t, 390, "overview", "light", 1);
+  for (const n of [2, 1]) {
+    await call("notes", {
+      action: "prepare",
+      request: {
+        raw: {
+          title: "边界问题 " + n,
+          content: "我想对照两种边界条件 " + n,
+          note_date: "2025-01-0" + n,
+        },
+        wiki_updates: [
+          {
+            ...wiki,
+            slug: "question-" + n,
+            markdown_body: "# 边界问题 " + n + "\n\n一次提问 {{colib:raw-citation}}",
+          },
+        ],
+      },
+    });
+  }
+  await button("我的笔记").click();
+  await button("待确认").click();
+  await button("批量核对").click();
+  await button("全选可批量发布的笔记").click();
+  await frame.getByText("当前还能发布 1 篇，其余保留在待确认区。").waitFor();
+  assert(await button("确认发布 2 篇").isDisabled());
+  await shot(page, "quota-hint");
+  await button("刷新可用次数").click();
+  await button("只选最早的 1 篇").click();
+  await button("确认发布 1 篇").waitFor();
+  assert.equal(await frame.getByLabel("选择「边界问题 1」").isChecked(), true);
+  assert.equal(await frame.getByLabel("选择「边界问题 2」").isChecked(), false);
+  assert.equal(calls.filter((c) => c.arguments.action === "confirm").length, 0);
+  assert.equal((await call("notes", { action: "list" })).pending.length, 2);
+  await shot(page, "quota-selection");
+  await button("确认发布 1 篇").click();
+  await frame.getByText("已发布 1 篇笔记", { exact: true }).waitFor();
+  await button("待确认").click();
+  await frame.locator(".nb-row").filter({hasText:"边界问题 2"}).click();
+  await frame.getByText(/本小时的写入次数已用完/).waitFor();
+  assert.equal((await call("notes", { action: "list" })).pending.length, 1);
+});

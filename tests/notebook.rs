@@ -234,7 +234,9 @@ async fn reversible_withdrawal_preserves_all_original_bytes_and_study_dates() {
     req["request_id"] = json!("first");
     let original = invoke(&s, &owner, "commit", req.clone()).await;
     let first = &original["raw_path"];
-    let second=invoke(&s,&owner,"commit",json!({"request_id":"second","raw":{"title":"Orbit","content":"# 轨道修订\n\n改进的推导","revision_of":first}})).await;
+    let mut page = request()["wiki_updates"][0].clone();
+    page["base_sha"] = original["wiki_pages"][0]["base_sha"].clone();
+    let second=invoke(&s,&owner,"commit",json!({"request_id":"second","raw":{"title":"Orbit","content":"# 轨道修订\n\n改进的推导","revision_of":first},"wiki_updates":[page]})).await;
     let latest = &second["raw_path"];
     let paths = [
         first.as_str().unwrap(),
@@ -405,7 +407,8 @@ async fn app_edit_replaces_the_review_and_same_name_reuse_never_overwrites() {
         &s,
         &owner,
         "commit",
-        json!({"raw":{"title":"Orbit","content":"另一份同名笔记","note_date":"2025-01-25"}}),
+        json!({"raw":{"title":"Orbit","content":"另一份同名笔记","note_date":"2025-01-25"},
+        "wiki_updates":[{"slug":"second-orbit","tags":["轨道","讨论","力场","周期"],"markdown_body":"# 第二份轨道笔记\n\n{{colib:raw-citation}}"}]}),
     )
     .await;
     assert!(
@@ -446,7 +449,7 @@ async fn preview_pins_the_default_day_and_inherits_handwriting_for_the_review() 
         &owner,
         json!({"action":"prepare","request":{"raw":{
             "title":"计算过程","content":"v1","kind":" handwritten ","transcription_confirmed":true
-        }}}),
+        },"wiki_updates":request()["wiki_updates"]}}),
     )
     .await;
     let view = app(&s, &owner, json!({"action":"get","draft_id":draft["id"]})).await;
@@ -458,6 +461,7 @@ async fn preview_pins_the_default_day_and_inherits_handwriting_for_the_review() 
     assert!(view["impact"]["note_date"].is_string());
     let approve = review(&s, &owner, &draft).await;
     let first = app(&s, &owner, approve).await;
+    assert_eq!(first["status"], "confirmed", "{first}");
     let changed = notes(
         &s,
         &owner,
@@ -692,4 +696,142 @@ async fn edit_ticket_is_member_scoped_single_use_and_never_publishes() {
             .unwrap()
             .contains("保留原推导")
     );
+}
+
+#[tokio::test]
+async fn raw_only_requires_member_review_of_its_wiki_even_after_retry_or_legacy_upload() {
+    let (_temp, s, owner, admin) = setup();
+    let raw = json!({"content":"我想试试另一条路。","title":"一个想法"});
+    let direct = invoke(&s, &owner, "commit", json!({"raw":raw})).await;
+    assert_eq!(direct["error_code"], "wiki_required");
+    let manual = app(
+        &s,
+        &owner,
+        json!({"action":"prepare","request":{"raw":raw}}),
+    )
+    .await;
+    let id = &manual["id"];
+    let ticket = &manual["edit"]["ticket"];
+    assert!(ticket.is_string());
+    let action = review(&s, &owner, &manual).await;
+    assert_eq!(
+        app(&s, &owner, action.clone()).await["error_code"],
+        "wiki_required"
+    );
+    assert!(s.dashboard_overview().unwrap().activities.is_empty());
+    let original = notes(&s, &owner, json!({"action":"get","draft_id":id})).await;
+    assert_eq!(original["edit"]["ticket"], *ticket);
+    assert_eq!(original["request"]["raw"]["content"], raw["content"]);
+    let update = json!({"action":"prepare","draft_id":id,"edit_ticket":ticket,
+        "request":{"wiki_updates":request()["wiki_updates"]}});
+    let mut tampered = update.clone();
+    tampered["request"]["raw"] = json!({"content":"改写","title":"一个想法"});
+    assert_eq!(
+        notes(&s, &owner, tampered).await["error_code"],
+        "original_changed"
+    );
+    assert_eq!(
+        notes(&s, &admin, update.clone()).await["error_code"],
+        "draft_missing"
+    );
+    let mut empty = update.clone();
+    empty["request"] = json!({"wiki_updates":[]});
+    assert_eq!(
+        notes(&s, &owner, empty).await["error_code"],
+        "wiki_required"
+    );
+    let revised = notes(&s, &owner, update.clone()).await;
+    assert_eq!(revised["status"], "pending", "{revised}");
+    assert_eq!(
+        notes(&s, &owner, update).await["error_code"],
+        "draft_conflict"
+    );
+    assert_eq!(
+        app(&s, &owner, action).await["error_code"],
+        "draft_conflict"
+    );
+    let preview = notes(&s, &owner, json!({"action":"get","draft_id":revised["id"]})).await;
+    assert_eq!(preview["request"]["raw"], original["request"]["raw"]);
+    assert!(preview.get("edit").is_none() && preview.get("previous").is_none());
+    assert!(s.dashboard_overview().unwrap().activities.is_empty());
+    let legacy = notes(
+        &s,
+        &owner,
+        json!({"action":"prepare","request":{"raw":raw}}),
+    )
+    .await;
+    let legacy_check = review(&s, &owner, &legacy).await;
+    assert_eq!(
+        app(&s, &owner, legacy_check).await["error_code"],
+        "wiki_required"
+    );
+    let query = json!({"action":"batch","draft_ids":[legacy["id"],revised["id"]]});
+    let rows = app(&s, &owner, query.clone()).await;
+    assert_eq!(rows["quota"]["remaining"], s.config.member_hourly_limit);
+    assert!(rows["quota"]["next_in_seconds"].is_null());
+    assert!(!rows.to_string().contains("另一条路"));
+    assert!(!rows.to_string().contains("椭圆推导"));
+    assert_eq!(
+        rows["items"][legacy["id"].as_str().unwrap()]["bulk_eligible"],
+        false
+    );
+    assert!(rows["items"][legacy["id"].as_str().unwrap()]["guard"].is_null());
+    let eligible = &rows["items"][revised["id"].as_str().unwrap()];
+    assert_eq!(eligible["bulk_eligible"], true);
+    assert!(eligible["guard"].is_string());
+    assert!(notes(&s, &owner, query.clone())
+        .await
+        .get("items")
+        .is_none());
+    assert_eq!(app(&s, &admin, query).await["error_code"], "draft_missing");
+    assert!(s.dashboard_overview().unwrap().activities.is_empty());
+    let result = app(
+        &s,
+        &owner,
+        json!({"action":"confirm","draft_id":revised["id"],"guard":eligible["guard"]}),
+    )
+    .await;
+    assert_eq!(result["status"], "confirmed", "{result}");
+    let original_path = result["raw_path"].as_str().unwrap();
+    let after = app(
+        &s,
+        &owner,
+        json!({"action":"batch","draft_ids":[legacy["id"]]}),
+    )
+    .await;
+    assert_eq!(
+        after["quota"]["remaining"],
+        s.config.member_hourly_limit - 1
+    );
+    assert!((1..=3601).contains(&after["quota"]["next_in_seconds"].as_u64().unwrap()));
+    let wiki = fs::read_to_string(s.config.vault_dir.join("wiki/orbit.md")).unwrap();
+    assert!(wiki.contains(original_path));
+    assert!(fs::read_to_string(s.config.vault_dir.join(original_path))
+        .unwrap()
+        .contains("另一条路"));
+}
+
+#[tokio::test]
+async fn old_raw_receipts_are_replayable_but_new_raw_only_keys_are_rejected() {
+    let (_tmp, s, owner, _) = setup();
+    let raw = request()["raw"].clone();
+    let prior = s
+        .commit_identified(
+            &owner,
+            serde_json::from_value(json!({"raw":raw})).unwrap(),
+            Some("prior".into()),
+        )
+        .await
+        .unwrap();
+    let replay = invoke(
+        &s,
+        &owner,
+        "commit",
+        json!({"raw":raw,"request_id":"prior"}),
+    )
+    .await;
+    assert_eq!(replay["raw_path"], json!(prior.raw_path));
+    let denied = invoke(&s, &owner, "commit", json!({"raw":raw,"request_id":"new"})).await;
+    assert_eq!(denied["error_code"], "wiki_required");
+    assert!(s.db.receipt(&owner.id, "new", None).unwrap().is_none());
 }

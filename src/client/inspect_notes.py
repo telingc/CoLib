@@ -3,7 +3,7 @@
 Read-only by default. Explicit init or import actions use the local state directory only.
 """
 import argparse
-from contextlib import closing
+from contextlib import closing, nullcontext
 from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
 from fnmatch import fnmatchcase
@@ -173,18 +173,30 @@ def selection_hint(origin, text):
     sample = text[:32768]
     card = CARD_PATH.search(origin) or CARD_BODY.search(sample)
     narration = re.sub(r"(?ms)\A---\r?\n.*?^---\s*$|^\x60{3}.*?^\x60{3}[^\n]*|\$\$.*?\$\$|^#[^\n]*", "", sample)
+    # Length never rejects an idea. Only pure quotations or a structural
+    # skeleton without content are safe to set aside without a second look.
+    body = re.sub(r"(?ms)\A---\r?\n.*?^---\s*$|<!--.*?-->|^#[^\n]*", "", sample)
+    prose = re.sub(r"(?m)^ *[>│].*$", "", narration)
     signals = []
+    if not re.search(r"[\w$?？]", body) and not (VOICE.search(sample) or re.search(r"[?？]", sample)):
+        signals.append("outline")
+    elif re.search(r"(?m)^ *>", body) and not re.search(r"[\w$?？]", re.sub(r"(?m)^ *>.*$", "", body)):
+        signals.append("quotation")
+    if len(re.findall(r"\w", prose)) >= 200 and len(re.findall(r"(?m)^#{1,6}\s+", sample)) >= 2:
+        signals.append("developed")
     if card:
         signals.append("quick_card")
-    if VOICE.search(narration):
+    if VOICE.search(prose):
         signals.append("personal_question_or_view")
     if len(REASONING.findall(narration)) >= 2:
         signals.append("reasoning")
     if len(re.findall(r"[\w\u3400-\u9fff]", narration)) < 45:
         signals.append("brief")
-    if card:
+    if "personal_question_or_view" in signals:
+        suggestion = "consider"
+    elif card or "outline" in signals or "quotation" in signals:
         suggestion = "hold"
-    elif "personal_question_or_view" in signals or "reasoning" in signals:
+    elif "reasoning" in signals or "developed" in signals:
         suggestion = "consider"
     else:
         suggestion = "review"
@@ -228,7 +240,11 @@ def profile_for(root, state):
     return best[1] if best else {}
 
 
-def inventory(root, profile, include_plan=False, focus=None):
+def inventory(root, profile, include_plan=False, focus=None, *, preview=False):
+    if preview and (not include_plan or focus is None):
+        raise ValueError("只允许预览单篇笔记。")
+    if focus is not None and (not focus.parts or focus.anchor or ".." in focus.parts or ":" in str(focus)):
+        raise ValueError("请选择笔记目录内的文件。")
     base = Path(profile.get("root_dir", root)).resolve()
     workflow = profile.get("workflow", {})
     globs = [g.replace("\\", "/").casefold() for g in profile.get("exclude_globs", [])]
@@ -268,15 +284,17 @@ def inventory(root, profile, include_plan=False, focus=None):
     while queue and scanned < MAX_PATHS:
         here = queue.pop()
         try:
-            with os.scandir(here) as entries:
+            # A scoped recheck only needs the ancestors of this file. Walk
+            # each component through the same exclusion and link guards.
+            source = (os.scandir(here) if focus is None else
+                      nullcontext((here / focus.parts[len(here.relative_to(root).parts)],)))
+            with source as entries:
                 for entry in entries:
-                    if focus is not None and entry.name != focus.parts[len(here.relative_to(root).parts)]:
-                        continue
                     scanned += 1
                     if scanned >= MAX_PATHS:
                         limited = True
                         break
-                    path = Path(entry.path)
+                    path = Path(entry.path) if focus is None else entry
                     lower = path.name.casefold()
                     if excluded(path) or linked(path):
                         continue
@@ -284,7 +302,8 @@ def inventory(root, profile, include_plan=False, focus=None):
                     if matches(path.relative_to(base).as_posix().casefold(), generated):
                         add("generated_candidate", path=rel, signal="profile")
                         continue
-                    if entry.is_dir(follow_symlinks=False):
+                    is_dir = entry.is_dir(follow_symlinks=False) if focus is None else entry.is_dir()
+                    if is_dir:
                         if focus is not None and path == root / focus:
                             continue
                         if lower in OUTPUT:
@@ -293,7 +312,7 @@ def inventory(root, profile, include_plan=False, focus=None):
                             queue.append(path)
                         else:
                             limited = True
-                    elif entry.is_file(follow_symlinks=False):
+                    elif (entry.is_file(follow_symlinks=False) if focus is None else path == root / focus and entry.is_file()):
                         suffix = path.suffix.lower()
                         if suffix == ".pdf":
                             counts["pdf"] += 1
@@ -309,6 +328,8 @@ def inventory(root, profile, include_plan=False, focus=None):
             size = path.stat().st_size
             if size > MAX_BYTES or size > remaining or linked(path):
                 limited = True
+                continue
+            if focus is not None and not path.resolve().is_relative_to(root):
                 continue
             with path.open("rb") as handle:
                 raw = handle.read(min(MAX_BYTES, remaining) + 1)
@@ -329,6 +350,11 @@ def inventory(root, profile, include_plan=False, focus=None):
             add("generated_candidate", path=rel, signal="header")
         else:
             suffix = path.suffix.lower()
+            if preview:
+                origin = path.relative_to(base).as_posix().casefold()
+                if suffix in MARKDOWN and not matches(origin, metadata) and (not sources or matches(origin, sources)):
+                    return {"plan": [{"path": rel, "sha256": sha256(raw).hexdigest(), "text": text}]}
+                continue
             hints = [] if suffix == ".ipynb" else [k for k, exp in HINTS.items() if re.search(exp, text[:16384], re.M)]
             flags = [key for key, regex in PREFLIGHT.items() if regex.search(text)]
             preflight.update(flags)

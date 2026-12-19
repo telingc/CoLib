@@ -4,6 +4,8 @@ import { Button } from "../ui/button";
 import { Ink, Pages } from "./Content";
 import { errorText, previewBody, type Call, type Draft, type Review, type Result } from "./types";
 
+type BatchItem = Review & { bulk_eligible?: boolean };
+
 interface Props {
   drafts: Draft[];
   viewer: string;
@@ -13,26 +15,31 @@ interface Props {
 
 // Explicit opt-in for independent new originals only. No revisions, existing
 // Wiki edits, withdrawals or transcript approvals enter a bulk operation.
-function ineligible(data: Review) {
+function ineligible(data: BatchItem) {
   if (data.stale) return "内容已变化，请重新核对。";
+  if (data.bulk_eligible === true) return;
   const raw = data.request?.raw;
+  if ((raw || data.impact.raw_path) && !data.impact.pages.length)
+    return "请先在这篇笔记中完成 Wiki 整理。";
   if (
+    data.edit ||
     !raw ||
     raw.revision_of ||
     data.impact.raw_reused ||
     raw.kind === "handwritten" ||
     data.impact.pages.some((page) => page.policy !== "create")
   )
-    return "修订、转写、合并和已发布的原稿需要单独核对。";
+    return "修改中、修订、转写及合并的笔记请单独核对。";
 }
 
 export function BatchReview({ drafts, viewer, call, close }: Props) {
-  const [items, setItems] = useState<Record<string, Review>>({});
+  const [items, setItems] = useState<Record<string, BatchItem>>({});
   const [open, setOpen] = useState<string>();
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState<string>();
   const [checking, setChecking] = useState<string>();
   const [warning, setWarning] = useState("");
+  const [quota, setQuota] = useState<Review["quota"]>();
   const [completed, setCompleted] = useState(0);
   const submitting = useRef(false);
   const sorted = selected
@@ -47,6 +54,33 @@ export function BatchReview({ drafts, viewer, call, close }: Props) {
     ...impact.pages.map((p) => p.slug),
   ]);
   const conflict = paths.length !== new Set(paths.map((p) => p?.toLowerCase())).size;
+  const available = quota?.remaining ?? Infinity;
+  const overLimit = sorted.length > available;
+  async function selectAll(recheck = false) {
+    if (busy || submitting.current) return;
+    setWarning("");
+    setBusy("all");
+    try {
+      const ids = recheck ? selected : drafts.map((d) => d.id);
+      const result = await call<{ items: Record<string, BatchItem>; quota?: Review["quota"] }>({
+        action: "batch",
+        draft_ids: ids,
+      });
+      const candidates = ids.filter((id) => {
+        const item = result.items[id];
+        return item?.draft.id === id && item.bulk_eligible === true && !!item.guard && !item.stale;
+      });
+      setOpen(undefined);
+      setQuota(result.quota);
+      setItems((prior) => ({ ...prior, ...result.items }));
+      setSelected(candidates);
+      if (!candidates.length) setWarning("没有可批量发布的新笔记，请逐篇核对。");
+    } catch (e) {
+      setWarning(errorText(e));
+    } finally {
+      setBusy(undefined);
+    }
+  }
   async function inspect(id: string, choose: boolean) {
     if (busy || submitting.current) return;
     setWarning("");
@@ -61,7 +95,13 @@ export function BatchReview({ drafts, viewer, call, close }: Props) {
     setBusy(id);
     if (choose) setChecking(id);
     try {
-      const data = items[id] ?? (await call<Review>({ action: "get", draft_id: id }));
+      const prior = items[id];
+      const data = prior?.request ? prior : await call<Review>({ action: "get", draft_id: id });
+      if (!prior?.request && data.quota) setQuota(data.quota);
+      if (selected.includes(id) && (prior?.guard !== data.guard || ineligible(data))) {
+        setSelected((keys) => keys.filter((key) => key !== id));
+        setWarning("这篇笔记有变化，已取消选择，请重新核对。");
+      }
       setItems((prev) => ({ ...prev, [id]: data }));
       setOpen(id);
       if (choose && !ineligible(data)) setSelected((keys) => [...keys, id]);
@@ -73,7 +113,7 @@ export function BatchReview({ drafts, viewer, call, close }: Props) {
     }
   }
   async function publish() {
-    if (busy || submitting.current || !sorted.length || conflict) return;
+    if (busy || submitting.current || !sorted.length || conflict || overLimit) return;
     submitting.current = true;
     setWarning("");
     let count = 0;
@@ -102,8 +142,32 @@ export function BatchReview({ drafts, viewer, call, close }: Props) {
       <div className="nb-heading">
         <h2>批量核对</h2>
         <p className="nb-muted mt-2">
-          只发布勾选的新稿，按学习日期从早到晚处理。已有页面的修改需要逐篇确认。
+          按学习日期从早到晚发布。修订、转写和修改已有 Wiki 需要单独确认。
         </p>
+        <div className="mt-3 flex items-center gap-2">
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={!!busy || !drafts.length}
+            onClick={() => void selectAll()}
+          >
+            {busy === "all" && <Loader2 className="animate-spin" />}
+            全选可批量发布的笔记
+          </Button>
+          {!!selected.length && (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={!!busy}
+              onClick={() => {
+                setSelected([]);
+                setWarning("");
+              }}
+            >
+              取消全选
+            </Button>
+          )}
+        </div>
       </div>
       <div className="nb-body">
         {drafts.map((d) => {
@@ -134,7 +198,7 @@ export function BatchReview({ drafts, viewer, call, close }: Props) {
                         {item.impact.note_date} ·{" "}
                         {item.impact.pages.length
                           ? item.impact.pages.length + " 页 Wiki"
-                          : "仅原稿"}
+                          : "待整理 Wiki"}
                       </p>
                     )}
                     {d.reason && <p className="nb-muted mt-1">{d.reason}</p>}
@@ -155,7 +219,7 @@ export function BatchReview({ drafts, viewer, call, close }: Props) {
                   {!!item.impact.pages.length && <Pages pages={item.impact.pages} />}
                   {item.request?.wiki_updates?.map((p, index) => (
                     <details key={p.slug} className="nb-sources">
-                      <summary>查看 Wiki 草稿 · {p.slug}</summary>
+                      <summary>查看 Wiki 建议 · {p.slug}</summary>
                       <Ink text={previewBody(p, item.impact, viewer)} />
                       {item.impact.pages[index].sources?.map((path) => (
                         <p key={path}>{path}</p>
@@ -170,6 +234,30 @@ export function BatchReview({ drafts, viewer, call, close }: Props) {
           );
         })}
       </div>
+      {overLimit && !warning && (
+        <div className="nb-muted flex flex-wrap items-center gap-2 px-4 py-2" role="status">
+          <span>
+            {available
+              ? "当前还能发布 " + available + " 篇，其余保留在待确认区。"
+              : "本小时的写入次数已用完。"}
+            {!!quota?.next_in_seconds &&
+              "约 " + Math.max(1, Math.round(quota.next_in_seconds / 60)) + " 分钟后恢复一次。"}
+          </span>
+          {available > 0 && (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!!busy}
+              onClick={() => setSelected(sorted.slice(0, available).map((d) => d.draft.id))}
+            >
+              只选最早的 {available} 篇
+            </Button>
+          )}
+          <Button size="xs" variant="ghost" disabled={!!busy} onClick={() => void selectAll(true)}>
+            刷新可用次数
+          </Button>
+        </div>
+      )}
       {(warning || conflict) && (
         <p role="alert" className="nb-error">
           {warning || "所选内容有重叠的原稿或 Wiki，请分别核对后合并。"}
@@ -180,7 +268,11 @@ export function BatchReview({ drafts, viewer, call, close }: Props) {
           返回待确认
         </Button>
         <div className="flex-1" />
-        <Button size="sm" disabled={!!busy || !sorted.length || conflict} onClick={publish}>
+        <Button
+          size="sm"
+          disabled={!!busy || !sorted.length || conflict || overLimit}
+          onClick={publish}
+        >
           <Check />
           {submitting.current
             ? "正在发布 " + completed + " / " + selected.length

@@ -169,7 +169,7 @@ export function NoteDetailPane({ note, call, busy, edit, prepare, ask, open }: P
                   ask(
                     "请读取 CoLib 原稿 " +
                       latest.path +
-                      " 和关联 Wiki，保留所有人的贡献，整理一份完整的 Wiki 修改建议。用 notes 准备私有草稿并在当前看板展示，等我亲自确认，不要直接提交。",
+                      " 和关联 Wiki，保留所有人的贡献，整理一份完整的 Wiki 修改建议。用 notes 准备待确认笔记并在当前看板展示，等我亲自确认，不要直接提交。",
                   )
                 }
               >

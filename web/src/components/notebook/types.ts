@@ -103,6 +103,7 @@ export function previewBody(wiki: WikiInput, impact: Review["impact"], viewer: s
 
 export interface Review {
   draft: Draft;
+  quota?: { remaining: number; next_in_seconds?: number | null };
   edit?: { ticket: string; feedback: string };
   previous?: { feedback: string; wiki_updates: WikiInput[] };
   guard: string;
@@ -125,9 +126,23 @@ export interface Review {
 export interface Result {
   id: string;
   status: string;
+  edit?: { ticket: string; feedback: string };
   root?: string;
   raw_path?: string;
   sync_pending?: boolean;
+}
+
+export const organizeNote =
+  "为这篇笔记新建或补充中文 Wiki，保留个人观点、疑问和来源，按原文的详略整理。";
+
+export function wikiHandoff(id: string, ticket: string) {
+  return (
+    "整理我的 CoLib 待确认笔记 " +
+    id +
+    "。用 notes(get) 核对 edit.ticket 为 " +
+    ticket +
+    "，按 edit.feedback 查重并整理 Wiki。用 notes(prepare, draft_id, edit_ticket, request={wiki_updates}) 返回建议，服务端沿用原稿。看板自动刷新，不另开页、不代发布。"
+  );
 }
 
 export type Call = <T>(args: Record<string, unknown>) => Promise<T>;

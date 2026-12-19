@@ -1,6 +1,6 @@
 """Exercise the last two releases, rollback and re-upgrade against synthetic local data.
 
-    python tests/upgrade.py --previous path/to/0.7.1/colib --current target/release/colib
+    python tests/upgrade.py --previous path/to/0.7.2/colib --current target/release/colib
 
 The previous program only sees a disposable directory. The server is bound to
 loopback, auto-push is off and neither client installers nor GitHub are used.
@@ -83,7 +83,7 @@ class Upgrade(ServerCase):
         accepted = self.bounty(owner, bid, "accept", submission_id=sid)["bounty"]
         initial, initial_head = self.inventory(), self.head()
         self.start_server(self.current)
-        self.assertIn(self.version(),("0.7.1","0.7.2"))
+        self.assertIn(self.version(),("0.7.1","0.7.2","0.7.3"))
         current = self.version()
         self.assertNotEqual(current, previous)
         self.assertEqual(self.inventory(),initial)
@@ -138,7 +138,7 @@ class Upgrade(ServerCase):
         db.close()
 
     def test_devices_originals_receipts_and_bounty_decisions_survive_upgrade(self):
-        if self.version() in ("0.7.0","0.7.1"):
+        if self.version() in ("0.7.0","0.7.1","0.7.2"):
             return self.notebook_upgrade()
         self.assertEqual(self.version(), "0.6.9")
         owner = self.add("owner", "--admin")
@@ -182,7 +182,7 @@ class Upgrade(ServerCase):
         pending, old_review, body = reviewed("只完成了评阅的问题")
         before, initial_head = self.inventory(), self.head()
         self.start_server(self.current)
-        self.assertIn(self.version(), ("0.7.0","0.7.1","0.7.2"))
+        self.assertIn(self.version(), ("0.7.0","0.7.1","0.7.2","0.7.3"))
         for device in [win, mac]:
             self.authorized(device)
             devices = self.devices(device)
@@ -211,7 +211,8 @@ class Upgrade(ServerCase):
         self.assertTrue(self.bounty(mac, pending, notice_id=notice)["celebrate"])
         new = self.mcp(mac, "commit", raw={
             "title": "potential", "revision_of": saved["raw_path"], "content": original + "\n第二稿",
-        })
+        }, wiki_updates=[dict(req["wiki_updates"][0], base_sha=saved["wiki_pages"][0]["base_sha"],
+                             markdown_body="# 电势\n\n第二稿 {{colib:raw-citation}}")])
         self.assertEqual(new["raw_revision"]["number"], 2)
         after, second_head = self.inventory(), self.head()
         self.start_server(self.current)

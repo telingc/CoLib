@@ -27,11 +27,12 @@ import type { BoardSync } from "./useBoardSync";
 
 import { version as release } from "../../package.json";
 const highlights = [
-  [BookOpen, "一句话初始化", "在笔记目录说「初始化 CoLib」，在本机看板勾选想整理的内容。"],
-  [PencilLine, "只处理变化", "再次初始化保留筛选偏好和进度。可核对学习日期，暂缓复习卡片。"],
-  [MessagesSquare, "交给 Agent 修改", "在待确认页直接提出意见，对照新版和上一版，再决定是否分享。"],
+  [BookOpen, "选稿更快", "普通笔记默认选中。可全选搜索结果、按住勾选框滑动或用 Shift 连选。"],
+  [PencilLine, "日期可以留空", "缺少学习日期时默认今天。单篇或整批都能改。"],
+  [MessagesSquare, "一句想法也能分享", "手动上传也会交给 Agent 整理 Wiki。核对笔记和 Wiki 后再发布。"],
 ] as const;
 const history = [
+  ["0.7.2", "支持本机选稿、增量初始化和在看板向 Agent 反馈修改意见。"],
   ["0.7.1", "我的笔记支持手动投稿、版本对照、撤回和恢复。"],
   ["0.7.0", "悬赏支持多方案与持续讨论。支持手写稿核对和笔记修订。"],
   ["0.6.9", "支持多设备和 Apple Silicon Mac。悬赏题面可以直接输入，书架保留「更多书籍」。"],

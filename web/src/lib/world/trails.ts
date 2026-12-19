@@ -36,6 +36,23 @@ function approaches(route: Road) {
     // A low-amplitude bend along a lane keeps the path off the roof line.
     // Keep the same endpoints when the trail is split across two bands.
     const sign = route.from.col === 2 ? -1 : 1;
+    if (span > 280) {
+      // A trunk can run for dozens of rows. Sketch soft bends in world
+      // space before dividing it into bands and surveying the terrain.
+      const bends = Math.min(12, Math.ceil(span / 160));
+      const points = [start];
+      for (let i = 1; i < bends * 6; i++) {
+        const t = i / (bends * 6);
+        points.push({
+          x:
+            start.x +
+            (end.x - start.x) * t +
+            sign * (7 * Math.sin(t * Math.PI) + 9 * Math.sin(t * bends * Math.PI)),
+          y: start.y + span * t,
+        });
+      }
+      return [...points, end];
+    }
     const reach = sign * Math.min(15, span * 0.1);
     return [
       start,
@@ -200,6 +217,19 @@ export function createTrails(layout: GraphLayout, survey: Survey) {
         const points = plan(layout, route, guide, survey);
         if (!route.segment && i === count - 1) {
           const door = route.to;
+          // Round the last turn into the doorway instead of adding a sharp
+          // right angle. Stay within the cleared apron at the foot of the house.
+          const end = points.at(-1)!;
+          const prev = points.at(-2)!;
+          if (points.length > 2 && survey(end.x, end.y) === Surface.Plain) {
+            const dx = Math.sign(door.x - end.x) * 6;
+            points.pop();
+            points.push(
+              { x: (prev.x + end.x) / 2, y: (prev.y + end.y) / 2 },
+              { x: end.x + (prev.x - end.x) / 8 + dx / 4, y: end.y + (prev.y - end.y) / 8 },
+              { x: end.x + dx, y: end.y },
+            );
+          }
           points.push({ x: door.x, y: door.y + 10 });
         }
         trail = { points, top: low - ROAD_PAD, bottom: high + ROAD_PAD };

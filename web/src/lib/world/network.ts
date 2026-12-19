@@ -39,6 +39,7 @@ function build(layout: GraphLayout) {
   const groups = components(rows.length);
   const links = new Map<string, GraphRoute>();
   const degree = new Uint32Array(rows.length);
+  const travel = new Float64Array(rows.length);
   const separate: Road[] = [];
   for (const route of routes) {
     const a = route.from.row,
@@ -53,6 +54,7 @@ function build(layout: GraphLayout) {
       groups.join(a, b);
       degree[a]++;
       degree[b]++;
+      travel[a] += Math.abs(a - b);
     }
     if (!previous || route.kind === "wikilink") links.set(key, route);
   }
@@ -73,12 +75,16 @@ function build(layout: GraphLayout) {
     else roads.set(row, [road]);
   };
   for (const points of regions.values()) {
-    if (
-      points.length < 6 ||
-      (!points.some((p) => degree[p.row] >= 5) &&
-        points.reduce((total, p) => total + degree[p.row], 0) < 2.6 * points.length)
-    )
-      continue;
+    // A connected group has to span the distance from its first row to
+    // its last at least once. Any extra travel crosses those rows again.
+    // Even three houses can send two parallel roads down a whole hillside.
+    const span = points.at(-1)!.row - points[0].row;
+    const crowded = span >= 8 && points.reduce((sum, p) => sum + travel[p.row], 0) >= span + 6;
+    const dense =
+      points.length >= 6 &&
+      (points.some((p) => degree[p.row] >= 5) ||
+        points.reduce((sum, p) => sum + degree[p.row], 0) >= 2.6 * points.length);
+    if (!dense && !crowded) continue;
     const last: (PositionedNode | undefined)[] = [];
     const candidates: { road: Road; cost: number; direct: boolean }[] = [];
     for (const p of points) {
@@ -116,7 +122,7 @@ function build(layout: GraphLayout) {
       (a, b) => a.cost - b.cost || a.road.first - b.road.first || a.road.last - b.road.last,
     );
     const crossings = new Map<number, Set<number>>();
-    for (const { road, direct } of candidates) {
+    for (const { road } of candidates) {
       const { from: a, to: b } = road;
       road.shortcut = !forest.join(a.row, b.row);
       if (road.shortcut || a.col === b.col) continue;

@@ -78,7 +78,7 @@ const note = (n) => ({
 });
 const error = (text) => ({ isError: true, content: [{ type: "text", text }] });
 
-test("Selection fallback stays in this tab, with no pre-checks or server-side candidate list", async t=>{
+test("Selection fallback uses local defaults with no server-side candidate list", async t=>{
   const live=liveHost();
   const {frame,show,calls,button,ui}=await workspace(t,live.data,(name,args)=>{
     if(name==="app_notes")return {content:[],_meta:{viewer_id:live.data.viewer_id,pending:[],published:[],withdrawn:[]}};
@@ -91,10 +91,14 @@ test("Selection fallback stays in this tab, with no pre-checks or server-side ca
   assert.equal((await show({view:"selection",items:[{...items[0],checked:true}]})).isError,true);
   assert.equal((await show({view:"selection",items:[{...items[0],date:"2026-02-30"}]})).isError,true);
   assert.equal((await show({view:"selection",items})).isError,false);
-  assert.equal(await frame.getByRole("checkbox",{checked:true}).count(),0);
-  await button("全选推荐").click();
+  await frame.getByLabel("选择 特别推导").waitFor();
+  assert(await frame.getByLabel("选择 特别推导").isChecked());
+  assert(!await frame.getByLabel("选择 暂缓卡片").isChecked());
+  await frame.getByRole("checkbox",{name:"全选",exact:true}).click();
+  assert.equal(await frame.getByLabel("暂缓卡片 学习日期").inputValue(),new Date().toISOString().slice(0,10));
+  await frame.getByLabel("选择 暂缓卡片").uncheck();
   assert.equal((await show({view:"global"})).isError,true);
-  await button("交给 Agent 整理 1").click();
+  await button("开始整理 1 篇").click();
   await frame.getByRole("main",{name:"我的笔记"}).waitFor();
   await frame.getByRole("button",{name:"待确认", pressed:true}).waitFor();
   const message=ui.find(r=>r.method==="ui/message");
@@ -3845,7 +3849,7 @@ test("The CoLib tab draws white ink on a dark host and follows live theme change
       const ctx = canvas.getContext("2d");
       ctx.drawImage(img, 0, 0, 56, 56);
       // Midpoint of the spine and untouched transparent padding.
-      return [[12, 24], [0, 0]].map(([x, y]) => [...ctx.getImageData(x, y, 1, 1).data]);
+      return [[28, 24], [0, 0]].map(([x, y]) => [...ctx.getImageData(x, y, 1, 1).data]);
     }, links[0]);
     assert.deepEqual(pixel, [dark ? [255, 255, 255, 255] : [24, 24, 27, 255], [0, 0, 0, 0]]);
     return links[0];
@@ -4006,7 +4010,7 @@ test("Obsidian callouts, display equations, table and footnotes stay in the same
 
 test("Account devices require preview and approval, remove individually, and distinguish release history", async (t) => {
   const live = liveHost();
-  const release = { version: "0.7.2", unseen: true, client: "0.6.9", updated: false };
+  const release = { version: "0.7.3", unseen: true, client: "0.6.9", updated: false };
   const devices = [
     { id: "one", platform: "Windows", current: true, version: "0.6.9", client: "Codex" },
     { id: "two", platform: "macOS", name: "MacBook", current: false },
@@ -4035,8 +4039,8 @@ test("Account devices require preview and approval, remove individually, and dis
     },
     { viewport: { width: 352, height: 635 }, colorScheme: "dark", host: { scriptOnly: true } },
   );
-  await frame.getByText("CoLib 看板已更新至 v0.7.2").waitFor();
-  for (const label of ["一句话初始化", "只处理变化", "交给 Agent 修改"]) {
+  await frame.getByText("CoLib 看板已更新至 v0.7.3").waitFor();
+  for (const label of ["选稿更快", "日期可以留空", "一句想法也能分享"]) {
     await frame.getByText(label, { exact: true }).waitFor();
   }
   await button("知道了").click();
@@ -4080,10 +4084,10 @@ test("Account devices require preview and approval, remove individually, and dis
   );
   await button("关闭账号窗口").click();
   assert.equal(actions.filter((a) => a.action === "seen").length, 1);
-  release.client = "0.7.2";
+  release.client = "0.7.3";
   release.updated = true;
   await wake();
-  await frame.getByText("本机插件已更新至 v0.7.2").waitFor();
+  await frame.getByText("本机插件已更新至 v0.7.3").waitFor();
   await button("知道了").click();
 });
 

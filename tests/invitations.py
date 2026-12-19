@@ -541,6 +541,8 @@ class Invitations(ServerCase):
             self.assertEqual(request["state"],"prepared")
             payload = {"request_id":request["request_id"],"raw":{"title":"orbit",
                        "note_date":request["note_date"],"content":original.read_text("utf8")}}
+            payload["wiki_updates"]=[{"slug":"orbit","tags":["推导","天文","轨道","力场"],
+                "markdown_body":"# 轨道\n\n{{colib:raw-citation}}"}]
             call("commit",payload)
             interrupted = local("--plan")["plan"][0]["import"]
             self.assertEqual(interrupted["state"],"pending")
@@ -554,7 +556,9 @@ class Invitations(ServerCase):
             parent = edited["import"]["raw_path"]
             second = local("--begin",edited["path"],"--sha256",edited["sha256"],"--revision-of",parent)
             new = call("commit",{"request_id":second["request_id"],"raw":{"title":"orbit",
-                         "revision_of":second["revision_of"],"content":original.read_text("utf8")}})
+                         "revision_of":second["revision_of"],"content":original.read_text("utf8")},
+                         "wiki_updates":[dict(payload["wiki_updates"][0],base_sha=reply["wiki_pages"][0]["base_sha"],
+                                              markdown_body="# 轨道\n\n第二版 {{colib:raw-citation}}")]})
             self.assertEqual(new["raw_revision"]["number"],2)
             local("--finish",second["request_id"],"--raw-path",new["raw_path"])
             self.assertEqual(local("--plan")["progress"],{"saved":1})

@@ -244,39 +244,47 @@ function decorate(guide: Point[], kind: string, surface: Survey) {
 
 type Details = ReturnType<typeof decorate>;
 
+type Stroke = (shape: Path2D, color: string, width: number) => void;
+
+interface Ink {
+  path: Path2D;
+  details: Details;
+  kind: string;
+}
+
 function paint(
   ctx: CanvasRenderingContext2D,
-  path: Path2D,
-  kind: string,
+  layers: { ink: Ink; alpha: number }[],
   active: boolean,
   dark: boolean,
-  d: Details,
 ) {
-  const stroke = (shape: Path2D, color: string, width: number) => {
+  if (!layers.length) return;
+  const stroke: Stroke = (shape, color, width) => {
     ctx.lineWidth = width;
     ctx.strokeStyle = color;
     ctx.stroke(shape);
   };
-  const fill = (shape: Path2D, color: string) => {
-    ctx.fillStyle = color;
-    ctx.fill(shape);
-  };
-  const section = kind === "section";
   ctx.save();
-  ctx.lineJoin = "round";
-  if (active) stroke(path, dark ? "#7ce3c984" : "#fffac3ad", 12);
-  if (kind === "gap") {
-    ctx.translate(0, 0.9);
-    stroke(d.grit, dark ? "#14273c" : "#694834a6", 1.85);
-    ctx.translate(0, -0.9);
-    stroke(d.grit, dark ? "#493b49" : "#967348", 1.08);
-    fill(d.grit, active ? "#fff6ab" : dark ? "#efbd92" : "#ffe2a1");
-    fill(d.bright, dark ? "#fff1bf" : "#fff6d7");
-    fill(d.verge, dark ? "#e2ae8785" : "#f3c87a");
-  } else {
-    // A broken grassy shoulder, ochre earth and a lighter, trampled centre.
+  ctx.lineJoin = ctx.lineCap = "round";
+  // Lay all shoulders before filling the tracks. This leaves one continuous
+  // dirt surface at a fork and keeps a later road from cutting a stairway.
+  for (const {
+    ink: { path, kind },
+    alpha,
+  } of layers) {
+    ctx.globalAlpha = alpha;
+    if (active) stroke(path, dark ? "#7ce3c984" : "#fffac3ad", 12);
+    if (kind === "gap") continue;
     stroke(path, dark ? "#16283b94" : "#7357295c", 7.25);
-    stroke(path, dark ? "#80545c" : section ? "#b59b6e" : "#ce9854", 6.05);
+    stroke(path, dark ? "#80545c" : kind === "section" ? "#b59b6e" : "#ce9854", 6.05);
+  }
+  for (const {
+    ink: { path, kind },
+    alpha,
+  } of layers) {
+    if (kind === "gap") continue;
+    ctx.globalAlpha = alpha;
+    const section = kind === "section";
     stroke(
       path,
       active
@@ -290,12 +298,41 @@ function paint(
             : "#f2c67d",
       4.92,
     );
+  }
+  for (const { ink, alpha } of layers) {
+    ctx.globalAlpha = alpha;
+    paintDetails(ctx, stroke, ink.kind, active, dark, ink.details);
+  }
+  ctx.restore();
+}
+
+function paintDetails(
+  ctx: CanvasRenderingContext2D,
+  stroke: Stroke,
+  kind: string,
+  active: boolean,
+  dark: boolean,
+  d: Details,
+) {
+  const fill = (shape: Path2D, color: string) => {
+    ctx.fillStyle = color;
+    ctx.fill(shape);
+  };
+  const section = kind === "section";
+  if (kind === "gap") {
+    ctx.translate(0, 0.9);
+    stroke(d.grit, dark ? "#14273c" : "#694834a6", 1.85);
+    ctx.translate(0, -0.9);
+    stroke(d.grit, dark ? "#493b49" : "#967348", 1.08);
+    fill(d.grit, active ? "#fff6ab" : dark ? "#efbd92" : "#ffe2a1");
+    fill(d.bright, dark ? "#fff1bf" : "#fff6d7");
+    fill(d.verge, dark ? "#e2ae8785" : "#f3c87a");
+  } else {
     fill(d.verge, dark ? "#426052" : "#92b854");
     if (section) stroke(d.grit, dark ? "#7b6068" : "#bc9967", 0.55);
     else fill(d.grit, dark ? "#966659" : "#dba258");
     fill(d.bright, dark ? "#e2a577" : "#ffe2a5");
   }
-  ctx.lineCap = "round";
   for (const [style, coat] of d.regions) {
     if (style === Surface.Shore) {
       stroke(coat.road, dark ? "#6e4f50" : "#a57b52", 6.9);
@@ -344,44 +381,42 @@ function paint(
     fill(d.caps, dark ? "#ffba68" : "#f2bf75");
     fill(d.glints, dark ? "#fff29d" : "#ffefa9");
   }
-  ctx.restore();
 }
 
 export function roadPainter(dark: boolean, terrain: ReturnType<typeof createTerrain>) {
-  const cache = new Map<
-    Trail,
-    {
-      path: Path2D;
-      trace?: string;
-      details: Details;
-      kind: string;
-      top: number;
-      bottom: number;
-    }
-  >();
-  return (ctx: CanvasRenderingContext2D, route: GraphRoute, active: boolean, trace?: string[]) => {
+  const cache = new Map<Trail, Ink & { trace?: string; top: number; bottom: number }>();
+  return (
+    ctx: CanvasRenderingContext2D,
+    roads: { route: GraphRoute; alpha: number }[],
+    active: boolean,
+    trace?: string[],
+  ) => {
     const [lo, hi] = terrain.extent();
-    for (const trail of terrain.trails(route, lo, hi)) {
-      const top = Math.max(lo, trail.top),
-        bottom = Math.min(hi, trail.bottom);
-      let record = cache.get(trail);
-      if (!record || record.kind !== route.kind || record.top > top || record.bottom < bottom) {
-        const path = new Path2D();
-        const points = trail.points;
-        path.moveTo(points[0].x, points[0].y);
-        for (let i = 1; i < points.length; i++) path.lineTo(points[i].x, points[i].y);
-        const details = decorate(points, route.kind, terrain.surface);
-        record = { path, details, kind: route.kind, top, bottom };
-        cache.set(trail, record);
-        if (cache.size > 180) cache.delete(cache.keys().next().value!);
-      }
-      paint(ctx, record.path, route.kind, active, dark, record.details);
-      if (trace) {
-        record.trace ??=
-          "M" + trail.points.map((p) => Math.round(p.x) + " " + Math.round(p.y)).join("L");
-        trace.push(record.trace);
+    const layers: { ink: Ink; alpha: number }[] = [];
+    for (const { route, alpha } of roads) {
+      for (const trail of terrain.trails(route, lo, hi)) {
+        const top = Math.max(lo, trail.top),
+          bottom = Math.min(hi, trail.bottom);
+        let record = cache.get(trail);
+        if (!record || record.kind !== route.kind || record.top > top || record.bottom < bottom) {
+          const path = new Path2D();
+          const points = trail.points;
+          path.moveTo(points[0].x, points[0].y);
+          for (let i = 1; i < points.length; i++) path.lineTo(points[i].x, points[i].y);
+          const details = decorate(points, route.kind, terrain.surface);
+          record = { path, details, kind: route.kind, top, bottom };
+          cache.set(trail, record);
+          if (cache.size > 180) cache.delete(cache.keys().next().value!);
+        }
+        layers.push({ ink: record, alpha });
+        if (trace) {
+          record.trace ??=
+            "M" + trail.points.map((p) => Math.round(p.x) + " " + Math.round(p.y)).join("L");
+          trace.push(record.trace);
+        }
       }
     }
+    paint(ctx, layers, active, dark);
   };
 }
 
@@ -436,14 +471,8 @@ export function paintRoadLegend(ctx: CanvasRenderingContext2D, kind: string, dar
   const path = new Path2D();
   path.moveTo(3, 0);
   path.lineTo(57, 0);
-  paint(
-    ctx,
-    path,
-    kind,
-    false,
-    dark,
-    decorate(guide, kind, (x) =>
-      kind === "wikilink" && x > 12 && x < 48 ? Surface.Water : Surface.Plain,
-    ),
+  const details = decorate(guide, kind, (x) =>
+    kind === "wikilink" && x > 12 && x < 48 ? Surface.Water : Surface.Plain,
   );
+  paint(ctx, [{ ink: { path, kind, details }, alpha: ctx.globalAlpha }], false, dark);
 }
