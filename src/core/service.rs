@@ -285,6 +285,9 @@ impl CoreService {
                 Ok(indexed) => tracing::info!(indexed, "background wiki graph sync complete"),
                 Err(e) => tracing::warn!(error = %e, "background wiki graph sync warning"),
             }
+            if let Err(e) = service.resume_publications() {
+                tracing::error!(error = %e, "could not recover notebook publication queue");
+            }
         });
     }
 

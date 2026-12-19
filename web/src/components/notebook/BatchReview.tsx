@@ -1,284 +1,376 @@
-import { useRef, useState } from "react";
-import { Check, ChevronDown, Loader2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { CheckCheck, CloudUpload, LoaderCircle, X } from "lucide-react";
 import { Button } from "../ui/button";
-import { Ink, Pages } from "./Content";
-import { errorText, previewBody, type Call, type Draft, type Review, type Result } from "./types";
+import { ToggleAll, useRangeSelection } from "./Selection";
+import {
+  errorText,
+  requestKey,
+  type Call,
+  type Publication,
+  type Review,
+  type Shelf,
+} from "./types";
 
-type BatchItem = Review & { bulk_eligible?: boolean };
+type Summary = Pick<Review, "draft" | "impact" | "stale" | "guard"> & { bulk_eligible?: boolean };
+type Checked = { items: Record<string, Summary>; quota?: Review["quota"] };
+export const inFlight = (job?: Publication | null) =>
+  job?.state === "queued" || job?.state === "writing";
 
-interface Props {
-  drafts: Draft[];
-  viewer: string;
+interface Options {
   call: Call;
-  close: (published: number, message?: string) => void;
+  shelf?: Shelf;
+  pending: boolean;
+  filter: string;
+  locked: boolean;
+  refresh: () => void;
+  retry: () => void;
+  onAccepted: () => void;
 }
 
-// Explicit opt-in for independent new originals only. No revisions, existing
-// Wiki edits, withdrawals or transcript approvals enter a bulk operation.
-function ineligible(data: BatchItem) {
-  if (data.stale) return "内容已变化，请重新核对。";
-  if (data.bulk_eligible === true) return;
-  const raw = data.request?.raw;
-  if ((raw || data.impact.raw_path) && !data.impact.pages.length)
-    return "请先在这篇笔记中完成 Wiki 整理。";
-  if (
-    data.edit ||
-    !raw ||
-    raw.revision_of ||
-    data.impact.raw_reused ||
-    raw.kind === "handwritten" ||
-    data.impact.pages.some((page) => page.policy !== "create")
-  )
-    return "修改中、修订、转写及合并的笔记请单独核对。";
-}
+// The list owns selection. Only the exact guards checked by this member may
+// cross the final confirmation boundary. A new revision never inherits a check.
+export function usePublication({
+  call,
+  shelf,
+  pending,
+  filter,
+  locked,
+  refresh,
+  retry,
+  onAccepted,
+}: Options) {
+  const [checked, setChecked] = useState<Record<string, string>>({});
+  const [snapshot, store] = useState<Checked>();
+  const [warning, warn] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [loading, load] = useState(false);
+  const [attempt, rerun] = useState(0);
+  const [sent, send] = useState<Publication>();
+  const [uncertain, setUncertain] = useState(false);
+  const running = useRef(false);
+  const last = useRef<string | null>(null);
+  const idempotency = useRef<{ values: string; key: string } | undefined>(undefined);
+  const job = sent ?? shelf?.publication;
+  const active = inFlight(job);
+  const disabled = busy || active || locked || loading;
+  const ids = useMemo(
+    () => shelf?.pending.filter((d) => d.operation === "publish").map((d) => d.id) ?? [],
+    [shelf],
+  );
+  const enabled = pending && ids.length > 1 && !active;
+  const signature = enabled ? ids.join("|") : "";
+  const rev = shelf?.clock?.rev;
 
-export function BatchReview({ drafts, viewer, call, close }: Props) {
-  const [items, setItems] = useState<Record<string, BatchItem>>({});
-  const [open, setOpen] = useState<string>();
-  const [selected, setSelected] = useState<string[]>([]);
-  const [busy, setBusy] = useState<string>();
-  const [checking, setChecking] = useState<string>();
-  const [warning, setWarning] = useState("");
-  const [quota, setQuota] = useState<Review["quota"]>();
-  const [completed, setCompleted] = useState(0);
-  const submitting = useRef(false);
-  const sorted = selected
-    .map((id) => items[id])
+  useEffect(() => {
+    if (!shelf) return;
+    send(undefined);
+    // Only a new successful read can clear a connection failure. Retrying
+    // still requires a click and reuses the same idempotency key.
+    if (uncertain) {
+      setUncertain(false);
+      warn("");
+      if (shelf.publication && shelf.publication.id === idempotency.current?.key) setChecked({});
+    }
+  }, [shelf]);
+  useEffect(() => {
+    if (!signature) {
+      setChecked({});
+      store(undefined);
+      load(false);
+      return;
+    }
+    let cancelled = false;
+    load(true);
+    void call<Checked>({ action: "batch", draft_ids: signature.split("|") })
+      .then((data) => {
+        if (cancelled) return;
+        store(data);
+        setChecked((prior) =>
+          Object.fromEntries(
+            Object.entries(prior).filter(
+              ([id, guard]) =>
+                data.items[id]?.bulk_eligible &&
+                data.items[id]?.guard === guard &&
+                !data.items[id]?.stale,
+            ),
+          ),
+        );
+        warn("");
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        store(undefined);
+        setChecked({});
+        warn(errorText(e));
+      })
+      .finally(() => {
+        if (!cancelled) load(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [call, signature, rev, attempt]);
+  useEffect(() => {
+    if (!active && !uncertain) return;
+    const tick = () => {
+      if (!document.hidden) retry();
+    };
+    const timer = window.setInterval(tick, 1600);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [active, retry, uncertain]);
+  useEffect(() => {
+    if (!job) return;
+    if (!inFlight(job) && job.id !== last.current) {
+      last.current = job.id;
+      if (job.completed) refresh();
+    }
+  }, [job, refresh]);
+  useEffect(() => {
+    if (!busy) return;
+    const guard = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = true;
+    };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [busy]);
+
+  const q = filter.toLocaleLowerCase().trim();
+  const shown =
+    shelf?.pending.filter(
+      (d) => d.operation === "publish" && d.title.toLocaleLowerCase().includes(q),
+    ) ?? [];
+  const items = snapshot?.items ?? {};
+  const choices = shown
+    .filter((d) => items[d.id]?.bulk_eligible && items[d.id]?.guard && !items[d.id]?.stale)
+    .map((d) => ({ id: d.id, checked: checked[d.id] === items[d.id].guard }));
+  const selected = choices
+    .filter((c) => c.checked)
+    .map((c) => items[c.id])
     .sort(
       (a, b) =>
         (a.impact.note_date ?? "").localeCompare(b.impact.note_date ?? "") ||
         a.draft.created.localeCompare(b.draft.created),
     );
-  const paths = sorted.flatMap(({ impact }) => [
+  const paths = selected.flatMap(({ impact }) => [
     impact.raw_path,
     ...impact.pages.map((p) => p.slug),
   ]);
-  const conflict = paths.length !== new Set(paths.map((p) => p?.toLowerCase())).size;
-  const available = quota?.remaining ?? Infinity;
-  const overLimit = sorted.length > available;
-  async function selectAll(recheck = false) {
-    if (busy || submitting.current) return;
-    setWarning("");
-    setBusy("all");
-    try {
-      const ids = recheck ? selected : drafts.map((d) => d.id);
-      const result = await call<{ items: Record<string, BatchItem>; quota?: Review["quota"] }>({
-        action: "batch",
-        draft_ids: ids,
-      });
-      const candidates = ids.filter((id) => {
-        const item = result.items[id];
-        return item?.draft.id === id && item.bulk_eligible === true && !!item.guard && !item.stale;
-      });
-      setOpen(undefined);
-      setQuota(result.quota);
-      setItems((prior) => ({ ...prior, ...result.items }));
-      setSelected(candidates);
-      if (!candidates.length) setWarning("没有可批量发布的新笔记，请逐篇核对。");
-    } catch (e) {
-      setWarning(errorText(e));
-    } finally {
-      setBusy(undefined);
+  const conflicts = paths.length !== new Set(paths.map((p) => p?.toLowerCase())).size;
+  const remaining = snapshot?.quota?.remaining ?? Infinity;
+  const limit = selected.length > remaining;
+  const count = selected.length;
+  function change(changes: { id: string; checked: boolean }[]) {
+    if (disabled) return;
+    const next = Object.fromEntries(selected.map((d) => [d.draft.id, d.guard]));
+    for (const c of changes) {
+      if (c.checked && items[c.id]?.bulk_eligible) next[c.id] = items[c.id].guard;
+      else delete next[c.id];
     }
+    setChecked(next);
   }
-  async function inspect(id: string, choose: boolean) {
-    if (busy || submitting.current) return;
-    setWarning("");
-    if (choose && selected.includes(id)) {
-      setSelected((keys) => keys.filter((k) => k !== id));
-      return;
-    }
-    if (!choose && open === id) {
-      setOpen(undefined);
-      return;
-    }
-    setBusy(id);
-    if (choose) setChecking(id);
-    try {
-      const prior = items[id];
-      const data = prior?.request ? prior : await call<Review>({ action: "get", draft_id: id });
-      if (!prior?.request && data.quota) setQuota(data.quota);
-      if (selected.includes(id) && (prior?.guard !== data.guard || ineligible(data))) {
-        setSelected((keys) => keys.filter((key) => key !== id));
-        setWarning("这篇笔记有变化，已取消选择，请重新核对。");
-      }
-      setItems((prev) => ({ ...prev, [id]: data }));
-      setOpen(id);
-      if (choose && !ineligible(data)) setSelected((keys) => [...keys, id]);
-    } catch (e) {
-      setWarning(errorText(e));
-    } finally {
-      setChecking(undefined);
-      setBusy(undefined);
-    }
-  }
+  const props = useRangeSelection(choices, change);
+
   async function publish() {
-    if (busy || submitting.current || !sorted.length || conflict || overLimit) return;
-    submitting.current = true;
-    setWarning("");
-    let count = 0;
-    for (const d of sorted) {
-      setBusy(d.draft.id);
+    if (disabled || running.current || conflicts || !count || limit) return;
+    running.current = true;
+    setBusy(true);
+    warn("");
+    const list = selected.map((r) => ({ draft_id: r.draft.id, guard: r.guard }));
+    const values = JSON.stringify(list);
+    if (idempotency.current?.values !== values)
+      idempotency.current = { values, key: requestKey("batch") };
+    const batch_id = idempotency.current.key;
+    try {
+      const reply = await call<Publication>({ action: "publish_batch", batch_id, items: list });
+      if (reply?.id !== batch_id) throw Error("尚未收到有效回执。");
+      send(reply);
+      setChecked({});
+      setUncertain(false);
+      onAccepted();
+    } catch (e) {
+      // Only query after a lost reply. Do not automatically create another job.
       try {
-        const r = await call<Result>({ action: "confirm", draft_id: d.draft.id, guard: d.guard });
-        if (r.status !== "confirmed") throw Error("请先核对这篇的回执。");
-        setCompleted(++count);
-        if (r.sync_pending) {
-          close(count, "已保存 " + count + " 篇，Git 同步待重试，后续项目已暂停。");
-          return;
-        }
-      } catch (e) {
-        close(
-          count,
-          "已确认 " + count + " 篇。在「" + d.draft.title + "」处停止，请核对状态。" + errorText(e),
-        );
-        return;
+        const current = await call<Shelf>({ action: "list" });
+        if (current.publication?.id === batch_id) {
+          send(current.publication);
+          setChecked({});
+          setUncertain(false);
+          onAccepted();
+        } else warn(errorText(e));
+      } catch {
+        setUncertain(true);
+        warn("暂时无法核对发布回执，请恢复连接后刷新。");
       }
+    } finally {
+      running.current = false;
+      setBusy(false);
+      retry();
     }
-    close(count);
   }
-  return (
+  async function control() {
+    if (running.current || !job) return;
+    running.current = true;
+    setBusy(true);
+    try {
+      const reply = await call<Publication>({
+        action: active ? "stop_batch" : "dismiss_batch",
+        batch_id: job.id,
+      });
+      send(active ? reply : undefined);
+      warn("");
+    } catch (e) {
+      warn(errorText(e));
+    } finally {
+      setBusy(false);
+      running.current = false;
+      retry();
+    }
+  }
+  const check = (id: string, title: string) => {
+    if (!enabled) return null;
+    const item = items[id];
+    const row = choices.find((c) => c.id === id);
+    return row ? (
+      <input {...props(row)} aria-label={"选择「" + title + "」"} disabled={disabled} />
+    ) : (
+      <input
+        type="checkbox"
+        aria-label={"选择「" + title + "」"}
+        disabled
+        title={item ? "需单独核对" : "正在核对"}
+      />
+    );
+  };
+  const reason = (id: string) => {
+    if (job?.pending.includes(id)) return job.pending[0] === id ? "发布中" : "等待发布";
+    const item = items[id];
+    if (!enabled || !item || item.bulk_eligible) return "";
+    return item.stale
+      ? "内容已变化，请重新核对。"
+      : !item.impact.pages.length
+        ? "请先在这篇笔记中完成 Wiki 整理。"
+        : "需单独核对";
+  };
+  const select = enabled && shown.length > 0 && (
+    <div className="nb-select">
+      <ToggleAll
+        rows={choices}
+        change={change}
+        disabled={disabled}
+        label={q ? "全选搜索结果" : "全选可批量发布的笔记"}
+      />
+      {loading ? (
+        <LoaderCircle className="size-3 animate-spin" />
+      ) : (
+        count > 0 && <span>已选 {count} 篇</span>
+      )}
+    </div>
+  );
+  const footer = (
     <>
-      <div className="nb-heading">
-        <h2>批量核对</h2>
-        <p className="nb-muted mt-2">
-          按学习日期从早到晚发布。修订、转写和修改已有 Wiki 需要单独确认。
-        </p>
-        <div className="mt-3 flex items-center gap-2">
+      {busy && (
+        <div role="status" className="nb-progress">
+          <LoaderCircle className="animate-spin" />
+          等待服务器回执，请先保持页面打开。
+        </div>
+      )}
+      {!busy && job && (
+        <div className="nb-progress" role="status">
+          {active ? <CloudUpload /> : <CheckCheck />}
+          <div className="flex-1 min-w-0">
+            <strong>
+              {active
+                ? "服务器已接收 · 已发布 " + job.completed + " / " + job.total
+                : "已发布 " + job.completed + " 篇笔记"}
+            </strong>
+            {active ? (
+              <small>现在可以退出，服务器会继续发布。</small>
+            ) : (
+              job.message && <small>{job.message}</small>
+            )}
+          </div>
+          <Button
+            aria-label={active ? "停止后续发布" : "收起发布结果"}
+            variant="ghost"
+            size="sm"
+            onClick={() => void control()}
+            disabled={locked}
+          >
+            {active ? "停止后续" : <X />}
+          </Button>
+          {active && <progress max={job.total} value={job.completed} aria-label="发布进度" />}
+        </div>
+      )}
+      {warning && (
+        <div className="nb-error" role="alert">
+          {warning}
           <Button
             size="xs"
-            variant="outline"
-            disabled={!!busy || !drafts.length}
-            onClick={() => void selectAll()}
+            variant="ghost"
+            onClick={() => {
+              rerun((i) => i + 1);
+              retry();
+              if (!uncertain) warn("");
+            }}
           >
-            {busy === "all" && <Loader2 className="animate-spin" />}
-            全选可批量发布的笔记
+            重新核对
           </Button>
-          {!!selected.length && (
-            <Button
-              size="xs"
-              variant="ghost"
-              disabled={!!busy}
-              onClick={() => {
-                setSelected([]);
-                setWarning("");
-              }}
-            >
-              取消全选
-            </Button>
-          )}
         </div>
-      </div>
-      <div className="nb-body">
-        {drafts.map((d) => {
-          const item = items[d.id];
-          const reason = item && ineligible(item);
-          return (
-            <div key={d.id} className="nb-batch-row">
-              <div className="flex items-center gap-3">
-                <input
-                  type="checkbox"
-                  aria-label={"选择「" + d.title + "」"}
-                  checked={checking === d.id || selected.includes(d.id)}
-                  aria-busy={checking === d.id}
-                  className="size-4 shrink-0 accent-foreground"
-                  disabled={!!busy || !!reason}
-                  onChange={() => void inspect(d.id, true)}
-                />
-                <button
-                  className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                  aria-expanded={open === d.id}
-                  onClick={() => void inspect(d.id, false)}
-                  disabled={!!busy}
-                >
-                  <div className="min-w-0 flex-1">
-                    <b className="font-medium">{d.title}</b>
-                    {item && (
-                      <p className="nb-muted">
-                        {item.impact.note_date} ·{" "}
-                        {item.impact.pages.length
-                          ? item.impact.pages.length + " 页 Wiki"
-                          : "待整理 Wiki"}
-                      </p>
-                    )}
-                    {d.reason && <p className="nb-muted mt-1">{d.reason}</p>}
-                  </div>
-                  {busy === d.id ? (
-                    <Loader2 className="size-4 animate-spin" />
-                  ) : (
-                    <ChevronDown className="size-4 shrink-0" />
+      )}
+      {!busy && enabled && count > 0 && (
+        <div className="nb-progress nb-bulk">
+          <div className="flex-1 min-w-0">
+            {limit ? (
+              <>
+                <span>当前还能发布 {remaining} 篇，其余保留在待确认区。</span>
+                <div>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    disabled={disabled}
+                    onClick={() => rerun((i) => i + 1)}
+                  >
+                    刷新可用次数
+                  </Button>
+                  {remaining > 0 && (
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={disabled}
+                      onClick={() =>
+                        setChecked(
+                          Object.fromEntries(
+                            selected.slice(0, remaining).map((d) => [d.draft.id, d.guard]),
+                          ),
+                        )
+                      }
+                    >
+                      只选最早的 {remaining} 篇
+                    </Button>
                   )}
-                </button>
-              </div>
-              {reason && <p className="nb-muted mt-2">{reason}</p>}
-              {open === d.id && item && (
-                <div className="mt-4">
-                  {item.request?.raw && (
-                    <Ink text={item.request.raw.content} title={item.impact.title} />
-                  )}
-                  {!!item.impact.pages.length && <Pages pages={item.impact.pages} />}
-                  {item.request?.wiki_updates?.map((p, index) => (
-                    <details key={p.slug} className="nb-sources">
-                      <summary>查看 Wiki 建议 · {p.slug}</summary>
-                      <Ink text={previewBody(p, item.impact, viewer)} />
-                      {item.impact.pages[index].sources?.map((path) => (
-                        <p key={path}>{path}</p>
-                      ))}
-                      <p>{p.tags.join(" · ")}</p>
-                      <p>{p.citations.join(" · ")}</p>
-                    </details>
-                  ))}
                 </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-      {overLimit && !warning && (
-        <div className="nb-muted flex flex-wrap items-center gap-2 px-4 py-2" role="status">
-          <span>
-            {available
-              ? "当前还能发布 " + available + " 篇，其余保留在待确认区。"
-              : "本小时的写入次数已用完。"}
-            {!!quota?.next_in_seconds &&
-              "约 " + Math.max(1, Math.round(quota.next_in_seconds / 60)) + " 分钟后恢复一次。"}
-          </span>
-          {available > 0 && (
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={!!busy}
-              onClick={() => setSelected(sorted.slice(0, available).map((d) => d.draft.id))}
-            >
-              只选最早的 {available} 篇
-            </Button>
-          )}
-          <Button size="xs" variant="ghost" disabled={!!busy} onClick={() => void selectAll(true)}>
-            刷新可用次数
+              </>
+            ) : conflicts ? (
+              "选中的笔记有重复的原稿或 Wiki，请逐篇核对。"
+            ) : (
+              "按学习日期发布所选原稿与 Wiki。"
+            )}
+          </div>
+          <Button
+            size="sm"
+            disabled={disabled || limit || conflicts || uncertain}
+            onClick={() => void publish()}
+          >
+            确认发布 {count} 篇
           </Button>
         </div>
       )}
-      {(warning || conflict) && (
-        <p role="alert" className="nb-error">
-          {warning || "所选内容有重叠的原稿或 Wiki，请分别核对后合并。"}
-        </p>
-      )}
-      <div className="nb-actions">
-        <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => close(0)}>
-          返回待确认
-        </Button>
-        <div className="flex-1" />
-        <Button
-          size="sm"
-          disabled={!!busy || !sorted.length || conflict || overLimit}
-          onClick={publish}
-        >
-          <Check />
-          {submitting.current
-            ? "正在发布 " + completed + " / " + selected.length
-            : "确认发布 " + selected.length + " 篇"}
-        </Button>
-      </div>
     </>
   );
+  return { select, check, reason, footer, busy, active, count, clear: () => setChecked({}) };
 }

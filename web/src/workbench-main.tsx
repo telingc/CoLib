@@ -11,7 +11,7 @@ import "./index.css";
 
 type Session = { batch: string; secret: string; viewer: string; offline: boolean };
 const app = new App(
-  { name: "CoLib · 本次整理", version },
+  { name: "CoLib · 我的笔记", version },
   { availableDisplayModes: ["inline", "fullscreen"] },
 );
 const root = createRoot(document.getElementById("root")!);
@@ -106,7 +106,7 @@ function status(message: string, failed = false) {
 async function restore() {
   if (received) return;
   if (!batch) {
-    status("请在笔记目录说「初始化 CoLib」，或从当前对话重新打开本次整理。", true);
+    status("请在笔记目录说「初始化 CoLib」，或从当前对话重新打开「我的笔记」。", true);
     return;
   }
   try {

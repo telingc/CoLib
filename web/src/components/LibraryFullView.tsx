@@ -77,8 +77,13 @@ export function LibraryFullView(props: LibraryViewProps) {
 
   const { results, visible, reset: firstPage, pager } = useCollectionPage(matches, pageSize);
   const filtered = !!(query || author || format !== "all");
+  // Only the wide board scrolls its right-hand column independently.
+  const scrollingPane = () => {
+    const pane = document.querySelector<HTMLElement>('[data-collection-pane="library"]');
+    return pane && getComputedStyle(pane).overflowY === "auto" ? pane : null;
+  };
   const openBook = (id: string, page?: number) => {
-    restore.current = { id, y: window.scrollY };
+    restore.current = { id, y: scrollingPane()?.scrollTop ?? window.scrollY };
     setReading({ id, page });
   };
   function reset() {
@@ -90,22 +95,28 @@ export function LibraryFullView(props: LibraryViewProps) {
   }
 
   useLayoutEffect(() => {
+    const pane = scrollingPane();
+    const scroll = (y: number) => {
+      if (pane) pane.scrollTop = y;
+      else window.scrollTo(0, y);
+    };
     if (!reading && restore.current) {
       const { id, y } = restore.current;
       restore.current = undefined;
-      window.scrollTo(0, y);
+      scroll(y);
       const target = Array.from(
         document.querySelectorAll<HTMLButtonElement>("button[data-volume]"),
       ).find((b) => b.dataset.volume === id);
       (target ?? search.current)?.focus({ preventScroll: true });
     } else {
-      window.scrollTo(0, 0);
+      scroll(0);
     }
   }, [reading]);
 
   useEffect(() => {
     const keyboard = (event: KeyboardEvent) => {
       if (
+        document.querySelector("[data-collection-pane][hidden]") ||
         event.defaultPrevented ||
         event.isComposing ||
         event.altKey ||

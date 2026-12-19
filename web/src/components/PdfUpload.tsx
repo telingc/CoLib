@@ -31,7 +31,15 @@ export function PdfUpload({ show }: { show: () => void }) {
   );
 }
 
-export function UploadDialog({ app, close }: { app: App; close: () => void }) {
+export function UploadDialog({
+  app,
+  close,
+  scope,
+}: {
+  app: App;
+  close: () => void;
+  scope: string;
+}) {
   const modal = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const node = modal.current!;
@@ -64,7 +72,7 @@ export function UploadDialog({ app, close }: { app: App; close: () => void }) {
       }}
       className="fixed inset-0 m-auto max-h-[90dvh] w-[min(32rem,94vw)] overflow-y-auto overscroll-contain rounded-2xl border bg-background p-4 text-foreground shadow-xl backdrop:bg-black/25 sm:p-5"
     >
-      <UploadQueue close={close} openPage={openPage} ticket={() => authorize(app)} />
+      <UploadQueue scope={scope} close={close} openPage={openPage} ticket={() => authorize(app)} />
     </dialog>
   );
 }
@@ -83,7 +91,7 @@ export function UploadPage({ exchange }: { exchange: Promise<PageAccess> }) {
     <main className="mx-auto max-w-xl px-4 pt-[8vh] pb-8">
       <div className="panel-surface rounded-2xl border p-5 sm:p-6">
         {access ? (
-          <UploadQueue ticket={access.ticket} access={access} />
+          <UploadQueue scope={"page:" + access.member} ticket={access.ticket} access={access} />
         ) : (
           <p role="status" className="text-sm">
             {error || "正在核对上传权限…"}
@@ -95,12 +103,34 @@ export function UploadPage({ exchange }: { exchange: Promise<PageAccess> }) {
   );
 }
 
+type Reminder = { title: string; kind: Format; name: string; bytes: number };
+function lastUpload(key: string): Reminder[] {
+  try {
+    const data = JSON.parse(localStorage.getItem(key) ?? "null");
+    if (data && Date.now() - data.updated < 7 * 86400000 && Array.isArray(data.files))
+      return data.files
+        .filter(
+          (f: Reminder) =>
+            typeof f?.title === "string" &&
+            typeof f.name === "string" &&
+            Object.hasOwn(formats, f.kind) &&
+            Number.isSafeInteger(f.bytes),
+        )
+        .slice(0, 80);
+    if (data) localStorage.removeItem(key);
+  } catch {
+    /* Embedded hosts may disallow persistent browser storage. */
+  }
+  return [];
+}
 function UploadQueue({
+  scope,
   ticket,
   access,
   close,
   openPage,
 }: {
+  scope: string;
   ticket: Authorize;
   access?: PageAccess;
   close?: () => void;
@@ -111,7 +141,29 @@ function UploadQueue({
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [opening, setOpening] = useState(false);
+  const key = "colib:unfinished-pdf:" + scope;
+  const [previous, restore] = useState(() => lastUpload(key));
+  const [volatile, markVolatile] = useState(false);
   const counter = useRef(0);
+  // Only remember a short list of user-visible labels. No file bytes,
+  // paths, capability URLs or upload grants are persisted.
+  function remember(files: Reminder[]) {
+    try {
+      if (files.length) localStorage.setItem(key, JSON.stringify({ updated: Date.now(), files }));
+      else localStorage.removeItem(key);
+    } catch {
+      markVolatile(true);
+    }
+  }
+  useEffect(() => {
+    if (!busy) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [busy]);
   const input = useRef<HTMLInputElement>(null);
   const abort = useRef<AbortController | null>(null);
   useEffect(() => () => abort.current?.abort(), []);
@@ -151,8 +203,19 @@ function UploadQueue({
         : /论文|paper|preprint|arxiv/i.test(title)
           ? "paper"
           : "book";
-      accepted.push({ file, title, kind, id: ++counter.current });
+      const cached = previous.find((old) => old.name === file.name && old.bytes === file.size);
+      accepted.push({
+        file,
+        title: cached?.title ?? title,
+        kind: cached?.kind ?? kind,
+        id: ++counter.current,
+      });
     }
+    restore((prev) =>
+      prev.filter(
+        (old) => !accepted.some((i) => i.file.name === old.name && i.file.size === old.bytes),
+      ),
+    );
     setAlert([...warnings].join(""));
     setItems((rows) => [...rows, ...accepted]);
   }
@@ -163,6 +226,18 @@ function UploadQueue({
     abort.current = controller;
     setBusy(true);
     setAlert("");
+    const left = new Set(pending);
+    const save = () =>
+      remember([
+        ...previous,
+        ...Array.from(left, (i) => ({
+          title: i.title,
+          kind: i.kind,
+          name: i.file.name,
+          bytes: i.file.size,
+        })),
+      ]);
+    save();
     try {
       for (const item of pending) {
         if (controller.signal.aborted) break;
@@ -171,6 +246,8 @@ function UploadQueue({
           const pages = await postPdf(item, ticket, controller.signal, (progress) =>
             update(item.id, { progress }),
           );
+          left.delete(item);
+          save();
           update(item.id, { pages, progress: undefined });
           window.dispatchEvent(new Event("colib-written"));
         } catch (reason) {
@@ -202,6 +279,39 @@ function UploadQueue({
           </Button>
         )}
       </header>
+      {busy && (
+        <p role="status" className="text-xs text-muted-foreground">
+          正在传输，请保持此上传页打开。
+          {volatile ? "宿主无法保存未完成清单。" : "中断后需重新选择未完成的文件。"}
+        </p>
+      )}
+      {previous.length > 0 && !busy && (
+        <details className="rounded-lg bg-muted/60 p-3 text-xs">
+          <summary className="cursor-pointer">
+            上次有 {previous.length} 份 PDF 未收到入馆回执
+          </summary>
+          <p className="my-2">
+            先核对馆藏，再重新选择缺少的文件。本机只记住文件信息，不会自动重传。
+          </p>
+          <ul className="max-h-24 overflow-y-auto">
+            {previous.map((f, i) => (
+              <li className="truncate" key={i}>
+                {f.title}
+              </li>
+            ))}
+          </ul>
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => {
+              remember([]);
+              restore([]);
+            }}
+          >
+            清除记录
+          </Button>
+        </details>
+      )}
       {access && (
         <p className="text-xs text-muted-foreground">
           @{access.member} · 单份上限 {Math.ceil(access.max / 1048576)} MB · 本页可提交{" "}
@@ -324,7 +434,7 @@ function UploadQueue({
           </li>
         ))}
       </ul>
-      {finished && (
+      {finished && !previous.length && (
         <p role="status" className="text-xs text-muted-foreground">
           已全部入馆。{access && "可以关闭此页，回到看板查看。"}
         </p>

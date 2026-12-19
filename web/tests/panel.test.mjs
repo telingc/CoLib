@@ -4010,7 +4010,7 @@ test("Obsidian callouts, display equations, table and footnotes stay in the same
 
 test("Account devices require preview and approval, remove individually, and distinguish release history", async (t) => {
   const live = liveHost();
-  const release = { version: "0.7.3", unseen: true, client: "0.6.9", updated: false };
+  const release = { version: "0.7.4", unseen: true, client: "0.6.9", updated: false };
   const devices = [
     { id: "one", platform: "Windows", current: true, version: "0.6.9", client: "Codex" },
     { id: "two", platform: "macOS", name: "MacBook", current: false },
@@ -4039,8 +4039,8 @@ test("Account devices require preview and approval, remove individually, and dis
     },
     { viewport: { width: 352, height: 635 }, colorScheme: "dark", host: { scriptOnly: true } },
   );
-  await frame.getByText("CoLib 看板已更新至 v0.7.3").waitFor();
-  for (const label of ["选稿更快", "日期可以留空", "一句想法也能分享"]) {
+  await frame.getByText("CoLib 看板已更新至 v0.7.4").waitFor();
+  for (const label of ["一个「我的笔记」", "批量发布可以关页", "手动输入可恢复"]) {
     await frame.getByText(label, { exact: true }).waitFor();
   }
   await button("知道了").click();
@@ -4084,10 +4084,10 @@ test("Account devices require preview and approval, remove individually, and dis
   );
   await button("关闭账号窗口").click();
   assert.equal(actions.filter((a) => a.action === "seen").length, 1);
-  release.client = "0.7.3";
+  release.client = "0.7.4";
   release.updated = true;
   await wake();
-  await frame.getByText("本机插件已更新至 v0.7.3").waitFor();
+  await frame.getByText("本机插件已更新至 v0.7.4").waitFor();
   await button("知道了").click();
 });
 

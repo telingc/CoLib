@@ -1,13 +1,13 @@
 {
   "name": "colib-web",
   "private": true,
-  "version": "0.7.3",
+  "version": "0.7.4",
   "type": "module",
   "scripts": {
     "demo:bounties": "node scripts/demo-bounties.mjs",
     "demo:board": "node scripts/demo-bounties.mjs --board",
     "demo:review": "node scripts/demo-review.mjs",
-    "test:notebook": "node --test tests/notebook.test.mjs",
+    "test:notebook": "node --test tests/notebook.test.mjs tests/publication.test.mjs",
     "test:ui": "node --test tests/panel.test.mjs",
     "test:review": "node --test tests/review.test.mjs",
     "test:world": "node --test tests/world.test.mjs",

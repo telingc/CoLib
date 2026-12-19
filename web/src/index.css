@@ -670,3 +670,50 @@ summary.callout-label {cursor:pointer;}
     display: none;
   }
 }
+
+/* A catalogue replaces the small shelves while the graph keeps its position.
+   A narrow host gives the same component the whole available width. */
+[data-collection-pane] {
+  min-width:0;
+  container:collection/inline-size;
+}
+[data-collection-pane] > main {
+  width:100%;
+  min-height:0;
+  padding:0;
+}
+@media(min-width:1024px){
+  .board-side > [data-collection-pane] {
+    flex:1 1 0;
+    height:0;
+    min-height:clamp(380px,56dvh,580px);
+    overflow:auto;
+    overscroll-behavior:contain;
+    border:1px solid var(--surface-border);
+    border-radius:16px;
+    box-shadow:var(--elevation);
+    background:var(--background);
+  }
+  [data-collection-pane] > main {padding:18px;}
+  [data-collection-pane] > main[aria-label="馆藏阅读器"] {padding:0;}
+  [data-collection-pane] :is(.library-full,.bounties-full)>header {
+    row-gap:10px;
+  }
+}
+@container collection (max-width:800px) {
+  [data-collection-pane] .bounties-full [data-composer] {
+    display:flex;
+    flex-direction:column;
+    align-items:stretch;
+    gap:10px;
+  }
+  [data-collection-pane] .bounties-full [data-composer] > * {margin:0}
+  [data-collection-pane] .bounties-full [aria-label="悬赏结果"]>.grid {
+    grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));
+  }
+  [data-collection-pane] .bounties-full [data-composer] textarea[aria-label="Markdown 题面"]{min-height:72px}
+  [data-collection-pane] main>header h1 {font-size:17px}
+}
+@container collection (max-width:570px) {
+  [data-collection-pane] main>header>div:has(input[type="search"]){flex-basis:100%;order:3}
+}

@@ -1,6 +1,7 @@
 //! Member-scoped notebook. A draft never enters the shared vault or its indexes.
 //! Both the agent and the app can propose. Only a reviewed app draft can be
 //! applied, under the same lock and checks as a normal knowledge submission.
+mod publication;
 mod shelf;
 mod transfer;
 
@@ -11,6 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+const PENDING_LIMIT: usize = 50;
 const ORGANIZE_WIKI: &str =
     "为这篇笔记新建或补充中文 Wiki，保留个人观点、疑问和来源，按原文的详略整理。";
 
@@ -60,7 +62,7 @@ pub(in crate::core) fn migrate_notebook(conn: &Connection) -> Result<()> {
             operation TEXT NOT NULL, subject TEXT NOT NULL
          );",
     )?;
-    Ok(())
+    publication::migrate(conn)
 }
 
 impl Db {
@@ -77,7 +79,10 @@ impl Db {
             "SELECT COALESCE((SELECT rev FROM note_clock WHERE member_id=?1),0),
              (SELECT count(*) FROM note_drafts WHERE member_id=?1 AND status='pending')",
             [member],
-            |r| Ok(json!({"rev":r.get::<_,i64>(0)?, "pending":r.get::<_,i64>(1)?})),
+            |r| {
+                let count = r.get::<_,usize>(1)?;
+                Ok(json!({"rev":r.get::<_,i64>(0)?, "pending":count, "available":PENDING_LIMIT.saturating_sub(count)}))
+            },
         )?)
     }
 }
@@ -131,7 +136,16 @@ impl CoreService {
     ) -> Result<Value> {
         let actor = member.clone();
         let action = field(&args, "action")?.to_owned();
-        if matches!(action.as_str(), "confirm" | "discard" | "request_edit") && !app {
+        if matches!(
+            action.as_str(),
+            "confirm"
+                | "discard"
+                | "request_edit"
+                | "publish_batch"
+                | "stop_batch"
+                | "dismiss_batch"
+        ) && !app
+        {
             bail!(reject(
                 "manual_confirmation_required",
                 "请在「我的笔记」中查看并确认，Agent 不能代为确认或丢弃。"
@@ -150,7 +164,23 @@ impl CoreService {
             let _guard=guard;
             let owner=&actor.id;
             match action.as_str() {
-                "list"=>s.shelf(owner),
+                "list"=>{
+                    let mut out=s.shelf(owner)?;
+                    if app {
+                        out["publication"]=s.publication_status(owner,None)?;
+                        // An opaque device namespace for local-only editor recovery.
+                        // Never return the credential or use a shared account name alone.
+                        let device: Option<String> = s.db.conn.lock().unwrap().query_row(
+                            "SELECT id FROM member_devices WHERE member_id=?1 AND digest=?2",
+                            params![owner,actor.token_hash],|r|r.get(0)).optional()?;
+                        if let Some(device)=device {
+                            out["storage_scope"]=json!(content_sha256(&format!("notebook:{owner}:{device}")));
+                        }
+                    }
+                    Ok(out)
+                }
+                "publish_batch" => s.start_publication(&actor,&args),
+                "stop_batch" | "dismiss_batch" => s.control_publication(owner,&args),
                 "get" if args["draft_id"].is_string()=>s.inspect_draft(&actor, field(&args,"draft_id")?, app, false),
                 "batch" if app=>{
                     let ids: Vec<String> = serde_json::from_value(args["draft_ids"].clone())?;
@@ -470,10 +500,12 @@ impl CoreService {
                     )
                 );
                 let p: Proposal = serde_json::from_str(&d.payload)?;
-                return Ok(
-                    json!({"id":draft,"draft_id":draft,"status":"pending","title":d.summary["title"],
-                     "operation":op,"impact":p.impact}),
-                );
+                let mut out = json!({"id":draft,"draft_id":draft,"status":"pending","title":d.summary["title"],
+                    "operation":op,"impact":p.impact});
+                if app {
+                    out["edit"] = json!(p.edit);
+                }
+                return Ok(out);
             }
             ensure!(
                 self.db.receipt(owner, key, None)?.is_none(),
@@ -554,7 +586,7 @@ impl CoreService {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             ensure!(
-                count < 50 && bytes + data.len() <= 64 * 1024 * 1024,
+                count < PENDING_LIMIT && bytes + data.len() <= 64 * 1024 * 1024,
                 reject("too_many_drafts", "待确认区已满，请先处理待确认的笔记。")
             );
             tx.execute("INSERT INTO note_drafts(id,member_id,created,origin,operation,title,target,reason,status,guard,payload)

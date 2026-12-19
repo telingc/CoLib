@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { Button } from "../ui/button";
 import { Editor } from "./Editor";
-import { BatchReview } from "./BatchReview";
+import { usePublication, inFlight } from "./BatchReview";
 import { NoteDetailPane } from "./NoteDetailPane";
 import { ReviewPane } from "./ReviewPane";
 import {
@@ -39,7 +39,36 @@ import "./notebook.css";
 import type { NotebookEntry } from "./types";
 type Selection = { kind: "draft" | "note"; key: string };
 
+import { useLayoutEffect, type ReactNode } from "react";
+import { BookOpen, Ellipsis, Laptop, Undo2 } from "lucide-react";
+import { readInput, clearInput } from "./recovery";
+
+// Local-source access stays with the local MCP bridge. Both hosts render the
+// same shell, list controls, private review and publication status.
+export interface LocalPane {
+  visible: boolean;
+  offline: boolean;
+  skipped: boolean;
+  count: number;
+  skipCount: number;
+  ready: number;
+  detailOpen: boolean;
+  query: string;
+  search: (text: string) => void;
+  activate: (skipped: boolean) => void;
+  leave: () => void;
+  back: () => void;
+  toolbar: ReactNode;
+  alert: ReactNode;
+  list: ReactNode;
+  preview: ReactNode;
+  actions: ReactNode;
+  task: ReactNode;
+  dialogs: ReactNode;
+}
+
 interface Props {
+  local?: LocalPane;
   app?: App;
   localReview?: Call;
   viewer: string;
@@ -66,6 +95,7 @@ function draftCaption(d: Draft) {
 
 export function NotebookView({
   app,
+  local,
   localReview,
   viewer,
   initial,
@@ -96,19 +126,29 @@ export function NotebookView({
   const [query, setQuery] = useState("");
   const [editor, setEditor] = useState<Proposal | undefined>(initial?.edit);
   const [review, setReview] = useState<Review>();
-  const [batch, setBatch] = useState<Draft[]>();
+  const remembered = useRef<Partial<Record<Filter, Selection>>>({});
+  const first = useRef(
+    !local && !initial?.draft_id && !initial?.target && !initial?.edit && !initial?.pending,
+  );
   const [note, setNote] = useState<NoteDetail>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
   const [loadError, setLoadError] = useState("");
-  const [batchError, setBatchError] = useState("");
+  const queries = useRef<Partial<Record<Filter, string>>>({});
   const [reload, bump] = useState(0);
   const running = useRef(false);
   const mutation = useRef(0);
   const focus = useRef<HTMLDivElement>(null);
-  const locked = busy || !!editor || !!batch;
-  const retry = useCallback(() => bump((n) => n + 1), []);
+
+  // A slow Git operation can take longer than a progress tick. Keep the
+  // in-flight read and coalesce intervening refreshes into one trailing read.
+  const readingShelf = useRef(false);
+  const pendingRefresh = useRef(false);
+  const retry = useCallback(() => {
+    if (readingShelf.current) pendingRefresh.current = true;
+    else bump((n) => n + 1);
+  }, []);
   const synced = useRef({ privateRev, sharedRev });
   // A private clock is delivered by the existing app_sync poll. Avoid both a
   // second timer and a re-read for every unrelated notification.
@@ -123,20 +163,33 @@ export function NotebookView({
   }, [privateRev, sharedRev, retry]);
 
   useEffect(() => {
+    if (local?.offline) return;
     let active = true;
+    readingShelf.current = true;
+    pendingRefresh.current = false;
     void call<Shelf>({ action: "list" })
       .then((data) => {
         if (!active) return;
         setLoadError("");
+        if (first.current) {
+          first.current = false;
+          if (data.pending.length || data.publication) setFilter("pending");
+        }
         setShelf(data);
       })
       .catch((e) => {
         if (active) setLoadError(errorText(e));
+      })
+      .finally(() => {
+        if (!active) return;
+        readingShelf.current = false;
+        if (pendingRefresh.current) retry();
       });
     return () => {
       active = false;
+      readingShelf.current = false;
     };
-  }, [call, reload]);
+  }, [call, reload, local?.offline, retry]);
 
   useEffect(() => {
     if (!selection || editor) return;
@@ -155,6 +208,14 @@ export function NotebookView({
             action: "status",
             draft_id: key,
           });
+          if (status.status === "confirmed" || status.status === "discarded") {
+            if (active && revision === mutation.current) {
+              setReview(undefined);
+              select(undefined);
+              retry();
+            }
+            return;
+          }
           if (status.status !== "replaced" || !status.result?.replacement) throw err;
           if (active && revision === mutation.current) {
             setReview(undefined);
@@ -199,8 +260,10 @@ export function NotebookView({
     if (next) requestAnimationFrame(() => focus.current?.focus({ preventScroll: true }));
   }
   function tab(value: Filter) {
+    if (selection) remembered.current[filter] = selection;
     show();
-    setQuery("");
+    queries.current[filter] = query;
+    setQuery(queries.current[value] ?? "");
     setFilter(value);
   }
 
@@ -221,17 +284,21 @@ export function NotebookView({
     }
   }
 
-  function prepare(req?: Proposal) {
+  function prepare(req?: Proposal, requestId?: string) {
     void run(async () => {
       const input = req
         ? {
             operation: "publish",
+            request_id: requestId,
             request: req,
             reason: review?.draft.reason,
             ...(review && { draft_id: review.draft.id, guard: review.guard }),
           }
         : { operation: note?.withdrawn ? "restore" : "withdraw", target: note?.latest.path };
       const created = await call<Result>({ action: "prepare", ...input });
+      if (requestId) clearInput(shelf?.storage_scope, requestId);
+      if (local?.visible) local.leave();
+      first.current = false;
       setFilter("pending");
       setQuery("");
       show({ kind: "draft", key: created.id });
@@ -301,11 +368,101 @@ export function NotebookView({
         ("path" in item && item.path.toLowerCase().includes(q))
       );
     }) ?? [];
-  const eligible = rows.filter((d): d is Draft => "id" in d && d.operation === "publish");
-  const detail = !!(selection || editor || batch);
+  const here = !!local?.visible && !editor;
+  const skipped = here && local?.skipped;
+  const shownFilter = here ? (skipped ? "skipped" : "local") : filter;
+  const searchText = here ? local!.query : query;
+  const list = useRef<HTMLElement>(null);
+  const menu = useRef<HTMLDetailsElement>(null);
+  const positions = useRef<Record<string, number>>({});
+
+  useLayoutEffect(() => {
+    const el = list.current?.querySelector(".nb-rows");
+    if (!el) return;
+
+    el.scrollTop = positions.current[shownFilter] ?? 0;
+    const remember = () => {
+      positions.current[shownFilter] = el.scrollTop;
+    };
+    el.addEventListener("scroll", remember);
+    return () => el.removeEventListener("scroll", remember);
+  }, [shownFilter, !!shelf]);
+  useEffect(() => {
+    const close = (e: Event) => {
+      if (menu.current && !menu.current.contains(e.target as Node)) menu.current.open = false;
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && menu.current) menu.current.open = false;
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", escape);
+    };
+  }, []);
+  const bulk = usePublication({
+    call,
+    shelf,
+    pending: !here && filter === "pending" && !editor,
+    filter: query,
+    locked: busy || !!editor,
+    refresh,
+    retry,
+    onAccepted: () => show(),
+  });
+  const locked = busy || !!editor || bulk.busy;
+  // A wide reader can preview the first item without moving focus. A narrow
+  // host always starts in the list unless a note was addressed explicitly.
+  const firstRow = rows[0];
+  const firstKey = firstRow && ("id" in firstRow ? firstRow.id : firstRow.path);
+  useEffect(() => {
+    if (
+      here ||
+      selection ||
+      locked ||
+      bulk.active ||
+      !firstKey ||
+      error ||
+      !window.matchMedia("(min-width:760px)").matches
+    )
+      return;
+    const previous = remembered.current[filter];
+    const next =
+      previous && rows.some((n) => ("id" in n ? n.id : n.path) === previous.key)
+        ? previous
+        : { kind: filter === "pending" ? ("draft" as const) : ("note" as const), key: firstKey };
+    select(next);
+  }, [here, selection, locked, bulk.active, firstKey, error, filter, shelf, query]);
+  const detail = here ? !!local?.detailOpen : !!(selection || editor);
   const back = () => {
-    if (detail && window.matchMedia("(max-width: 759px)").matches) show();
+    if (here) local?.back();
+    else if (detail && window.matchMedia("(max-width:759px)").matches) show();
+    else if (local) local.activate(false);
     else goHome();
+  };
+  function chooseLocal(skip = false) {
+    if (menu.current) menu.current.open = false;
+    if (!local) {
+      ask(
+        "请只打开本机 CoLib 上次的 workbench。若尚未初始化，在当前笔记目录初始化 CoLib 并展示选稿。不要发布。",
+      );
+      return;
+    }
+    first.current = false;
+    if (selection) remembered.current[filter] = selection;
+    show();
+    local.activate(skip);
+  }
+  const goto = (key: Filter) => {
+    if (menu.current) menu.current.open = false;
+    first.current = false;
+    if (here) {
+      local?.leave();
+      retry();
+    }
+    if (key === filter && !here) return;
+    tab(key);
   };
   const Icon = filter === "pending" ? FilePenLine : filter === "withdrawn" ? History : NotebookText;
   const upload = () => {
@@ -314,256 +471,330 @@ export function NotebookView({
     setReview(undefined);
     setEditor({ raw: { title: "", content: "", note_date: shelf?.today } });
   };
+  function search(text: string) {
+    if (here) local?.search(text);
+    else {
+      setQuery(text);
+      bulk.clear();
+      if (selection) show();
+    }
+  }
+  const total = (key: Filter) =>
+    key === "pending"
+      ? Math.max(shelf?.pending.length ?? 0, local?.ready ?? 0)
+      : shelf?.[key].length;
+  const updating = !!shelf?.publication && inFlight(shelf.publication);
+  const available = !!shelf && !local?.offline;
+  const hasRecovery = useMemo(
+    () => !editor && !!readInput(shelf?.storage_scope),
+    [shelf?.storage_scope, editor],
+  );
   return (
     <main
+      className={"nb unified" + (local ? " wb" : "")}
       aria-label="我的笔记"
-      className="nb"
       data-detail={detail}
       data-agent-paused={!followAgent || undefined}
       data-notebook-busy={locked || undefined}
       data-colib-draft={locked || undefined}
     >
       <header className="nb-top">
-        <Button size="icon-sm" variant="ghost" aria-label="返回" disabled={locked} onClick={back}>
-          <ArrowLeft />
-        </Button>
+        {(!local || detail) && (
+          <Button
+            size="icon-sm"
+            className={local ? "wb-mobile" : ""}
+            variant="ghost"
+            aria-label={local ? "返回清单" : "返回"}
+            disabled={locked}
+            onClick={back}
+          >
+            <ArrowLeft />
+          </Button>
+        )}
+        <BookOpen className="nb-book" aria-hidden="true" />
         <h1>我的笔记</h1>
         <div className="flex-1" />
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={locked}
-          onClick={
-            localReview
-              ? goHome
-              : () =>
-                  ask(
-                    "请打开这台设备上 CoLib 本次整理的 workbench。若还没有本机选稿，请在当前笔记目录初始化 CoLib 并直接展示候选，不要发布。",
-                  )
-          }
-        >
-          本次整理
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-pressed={followAgent}
-          aria-label="跟随 Agent"
-          className="nb-follow"
-          title={followAgent ? "暂停跟随 Agent" : "恢复跟随 Agent"}
-          onClick={toggleFollow}
-        >
-          <MousePointer2 />
-          <span>{followAgent ? "跟随 Agent" : "已暂停跟随"}</span>
-        </Button>
+        {here && local?.toolbar}
+        {!local && (
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="跟随 Agent"
+            aria-pressed={followAgent}
+            className="nb-follow"
+            title={followAgent ? "暂停跟随 Agent" : "恢复跟随 Agent"}
+            onClick={toggleFollow}
+          >
+            <MousePointer2 />
+            <span>{followAgent ? "跟随 Agent" : "已暂停跟随"}</span>
+          </Button>
+        )}
         <Button
           size="icon-sm"
           variant="ghost"
           aria-label="刷新我的笔记"
           title="刷新"
           disabled={locked}
-          onClick={retry}
+          onClick={() => {
+            retry();
+            refresh();
+          }}
         >
           <RefreshCw />
         </Button>
-        <Button size="sm" onClick={upload} disabled={!shelf || locked}>
-          <Plus />
-          上传笔记
-        </Button>
+        {!local?.offline && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!available || locked}
+            onClick={upload}
+            aria-label="上传笔记"
+            title={hasRecovery ? "继续上次输入" : "上传笔记"}
+          >
+            <Plus />
+            <span>{hasRecovery ? "继续输入" : "上传笔记"}</span>
+          </Button>
+        )}
       </header>
       {toast && (
-        <div role="status" className="nb-toast">
+        <div className="nb-toast" role="status">
           {toast}
         </div>
       )}
-      {batchError && (
-        <div role="alert" className="nb-error">
-          {batchError}{" "}
-          <Button variant="outline" size="xs" onClick={() => setBatchError("")}>
-            知道了
-          </Button>
-        </div>
-      )}
+      {here && local?.alert}
       {loadError && (
-        <div role="alert" className="nb-error">
-          {loadError}{" "}
+        <div className="nb-error" role="alert">
+          {loadError}
           <Button variant="outline" size="xs" onClick={retry}>
             重试
           </Button>
         </div>
       )}
       <section className="nb-stage">
-        <aside className="nb-list" inert={locked}>
-          <nav aria-label="笔记状态" className="nb-filters">
-            {(Object.keys(labels) as Filter[]).map((key) => (
-              <button key={key} aria-pressed={filter === key} onClick={() => tab(key)}>
+        <aside ref={list} className="nb-list" inert={locked}>
+          <nav className="nb-filters" aria-label="笔记状态">
+            <button
+              aria-label="本机"
+              aria-pressed={here}
+              onClick={() => chooseLocal()}
+              title={local ? "查看本机笔记" : "请 Agent 打开这台设备的本机笔记"}
+            >
+              本机{local && <span>{local.count}</span>}
+            </button>
+            {(["pending", "published"] as const).map((key) => (
+              <button
+                key={key}
+                aria-label={labels[key]}
+                aria-pressed={
+                  !here && (filter === key || (filter === "withdrawn" && key === "published"))
+                }
+                onClick={() => goto(key)}
+                disabled={local?.offline}
+              >
                 {labels[key]}
-                {key === "pending" && !!shelf?.pending.length && <i />}
+                <span>{total(key)}</span>
               </button>
             ))}
           </nav>
-          <div className="nb-search">
-            <Search size={15} />
-            <input
-              type="search"
-              placeholder="搜索我的笔记"
-              aria-label="搜索我的笔记"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            {query && (
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label="清除搜索"
-                onClick={() => setQuery("")}
-              >
-                <X />
-              </Button>
-            )}
-          </div>
-          {filter === "pending" && eligible.length > 1 && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                show();
-                setBatchError("");
-                setBatch(eligible);
-              }}
-            >
-              批量核对
-            </Button>
-          )}
-          <div className="nb-rows">
-            {rows.map((item) => {
-              const draft = "id" in item;
-              const key = draft ? item.id : item.path;
-              const active = selection?.key === key || (!draft && item.root === note?.latest.root);
-              return (
-                <button
-                  className="nb-row"
-                  key={key}
-                  aria-current={active ? "true" : "false"}
-                  onClick={() => show({ kind: draft ? "draft" : "note", key })}
+          <div className="nb-find">
+            <div className="nb-search">
+              <Search size={15} />
+              <input
+                type="search"
+                placeholder={here ? "搜索篇名或理由" : "搜索我的笔记"}
+                aria-label={here ? "搜索候选" : "搜索我的笔记"}
+                value={searchText}
+                onChange={(e) => search(e.target.value)}
+              />
+              {searchText && (
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="清除搜索"
+                  onClick={() => search("")}
                 >
-                  <span className="nb-glyph">
-                    <Icon size={16} />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <b>{item.title}</b>
-                    <small>
-                      {draft
-                        ? draftCaption(item)
-                        : item.note_date + " · 第 " + item.version + " 版"}
-                    </small>
-                  </span>
-                  <ChevronRight size={15} />
-                </button>
-              );
-            })}
-            {!rows.length && (
-              <p className="nb-empty">
-                {!shelf ? "正在读取…" : query ? "没有匹配的笔记" : blank[filter]}
-              </p>
-            )}
-          </div>
-          <div className="nb-privacy">
-            <LockKeyhole size={13} />
-            仅管理 @{viewer} 的投稿
-          </div>
-        </aside>
-        <div className="nb-detail" ref={focus} tabIndex={-1} aria-label="笔记详情">
-          {error && (
-            <div role="alert" className="nb-error">
-              {error}
-              {!editor && (
-                <Button size="xs" variant="outline" disabled={busy} onClick={retry}>
-                  重新读取
+                  <X />
                 </Button>
               )}
             </div>
+            <details ref={menu} className="nb-more">
+              <summary aria-label="更多笔记" title="更多笔记">
+                <Ellipsis size={16} />
+              </summary>
+              <div>
+                {local && (
+                  <button aria-label="已略过" onClick={() => chooseLocal(true)}>
+                    <Laptop size={14} />
+                    已略过<span>{local.skipCount}</span>
+                  </button>
+                )}
+                {!local?.offline && (
+                  <button aria-label="已撤回" onClick={() => goto("withdrawn")}>
+                    <History size={14} />
+                    已撤回<span>{total("withdrawn")}</span>
+                  </button>
+                )}
+              </div>
+            </details>
+          </div>
+          {(skipped || (!here && filter === "withdrawn")) && (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="self-start"
+              onClick={() => (skipped ? chooseLocal() : goto("published"))}
+            >
+              <ArrowLeft />
+              {skipped ? "已略过" : "已撤回"}
+            </Button>
           )}
-          {batch ? (
-            <BatchReview
-              drafts={batch}
-              viewer={viewer}
-              call={call}
-              close={(count, problem) => {
-                setBatch(undefined);
-                setQuery("");
-                if (count > 0) refresh();
-                if (problem) {
-                  setBatchError(problem);
-                } else if (count) {
-                  setFilter("published");
-                  setToast("已发布 " + count + " 篇笔记");
-                }
-                retry();
-              }}
-            />
-          ) : editor && shelf ? (
-            <Editor
-              initial={editor}
-              maxBytes={shelf.max_bytes}
-              today={shelf.today}
-              busy={busy}
-              save={prepare}
-              cancel={() => {
-                setError("");
-                setEditor(undefined);
-              }}
-            />
-          ) : review ? (
-            <ReviewPane
-              key={review.draft.id}
-              review={review}
-              viewer={viewer}
-              busy={busy}
-              edit={() => review.request && setEditor(review.request)}
-              decide={decide}
-              requestEdit={requestEdit}
-            />
-          ) : note ? (
-            <NoteDetailPane
-              key={note.active.path}
-              note={note}
-              call={call}
-              busy={busy}
-              edit={setEditor}
-              prepare={() => prepare()}
-              ask={ask}
-              open={onPage}
-            />
+          {here ? (
+            local?.list
           ) : (
-            !error && (
-              <div className="nb-welcome">
-                <NotebookPen size={32} strokeWidth={1.4} />
-                <h2>
-                  {selection || !shelf
-                    ? "正在读取…"
-                    : rows.length
-                      ? "选择一篇笔记"
-                      : query
-                        ? "没有匹配的笔记"
-                        : blank[filter]}
-                </h2>
-                {!selection && shelf && (
-                  <p>
-                    {filter === "pending"
-                      ? "在这里核对笔记和 Wiki，确认后才共享。"
-                      : filter === "withdrawn"
-                        ? "恢复前，你可以逐一查看原稿版本和关联页面。"
-                        : rows.length
-                          ? "查看原稿、对照版本或检查引用。"
-                          : "从一篇值得与同伴讨论的笔记开始。"}
+            <>
+              {bulk.select}
+              <div className="nb-rows" data-pick-list>
+                {rows.map((item) => {
+                  const draft = "id" in item;
+                  const key = draft ? item.id : item.path;
+                  const active =
+                    selection?.key === key || (!draft && item.root === note?.latest.root);
+                  const checkbox =
+                    draft && item.operation === "publish" ? bulk.check(key, item.title) : null;
+                  return (
+                    <div
+                      key={key}
+                      className="nb-row"
+                      data-pick={key}
+                      aria-current={active ? "true" : "false"}
+                    >
+                      {checkbox ?? (
+                        <span className="nb-glyph">
+                          <Icon size={16} />
+                        </span>
+                      )}
+                      <button
+                        className="nb-open"
+                        aria-current={active ? "true" : "false"}
+                        onClick={() => show({ kind: draft ? "draft" : "note", key })}
+                      >
+                        <span className="min-w-0 flex-1">
+                          <b>{item.title}</b>
+                          <small>
+                            {draft
+                              ? bulk.reason(key) || draftCaption(item)
+                              : item.note_date + " · 第 " + item.version + " 版"}
+                          </small>
+                        </span>
+                        <ChevronRight size={15} />
+                      </button>
+                    </div>
+                  );
+                })}
+                {!rows.length && (
+                  <p className="nb-empty">
+                    {!shelf ? "正在读取…" : query ? "没有匹配的笔记" : blank[filter]}
                   </p>
                 )}
               </div>
-            )
+              <div className="nb-privacy">
+                <LockKeyhole size={13} />
+                {filter === "published" ? "小组可见" : "仅本人可见"}
+              </div>
+            </>
           )}
+        </aside>
+        {here ? (
+          local?.preview
+        ) : (
+          <div className="nb-detail" ref={focus} tabIndex={-1} aria-label="笔记详情">
+            {error && (
+              <div role="alert" className="nb-error">
+                {error}
+                {!editor && (
+                  <Button size="xs" variant="outline" onClick={retry}>
+                    重新读取
+                  </Button>
+                )}
+              </div>
+            )}
+            {editor && shelf ? (
+              <Editor
+                initial={editor}
+                maxBytes={shelf.max_bytes}
+                today={shelf.today}
+                busy={busy}
+                scope={shelf.storage_scope}
+                fresh={
+                  !review &&
+                  !editor.raw?.revision_of &&
+                  !!editor.raw &&
+                  !editor.wiki_updates?.length
+                }
+                save={prepare}
+                cancel={() => {
+                  setError("");
+                  setEditor(undefined);
+                }}
+              />
+            ) : review ? (
+              <ReviewPane
+                key={review.draft.id}
+                review={review}
+                viewer={viewer}
+                busy={busy || bulk.busy || bulk.active || bulk.count > 0}
+                selected={bulk.count > 0 || bulk.active}
+                edit={() => setEditor(review.request)}
+                decide={decide}
+                requestEdit={requestEdit}
+              />
+            ) : note ? (
+              <NoteDetailPane
+                key={note.active.path}
+                note={note}
+                call={call}
+                busy={busy || bulk.busy || updating}
+                edit={setEditor}
+                prepare={() => prepare()}
+                ask={ask}
+                open={onPage}
+              />
+            ) : (
+              !error && (
+                <div className="nb-welcome">
+                  <NotebookPen size={32} strokeWidth={1.4} />
+                  <h2>
+                    {selection || !shelf
+                      ? "正在读取…"
+                      : rows.length
+                        ? "选择一篇笔记"
+                        : query
+                          ? "没有匹配的笔记"
+                          : blank[filter]}
+                  </h2>
+                  {!selection && shelf && (
+                    <p>
+                      {filter === "pending"
+                        ? "核对原稿和 Wiki，确认后才共享。"
+                        : filter === "withdrawn"
+                          ? "恢复前可查看原稿版本和关联页面。"
+                          : rows.length
+                            ? "查看原稿、对照版本或检查引用。"
+                            : "从一句想法开始。"}
+                    </p>
+                  )}
+                </div>
+              )
+            )}
+          </div>
+        )}
+        <div className="nb-foot">
+          {bulk.footer}
+          {!editor && !bulk.active && !bulk.busy && local?.task}
+          {here && local?.actions}
         </div>
       </section>
+      {local?.dialogs}
     </main>
   );
 }

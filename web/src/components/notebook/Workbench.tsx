@@ -1,20 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  ArrowLeft,
   ArrowUpRight,
   CalendarDays,
   Check,
   ChevronRight,
   CircleAlert,
-  FileCheck2,
   FileText,
-  Laptop,
   LockKeyhole,
   Pause,
   Play,
-  RefreshCw,
   RotateCcw,
-  Search,
   Settings2,
   Undo2,
   X,
@@ -22,7 +17,7 @@ import {
 import { Button } from "../ui/button";
 import { Ink } from "./Content";
 import { NotebookView } from "./NotebookView";
-import { errorText, type Call, type NotebookEntry } from "./types";
+import { errorText, type Call } from "./types";
 import { ToggleAll, useRangeSelection } from "./Selection";
 import "./workbench.css";
 
@@ -78,7 +73,7 @@ const states = {
   saved: "已发布",
   withdrawn: "已撤回",
 };
-const groups = { pick: "候选笔记", skip: "已略过", queue: "进度" };
+const groups = { pick: "仅本机", skip: "已略过", queue: "整理中" };
 const options = {
   cards: "默认略过复习卡片",
   extracts: "默认略过纯摘抄与模板",
@@ -173,7 +168,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
   const latest = useRef<Batch | undefined>(undefined);
   const [detail, setDetail] = useState<string>();
   const [preview, setPreview] = useState<{ id: string; text?: string; error?: string }>();
-  const [filter, setFilter] = useState<keyof typeof groups>();
+  const [filter, setFilter] = useState<"pick" | "skip">("pick");
   const [query, setQuery] = useState("");
   const [modal, setModal] = useState<"prefs" | "dates">();
   const [prefs, setPrefs] = useState<Preferences>();
@@ -185,10 +180,12 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState("");
   const [connection, setConnection] = useState("");
-  const [review, setReview] = useState<NotebookEntry>();
+  const [mine, setMine] = useState(true);
+  const [slots, setSlots] = useState<number>();
+  const [checking, setChecking] = useState(false);
   const [resumeScreening, setResumeScreening] = useState(false);
   const reviewedClock = useRef<number | undefined>(undefined);
-  const [follow, setFollow] = useState(true);
+
   const [revision, refresh] = useState(0);
   const running = useRef(false);
   const apply = useCallback(
@@ -233,7 +230,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
 
   const tracking = batch?.rows.some((r) => r.state === "working" || r.state === "queued");
   useEffect(() => {
-    if (review) return;
+    if (!mine && !tracking) return;
     let active = true;
     let timer = 0;
     // Re-evaluate the timer as soon as a queue starts. The worker reports
@@ -268,7 +265,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", run);
     };
-  }, [sync, review, tracking]);
+  }, [sync, mine, tracking]);
   // The same private review component is used by both MCP entry points.
   const localReview: Call = useCallback(
     async <T,>(review: Record<string, unknown>) => {
@@ -277,14 +274,18 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
         review,
       });
       if (out.viewer_id !== viewer) throw new Error("当前账号已变更，请重新打开看板。");
-      if (review.action === "list") reviewedClock.current = out.clock?.rev;
+      if (review.action === "list") {
+        reviewedClock.current = out.clock?.rev;
+        const available = (out.clock as { available?: number } | undefined)?.available;
+        if (available !== undefined) setSlots(available);
+      }
       return out;
     },
     [call, viewer],
   );
 
   useEffect(() => {
-    if (!review) return;
+    if (offline) return;
     let active = true,
       checking = false;
     const check = async () => {
@@ -307,7 +308,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", check);
     };
-  }, [review, localReview]);
+  }, [offline, localReview]);
 
   async function update(args: Record<string, unknown>, done?: (result: Batch) => void) {
     if (running.current || writing.current || !batch) return;
@@ -343,34 +344,22 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
   const ready = rows.filter(
     (r) => !!r.draft && (r.state === "pending" || r.state === "changed_pending"),
   );
-  const selected = rows.filter((r) => r.checked && selectable(r));
+  const current = filter;
+  const shown = useMemo(() => {
+    const q = query.toLocaleLowerCase().trim();
+    const filtered = (batch?.rows ?? []).filter(
+      (r) =>
+        (group(r) === current ||
+          (current === "pick" && ["failed", "working", "queued"].includes(r.state))) &&
+        (!q || (r.title + " " + r.reason + " " + r.date).toLocaleLowerCase().includes(q)),
+    );
+    const priority = (r: Entry) =>
+      r.state === "failed" ? 0 : r.state === "working" ? 1 : r.state === "queued" ? 2 : 3;
+    return filtered.sort((a, b) => priority(a) - priority(b));
+  }, [batch, current, query]);
+  const selected = shown.filter((r) => r.checked && selectable(r));
   const automatic = selected.filter((r) => r.auto_date);
   const dateTargets = automaticOnly && automatic.length ? automatic : selected;
-  const current =
-    filter ??
-    (active || ready.length ? "queue" : counts.pick ? "pick" : counts.skip ? "skip" : "pick");
-  const shown = useMemo(() => {
-    const search = query.toLocaleLowerCase().trim();
-    const filtered =
-      batch?.rows.filter(
-        (r) =>
-          group(r) === current &&
-          (!search || (r.title + " " + r.reason).toLocaleLowerCase().includes(search)),
-      ) ?? [];
-    if (current === "queue") {
-      const order = [
-        "failed",
-        "working",
-        "pending",
-        "queued",
-        "changed_pending",
-        "withdrawn",
-        "saved",
-      ];
-      filtered.sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
-    }
-    return filtered;
-  }, [batch, current, query]);
   const choices = shown.filter(selectable);
   const visibleSelected = choices.filter((r) => r.checked).length;
   const selectRange = (changes: { id: string; checked: boolean }[]) =>
@@ -378,8 +367,12 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
   const checkbox = useRangeSelection(choices, selectRange);
   const focused = shown.find((r) => r.id === detail) ?? shown[0];
   const id = focused?.id;
+  const latestReady = ready.map((r) => r.draft).join(",");
   useEffect(() => {
-    if (!id || review || (!detail && window.matchMedia("(max-width:759px)").matches)) return;
+    if (!offline && latestReady) refresh((v) => v + 1);
+  }, [offline, latestReady]);
+  useEffect(() => {
+    if (!id || !mine || (!detail && window.matchMedia("(max-width:759px)").matches)) return;
     let active = true;
     void call<{ text: string }>({ action: "preview", id })
       .then(({ text }) => {
@@ -391,7 +384,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
     return () => {
       active = false;
     };
-  }, [id, detail, call, review, batch?.scan]);
+  }, [id, detail, call, mine, batch?.scan]);
 
   if (!batch)
     return (
@@ -404,28 +397,6 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
         )}
       </div>
     );
-  if (review)
-    return (
-      <NotebookView
-        localReview={localReview}
-        viewer={viewer}
-        initial={review}
-        privateRev={revision}
-        followAgent={follow}
-        toggleFollow={() => setFollow(!follow)}
-        refresh={() => {
-          refresh((v) => v + 1);
-          void sync(true);
-        }}
-        goHome={() => {
-          setReview(undefined);
-          void sync(true);
-        }}
-        ask={ask}
-        onPage={(slug) => ask("请在 CoLib 看板打开 Wiki " + slug)}
-      />
-    );
-
   function choose(changes: Change[]) {
     if (running.current || !changes.length || !batch) return;
     for (const c of changes) {
@@ -462,79 +433,74 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
         b.id +
         "。仅处理 organize(next) 领取的笔记，查重后用 organize(prepare, batch, id, lease, wiki_updates) 返回中文 Wiki。本机沿用原稿并同步到我的待确认区。不要代发布、重开页面或生成清单。",
     );
-  const submit = () => {
-    if (offline || saving || !selected.length || selected.length > 50) return;
-    void update(
-      { action: "submit", picks: Object.fromEntries(selected.map((r) => [r.id, r.date])) },
-      (next) => {
-        setModal(undefined);
-        setQuery("");
-        setFilter("queue");
-        setDetail(undefined);
-        request(next);
-      },
-    );
+  const limit = Math.min(50, slots ?? 50);
+  const submit = async () => {
+    if (offline || saving || checking || !selected.length || selected.length > limit) return;
+    setChecking(true);
+    try {
+      const clock = await localReview<{ available?: number; pending: number }>({ action: "clock" });
+      const available = clock.available ?? Math.max(0, 50 - clock.pending);
+      setSlots(available);
+      if (selected.length > available) {
+        refresh((v) => v + 1);
+        setProblem("待确认区还可接收 " + available + " 篇，请先处理旧笔记或减少选择。");
+        return;
+      }
+      await update(
+        {
+          action: "submit",
+          visible_only: true,
+          picks: Object.fromEntries(selected.map((r) => [r.id, r.date])),
+        },
+        (next) => {
+          setModal(undefined);
+          setQuery("");
+          setFilter("pick");
+          setDetail(undefined);
+          request(next);
+        },
+      );
+    } catch (e) {
+      setProblem(errorText(e));
+    } finally {
+      setChecking(false);
+    }
   };
   const retry = (r: Entry) => void update({ action: "retry", id: r.id }, request);
   const dateInput = (r: Entry) => (
     <DateInput row={r} today={batch.today} set={(date) => choose([{ id: r.id, date }])} />
   );
-  return (
-    <main className="nb wb" data-detail={!!detail && !!focused} aria-label="本次整理">
-      <header className="nb-top">
-        {detail && (
-          <Button
-            className="wb-mobile"
-            size="icon-sm"
-            variant="ghost"
-            aria-label="返回清单"
-            onClick={() => setDetail(undefined)}
-          >
-            <ArrowLeft />
-          </Button>
-        )}
-        <h1>我的笔记</h1>
-        <ChevronRight size={15} className="text-muted-foreground" />
-        <span>本次整理</span>
-        <div className="flex-1" />
+  const selectAll = (
+    <div className="wb-select">
+      <ToggleAll
+        rows={choices}
+        change={selectRange}
+        disabled={busy}
+        label={query.trim() ? "全选搜索结果" : "全选"}
+      />
+      <span>
+        {visibleSelected} / {choices.length}
+      </span>
+      {selected.length > 0 && (
         <Button
-          size="icon-sm"
+          size="xs"
           variant="ghost"
-          aria-label="筛选偏好"
-          title="筛选偏好"
+          disabled={busy || saving}
           onClick={() => {
-            setPrefs(batch.prefs);
-            setModal("prefs");
+            setBulkDay(batch.today);
+            setAutomaticOnly(automatic.length > 0);
+            setModal("dates");
           }}
         >
-          <Settings2 />
+          <CalendarDays />
+          改日期
         </Button>
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label="刷新进度"
-          title="刷新进度"
-          onClick={() => {
-            setProblem("");
-            void sync(true);
-          }}
-        >
-          <RefreshCw />
-        </Button>
-        {!offline && (
-          <Button
-            size="sm"
-            variant="outline"
-            aria-label="打开待确认列表"
-            onClick={() =>
-              setReview(ready[0]?.draft ? { draft_id: ready[0].draft } : { pending: true })
-            }
-          >
-            <FileCheck2 />
-            <span>待确认{ready.length ? " " + ready.length : ""}</span>
-          </Button>
-        )}
-      </header>
+      )}
+    </div>
+  );
+  const alert = (
+    <>
+      {" "}
       {(problem || connection || batch.limited) && (
         <div className="nb-error" role="alert">
           <CircleAlert size={15} />
@@ -551,425 +517,422 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
           </Button>
         </div>
       )}
-      <section className="nb-stage">
-        <aside className="nb-list">
-          <div className="wb-source">
-            <span className="nb-glyph">
-              <Laptop size={18} />
-            </span>
-            <div>
-              <b title={batch.name}>{batch.name}</b>
-              <small role="status">
-                {active
-                  ? batch.paused
-                    ? "已暂停"
-                    : working
-                      ? "Agent 正在整理"
-                      : "已选稿，等待 Agent"
-                  : todo
-                    ? "还在核对 " + todo + " 篇 · 可先选择"
-                    : rows.length + " 篇 · 仅本机可见"}
-              </small>
-            </div>
-            {!active && resumeScreening && todo > 0 && (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() =>
-                  ask(
-                    "请继续本机 CoLib 筛选 " +
-                      batch.id +
-                      "。只用 organize list 和 classify 复核剩余稿件。不要重复开页、写清单或上传。",
-                  )
-                }
-              >
-                继续筛选
-              </Button>
-            )}
-            {active && (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() =>
-                  void update(
-                    { action: "pause", paused: !batch.paused },
-                    batch.paused ? request : undefined,
-                  )
-                }
-              >
-                {batch.paused ? <Play /> : <Pause />}
-                {batch.paused ? "继续" : "暂停"}
-              </Button>
-            )}
-          </div>
-          {todo > 0 && (
-            <progress value={rows.length - todo} max={rows.length} aria-label="筛选进度" />
-          )}
-          <nav className="nb-filters" aria-label="筛选笔记">
-            {(Object.keys(groups) as (keyof typeof groups)[]).map((name) => (
-              <button
-                key={name}
-                aria-pressed={current === name}
-                onClick={() => {
-                  setFilter(name);
-                  setDetail(undefined);
-                }}
-              >
-                {groups[name]}
-                <span>{counts[name]}</span>
-              </button>
-            ))}
-          </nav>
-          <label className="nb-search">
-            <Search size={15} />
-            <input
-              type="search"
-              aria-label="搜索候选"
-              placeholder="搜索篇名或理由"
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setDetail(undefined);
-              }}
-            />
-          </label>
-          {current !== "queue" && (
-            <div className="wb-select">
-              <ToggleAll
-                rows={choices}
-                change={selectRange}
-                disabled={busy}
-                label={query.trim() ? "全选搜索结果" : "全选"}
-              />
-              <span>
-                {visibleSelected} / {choices.length}
-              </span>
-              {selected.length > 0 && (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  disabled={busy || saving}
-                  onClick={() => {
-                    setBulkDay(batch.today);
-                    setAutomaticOnly(automatic.length > 0);
-                    setModal("dates");
-                  }}
-                >
-                  <CalendarDays />
-                  改日期
-                </Button>
-              )}
-            </div>
-          )}
-          <div className="nb-rows" key={current} data-pick-list>
-            {shown.map((r) => (
-              <div key={r.id} className="wb-row" data-current={r.id === id} data-pick={r.id}>
-                {selectable(r) ? (
-                  <input {...checkbox(r)} aria-label={"选择 " + r.title} disabled={busy} />
-                ) : (
-                  <FileText size={15} />
-                )}
-                <button
-                  onClick={() => {
-                    setFilter(current);
-                    setDetail(r.id);
-                  }}
-                  aria-current={r.id === id}
-                  title={r.title}
-                >
-                  <b>{r.title}</b>
-                  <small>
-                    {!selectable(r)
-                      ? states[r.state] + (r.error ? " · " + r.error : "")
-                      : r.ignored
-                        ? "已手动略过"
-                        : r.group === "skip"
-                          ? r.reason
-                          : [
-                              r.state === "changed" ? "有改动" : "",
-                              r.auto_date ? "今天" : r.date,
-                              ...r.flags.map((f) => flags[f]),
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
-                  </small>
-                </button>
-                <ChevronRight size={14} />
-              </div>
-            ))}
-            {!shown.length && (
-              <p className="nb-empty">
-                {query ? "没有匹配的笔记" : "暂无" + groups[current] + "笔记"}
-              </p>
-            )}
-          </div>
-          <footer>
-            <div className="wb-row-actions">
-              {active ? (
-                <>
-                  <span>{queue.length} 篇尚未完成</span>
-                  {!batch.paused && !working && (
-                    <Button variant="outline" size="sm" onClick={() => request(batch)}>
-                      再发给 Agent
-                    </Button>
-                  )}
-                </>
-              ) : (
-                <>
-                  {selected.length > 0 && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      title="取消所有选择，包括当前未显示的笔记"
-                      disabled={busy}
-                      onClick={() => choose(selected.map((r) => ({ id: r.id, checked: false })))}
-                    >
-                      取消全选
-                    </Button>
-                  )}
-                  {selected.length > 50 ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy || saving}
-                      onClick={() =>
-                        choose(selected.slice(50).map(({ id }) => ({ id, checked: false })))
-                      }
-                    >
-                      只选前 50 篇
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      disabled={busy || saving || offline || !selected.length}
-                      onClick={submit}
-                    >
-                      开始整理{selected.length ? " " + selected.length + " 篇" : ""}
-                      <ArrowUpRight />
-                    </Button>
-                  )}
-                </>
-              )}
-            </div>
-            <small>
-              <LockKeyhole size={12} />
-              {offline
-                ? "本机验收 · 已禁用联网与发布"
-                : selected.length > 50
-                  ? "已选 " + selected.length + " 篇，每批最多 50 篇。"
-                  : selected.length > visibleSelected && !active
-                    ? "含当前未显示的 " +
-                      (selected.length - visibleSelected) +
-                      " 篇，确认发布后才共享。"
-                    : "缺日期用今天。所选笔记同步至待确认区，确认后才共享。"}
-            </small>
-          </footer>
-        </aside>
-        <article className="nb-detail" aria-label="本机原稿">
-          {focused ? (
-            <>
-              <div className="nb-heading">
-                <div className="nb-meta">
-                  <span>
-                    {selectable(focused) ? groups[group(focused)] : states[focused.state]}
-                  </span>
-                  {focused.flags.map(
-                    (flag) => flags[flag] && <small key={flag}>{flags[flag]}</small>,
-                  )}
-                </div>
-                <h2>{focused.title}</h2>
-                <div className="wb-dates">
-                  <CalendarDays size={15} />
-                  学习日期 {dateInput(focused)}
-                  {focused.auto_date ? (
-                    "默认今天"
-                  ) : focused.manual_date && selectable(focused) ? (
-                    <button onClick={() => choose([{ id: focused.id, date: "" }])}>恢复默认</button>
-                  ) : (
-                    focused.source || ""
-                  )}
-                  {focused.hint && (
-                    <button
-                      type="button"
-                      title="采用此日期作为学习日"
-                      disabled={!selectable(focused)}
-                      onClick={() => choose([{ id: focused.id, date: focused.hint }])}
-                    >
-                      采用{focused.hint_kind}日 {focused.hint}
-                    </button>
-                  )}
-                </div>
-              </div>
-              <div className="nb-body" key={focused.id}>
-                {focused.reason && <p className="nb-reason">{focused.reason}</p>}
-                {focused.error && (
-                  <p role="alert" className="nb-error">
-                    {focused.error}
-                  </p>
-                )}
-                {preview?.id !== focused.id ? (
-                  <p>正在读取原稿…</p>
-                ) : preview.error ? (
-                  <p role="alert">{preview.error}</p>
-                ) : (
-                  <LocalText text={preview.text ?? ""} title={focused.title} />
-                )}
-              </div>
-              <div className="nb-actions">
-                {selectable(focused) ? (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => choose([{ id: focused.id, ignored: !focused.ignored }])}
-                    >
-                      {focused.ignored ? (
-                        <>
-                          <Undo2 />
-                          撤销略过
-                        </>
-                      ) : (
-                        "以后略过"
-                      )}
-                    </Button>
-                    <div className="flex-1" />
-                    <Button
-                      size="sm"
-                      variant={focused.checked ? "outline" : "default"}
-                      disabled={busy || !!preview?.error}
-                      onClick={() => toggle(focused)}
-                    >
-                      {focused.checked ? (
-                        <>
-                          <Check />
-                          已选择
-                        </>
-                      ) : (
-                        "选择这篇"
-                      )}
-                    </Button>
-                  </>
-                ) : (
-                  <>
-                    {["queued", "failed"].includes(focused.state) && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy}
-                        onClick={() => void update({ action: "cancel", id: focused.id })}
-                      >
-                        取消排队
-                      </Button>
-                    )}
-                    {["working", "failed"].includes(focused.state) && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={busy}
-                        onClick={() => retry(focused)}
-                      >
-                        <RotateCcw />
-                        重新接手
-                      </Button>
-                    )}
-                    {focused.draft && !offline && (
-                      <Button size="sm" onClick={() => setReview({ draft_id: focused.draft })}>
-                        查看待确认笔记
-                        <ArrowUpRight />
-                      </Button>
-                    )}
-                    {focused.state === "saved" && <span>原稿未变，无需重复整理。</span>}
-                    {focused.state === "withdrawn" && <span>已撤回，保留你之前的决定。</span>}
-                  </>
-                )}
-              </div>
-            </>
-          ) : (
-            <div className="nb-welcome">
-              <FileText size={30} />
-              <p>选择一篇查看原稿</p>
-            </div>
-          )}
-        </article>
-      </section>
-      {modal === "prefs" && prefs && (
-        <Modal title="筛选偏好" close={() => setModal(undefined)}>
-          <p>只对这份本机笔记库生效。已勾选和已略过的决定会保留。</p>
-          {(Object.keys(options) as (keyof Preferences)[]).map((key) => (
-            <label className="nb-check" key={key}>
-              <input
-                type="checkbox"
-                checked={prefs[key]}
-                onChange={(e) => setPrefs({ ...prefs, [key]: e.target.checked })}
-              />
-              {options[key]}
-            </label>
-          ))}
+    </>
+  );
+  const toolbar = (
+    <Button
+      size="icon-sm"
+      variant="ghost"
+      aria-label="筛选偏好"
+      title="筛选偏好"
+      onClick={() => {
+        setPrefs(batch.prefs);
+        setModal("prefs");
+      }}
+    >
+      <Settings2 />
+    </Button>
+  );
+  const list = (
+    <>
+      <div className="wb-source">
+        <div>
+          <b title={batch.name}>{batch.name}</b>
+          <small role="status">
+            {todo ? "还在核对 " + todo + " 篇 · 可先选择" : rows.length + " 篇 · 仅本机可见"}
+          </small>
+        </div>
+        {!active && resumeScreening && todo > 0 && (
           <Button
             size="sm"
+            variant="outline"
             disabled={busy}
             onClick={() =>
-              void update({ action: "prefs", prefs }, (result) => {
-                setModal(undefined);
-                if (offline || !result.rows.some((r) => !r.ranked)) return;
-                ask(
-                  "按本机筛选偏好重新筛选 CoLib " +
-                    result.id +
-                    "，用 organize list 和 classify 更新当前看板，不上传。",
-                );
-              })
+              ask(
+                "请继续本机 CoLib 筛选 " +
+                  batch.id +
+                  "。只用 organize list 和 classify 复核剩余稿件。不要重复开页、写清单或上传。",
+              )
             }
           >
-            保存并重新筛选
+            继续筛选
           </Button>
-        </Modal>
-      )}
-      {modal === "dates" && (
-        <Modal title="批量更改日期" close={() => setModal(undefined)}>
-          <p>已选 {selected.length} 篇。更改学习日期不会修改本机原稿。</p>
-          <input
-            type="date"
-            className="wb-date"
-            aria-label="批量学习日期"
-            value={bulkDay}
-            min="0001-01-01"
-            max={batch.today}
-            onChange={(e) => setBulkDay(e.target.value)}
-          />
-          {automatic.length > 0 && automatic.length !== selected.length && (
-            <label className="nb-check">
-              <input
-                type="checkbox"
-                checked={automaticOnly}
-                onChange={(e) => setAutomaticOnly(e.target.checked)}
-              />
-              仅更改默认使用今天的 {automatic.length} 篇
-            </label>
-          )}
-          <div className="wb-row-actions">
-            <Button size="sm" variant="ghost" onClick={() => setModal(undefined)}>
-              取消
-            </Button>
-            <Button
-              size="sm"
-              disabled={busy || saving || !dateTargets.length || !bulkDay || bulkDay > batch.today}
+        )}
+      </div>
+      {todo > 0 && <progress value={rows.length - todo} max={rows.length} aria-label="筛选进度" />}
+      {choices.length > 0 && selectAll}
+      <div className="nb-rows" key={current} data-pick-list>
+        {shown.map((r) => (
+          <div key={r.id} className="wb-row" data-current={r.id === id} data-pick={r.id}>
+            {selectable(r) ? (
+              <input {...checkbox(r)} aria-label={"选择 " + r.title} disabled={busy} />
+            ) : (
+              <FileText size={15} />
+            )}
+            <button
               onClick={() => {
-                choose(dateTargets.map((r) => ({ id: r.id, date: bulkDay })));
-                setModal(undefined);
+                setFilter(current);
+                setDetail(r.id);
               }}
+              aria-current={r.id === id}
+              title={r.title}
             >
-              应用到 {dateTargets.length} 篇
-            </Button>
+              <b>{r.title}</b>
+              <small>
+                {!selectable(r)
+                  ? states[r.state] + (r.error ? " · " + r.error : "")
+                  : r.ignored
+                    ? "已手动略过"
+                    : r.group === "skip"
+                      ? r.reason
+                      : [
+                          r.state === "changed" ? "有改动" : "",
+                          r.auto_date ? "今天" : r.date,
+                          ...r.flags.map((f) => flags[f]),
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+              </small>
+            </button>
+            <ChevronRight size={14} />
           </div>
-        </Modal>
+        ))}
+        {!shown.length && (
+          <p className="nb-empty">{query ? "没有匹配的笔记" : "暂无" + groups[current] + "笔记"}</p>
+        )}
+      </div>
+      {shown.length === 0 && !query && current === "pick" && ready.length > 0 && (
+        <small className="nb-muted">整理完成，请到「待确认」核对原稿与 Wiki。</small>
       )}
-    </main>
+    </>
+  );
+  const task = active && (
+    <div className="nb-progress" role="status">
+      <div className="flex-1 min-w-0">
+        <strong>
+          {batch.paused ? "已暂停" : working ? "Agent 正在整理" : "等待 Agent"} · {queue.length}{" "}
+          篇尚未完成
+        </strong>
+        <small>队列已保存在本机。退出后可接着整理。</small>
+      </div>
+      {!batch.paused && !working && (
+        <Button variant="outline" size="sm" onClick={() => request(batch)}>
+          再发给 Agent
+        </Button>
+      )}
+      {active && (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={() =>
+            void update(
+              { action: "pause", paused: !batch.paused },
+              batch.paused ? request : undefined,
+            )
+          }
+        >
+          {batch.paused ? <Play /> : <Pause />}
+          {batch.paused ? "继续" : "暂停"}
+        </Button>
+      )}
+    </div>
+  );
+  const actions = !active && current === "pick" && choices.length > 0 && (
+    <footer className="nb-progress nb-compose">
+      <small className="flex-1">
+        <LockKeyhole size={13} />
+        {offline
+          ? "本机验收 · 已禁用联网与发布"
+          : saving
+            ? "正在保存本机选择…"
+            : selected.length > limit
+              ? "待确认区还可接收 " + limit + " 篇，请先处理旧笔记或减少选择。"
+              : query
+                ? "只整理当前搜索结果中勾选的笔记。"
+                : "缺日期用今天。整理后仅你可见。"}
+      </small>
+      <div className="wb-row-actions">
+        {selected.length > 0 && (
+          <Button
+            size="sm"
+            variant="ghost"
+            title="取消所有选择，仅限当前结果"
+            disabled={busy}
+            onClick={() => choose(selected.map((r) => ({ id: r.id, checked: false })))}
+          >
+            取消全选
+          </Button>
+        )}
+        {selected.length > limit ? (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || saving || !limit}
+            onClick={() => choose(selected.slice(limit).map(({ id }) => ({ id, checked: false })))}
+          >
+            {limit ? "只选前 " + limit + " 篇" : "待确认区已满"}
+          </Button>
+        ) : (
+          <Button
+            size="sm"
+            disabled={busy || saving || checking || offline || !selected.length}
+            onClick={submit}
+          >
+            开始整理{selected.length ? " " + selected.length + " 篇" : ""}
+            <ArrowUpRight />
+          </Button>
+        )}
+      </div>
+    </footer>
+  );
+  const previewPane = (
+    <article className="nb-detail" aria-label="本机原稿">
+      {focused ? (
+        <>
+          <div className="nb-heading">
+            <div className="nb-meta">
+              <span>{selectable(focused) ? groups[group(focused)] : states[focused.state]}</span>
+              {focused.flags.map((flag) => flags[flag] && <small key={flag}>{flags[flag]}</small>)}
+            </div>
+            <h2>{focused.title}</h2>
+            <div className="wb-dates">
+              <CalendarDays size={15} />
+              学习日期 {dateInput(focused)}
+              {focused.auto_date ? (
+                "默认今天"
+              ) : focused.manual_date && selectable(focused) ? (
+                <button onClick={() => choose([{ id: focused.id, date: "" }])}>恢复默认</button>
+              ) : (
+                focused.source || ""
+              )}
+              {focused.hint && (
+                <button
+                  type="button"
+                  title="采用此日期作为学习日"
+                  disabled={!selectable(focused)}
+                  onClick={() => choose([{ id: focused.id, date: focused.hint }])}
+                >
+                  采用{focused.hint_kind}日 {focused.hint}
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="nb-body" key={focused.id}>
+            {focused.reason && <p className="nb-reason">{focused.reason}</p>}
+            {focused.error && (
+              <p role="alert" className="nb-error">
+                {focused.error}
+              </p>
+            )}
+            {preview?.id !== focused.id ? (
+              <p>正在读取原稿…</p>
+            ) : preview.error ? (
+              <p role="alert">{preview.error}</p>
+            ) : (
+              <LocalText text={preview.text ?? ""} title={focused.title} />
+            )}
+          </div>
+          <div className="nb-actions">
+            {selectable(focused) ? (
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => choose([{ id: focused.id, ignored: !focused.ignored }])}
+                >
+                  {focused.ignored ? (
+                    <>
+                      <Undo2 />
+                      撤销略过
+                    </>
+                  ) : (
+                    "以后略过"
+                  )}
+                </Button>
+                <div className="flex-1" />
+                <Button
+                  size="sm"
+                  variant={focused.checked ? "outline" : "default"}
+                  disabled={busy || !!preview?.error}
+                  onClick={() => toggle(focused)}
+                >
+                  {focused.checked ? (
+                    <>
+                      <Check />
+                      已选择
+                    </>
+                  ) : (
+                    "选择这篇"
+                  )}
+                </Button>
+              </>
+            ) : (
+              <>
+                {["queued", "failed"].includes(focused.state) && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => void update({ action: "cancel", id: focused.id })}
+                  >
+                    取消排队
+                  </Button>
+                )}
+                {["working", "failed"].includes(focused.state) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => retry(focused)}
+                  >
+                    <RotateCcw />
+                    重新接手
+                  </Button>
+                )}
+              </>
+            )}
+          </div>
+        </>
+      ) : (
+        <div className="nb-welcome">
+          <FileText size={30} />
+          <p>选择一篇查看原稿</p>
+        </div>
+      )}
+    </article>
+  );
+  return (
+    <NotebookView
+      viewer={viewer}
+      localReview={localReview}
+      privateRev={revision}
+      followAgent={false}
+      toggleFollow={() => {}}
+      goHome={() => setMine(true)}
+      refresh={() => {
+        setProblem("");
+        refresh((v) => v + 1);
+        void sync(true);
+      }}
+      ask={ask}
+      onPage={(slug) => ask("请在 CoLib 看板打开 Wiki " + slug)}
+      local={{
+        visible: mine,
+        offline,
+        skipped: current === "skip",
+        count: counts.pick + queue.length,
+        skipCount: counts.skip,
+        ready: ready.length,
+        detailOpen: !!detail && !!focused,
+        query,
+        search: (value) => {
+          setQuery(value);
+          setDetail(undefined);
+        },
+        back: () => setDetail(undefined),
+        activate: (skip) => {
+          if (skip !== (filter === "skip")) {
+            setQuery("");
+            setDetail(undefined);
+          }
+          setFilter(skip ? "skip" : "pick");
+          setMine(true);
+          void sync(true);
+        },
+        leave: () => {
+          setMine(false);
+          refresh((v) => v + 1);
+        },
+        toolbar,
+        alert,
+        list,
+        preview: previewPane,
+        actions,
+        task,
+        dialogs: (
+          <>
+            {" "}
+            {modal === "prefs" && prefs && (
+              <Modal title="筛选偏好" close={() => setModal(undefined)}>
+                <p>只对这份本机笔记库生效。已勾选和已略过的决定会保留。</p>
+                {(Object.keys(options) as (keyof Preferences)[]).map((key) => (
+                  <label className="nb-check" key={key}>
+                    <input
+                      type="checkbox"
+                      checked={prefs[key]}
+                      onChange={(e) => setPrefs({ ...prefs, [key]: e.target.checked })}
+                    />
+                    {options[key]}
+                  </label>
+                ))}
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() =>
+                    void update({ action: "prefs", prefs }, (result) => {
+                      setModal(undefined);
+                      if (offline || !result.rows.some((r) => !r.ranked)) return;
+                      ask(
+                        "按本机筛选偏好重新筛选 CoLib " +
+                          result.id +
+                          "，用 organize list 和 classify 更新当前看板，不上传。",
+                      );
+                    })
+                  }
+                >
+                  保存并重新筛选
+                </Button>
+              </Modal>
+            )}
+            {modal === "dates" && (
+              <Modal title="批量更改日期" close={() => setModal(undefined)}>
+                <p>已选 {selected.length} 篇。更改学习日期不会修改本机原稿。</p>
+                <input
+                  type="date"
+                  className="wb-date"
+                  aria-label="批量学习日期"
+                  value={bulkDay}
+                  min="0001-01-01"
+                  max={batch.today}
+                  onChange={(e) => setBulkDay(e.target.value)}
+                />
+                {automatic.length > 0 && automatic.length !== selected.length && (
+                  <label className="nb-check">
+                    <input
+                      type="checkbox"
+                      checked={automaticOnly}
+                      onChange={(e) => setAutomaticOnly(e.target.checked)}
+                    />
+                    仅更改默认使用今天的 {automatic.length} 篇
+                  </label>
+                )}
+                <div className="wb-row-actions">
+                  <Button size="sm" variant="ghost" onClick={() => setModal(undefined)}>
+                    取消
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={
+                      busy || saving || !dateTargets.length || !bulkDay || bulkDay > batch.today
+                    }
+                    onClick={() => {
+                      choose(dateTargets.map((r) => ({ id: r.id, date: bulkDay })));
+                      setModal(undefined);
+                    }}
+                  >
+                    应用到 {dateTargets.length} 篇
+                  </Button>
+                </div>
+              </Modal>
+            )}
+          </>
+        ),
+      }}
+    />
   );
 }
-
 function LocalText({ text, title }: { text: string; title: string }) {
   const header = text.match(/^---\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)\r?(?:\n|$)/);
   return (

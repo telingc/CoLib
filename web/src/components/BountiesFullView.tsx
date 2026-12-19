@@ -93,6 +93,7 @@ export function BountiesFullView({
       if (
         event.key !== "Escape" ||
         event.isComposing ||
+        document.querySelector("[data-collection-pane][hidden]") ||
         event.defaultPrevented ||
         document.querySelector("dialog[open]")
       )

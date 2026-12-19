@@ -1,6 +1,6 @@
 """Exercise the last two releases, rollback and re-upgrade against synthetic local data.
 
-    python tests/upgrade.py --previous path/to/0.7.2/colib --current target/release/colib
+    python tests/upgrade.py --previous path/to/0.7.3/colib --current target/release/colib
 
 The previous program only sees a disposable directory. The server is bound to
 loopback, auto-push is off and neither client installers nor GitHub are used.
@@ -75,7 +75,8 @@ class Upgrade(ServerCase):
                                 "markdown_body":"# 轨道\n\n初始页面 {{colib:raw-citation}}"}]}
         first = self.mcp(win, "commit", **req)
         new = self.mcp(mac, "commit", request_id="prior-edit", raw={
-            "title":"Orbit", "content":"# 原稿\n\n修订过的第二稿", "revision_of":first["raw_path"]})
+            "title":"Orbit", "content":"# 原稿\n\n修订过的第二稿", "revision_of":first["raw_path"]},
+            wiki_updates=[{**req["wiki_updates"][0],"slug":"orbit-revision"}])
         bid = self.mcp(owner, "commit", bounty={"action":"open","title":"初值是否唯一？"})["bounty_id"]
         self.bounty(win, bid, "claim")
         answered = self.bounty(win, bid, "submit", message="需要补充边界条件。")["bounty"]
@@ -83,7 +84,7 @@ class Upgrade(ServerCase):
         accepted = self.bounty(owner, bid, "accept", submission_id=sid)["bounty"]
         initial, initial_head = self.inventory(), self.head()
         self.start_server(self.current)
-        self.assertIn(self.version(),("0.7.1","0.7.2","0.7.3"))
+        self.assertIn(self.version(),("0.7.1","0.7.2","0.7.3","0.7.4"))
         current = self.version()
         self.assertNotEqual(current, previous)
         self.assertEqual(self.inventory(),initial)
@@ -117,7 +118,8 @@ class Upgrade(ServerCase):
         self.assertEqual(self.bounty(mac,bid)["bounty"]["answers"],accepted["answers"])
         self.mcp(win,"read",targets=[first["raw_path"]],reject=True)
         # A brand-new, independent note written during a rollback must survive.
-        other = self.mcp(owner,"commit",raw={"title":"Late","content":"# 迟到的新稿\n\n由另一位作者发布。"})
+        other = self.mcp(owner,"commit",raw={"title":"Late","content":"# 迟到的新稿\n\n由另一位作者发布。"},
+            wiki_updates=[{**req["wiki_updates"][0],"slug":"late"}])
         self.start_server(self.current)
         self.assertEqual(self.version(),current)
         self.assertEqual(self.current_app(mac,"list")["pending"][0]["id"],private["id"])
@@ -138,7 +140,7 @@ class Upgrade(ServerCase):
         db.close()
 
     def test_devices_originals_receipts_and_bounty_decisions_survive_upgrade(self):
-        if self.version() in ("0.7.0","0.7.1","0.7.2"):
+        if self.version() in ("0.7.0","0.7.1","0.7.2","0.7.3"):
             return self.notebook_upgrade()
         self.assertEqual(self.version(), "0.6.9")
         owner = self.add("owner", "--admin")
@@ -182,7 +184,7 @@ class Upgrade(ServerCase):
         pending, old_review, body = reviewed("只完成了评阅的问题")
         before, initial_head = self.inventory(), self.head()
         self.start_server(self.current)
-        self.assertIn(self.version(), ("0.7.0","0.7.1","0.7.2","0.7.3"))
+        self.assertIn(self.version(), ("0.7.0","0.7.1","0.7.2","0.7.3","0.7.4"))
         for device in [win, mac]:
             self.authorized(device)
             devices = self.devices(device)

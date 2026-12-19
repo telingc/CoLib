@@ -27,13 +27,29 @@ export interface Draft {
   reason: string;
 }
 
+export type Publication = {
+  id: string;
+  state: "queued" | "writing" | "done" | "stopped";
+  total: number;
+  completed: number;
+  message: string;
+  pending: string[];
+};
+
+export function requestKey(prefix: string) {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return prefix + "-" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export interface Shelf {
+  publication?: Publication | null;
+  storage_scope?: string;
   published: Edition[];
   pending: Draft[];
   withdrawn: Edition[];
   max_bytes: number;
   today: string;
-  clock: { rev: number; pending: number };
+  clock: { rev: number; pending: number; available?: number };
 }
 
 export interface Page {

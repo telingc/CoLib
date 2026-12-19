@@ -503,19 +503,6 @@
   box-shadow: var(--raised-elevation);
   pointer-events: none;
 }
-.nb-batch-row {
-  padding: 16px 0;
-  border-bottom: 1px solid var(--nb-line);
-}
-.nb-batch-row:first-child {
-  padding-top: 0;
-}
-.nb-batch-row:last-child {
-  border-bottom: none;
-}
-.nb-batch-row summary {
-  font-size: 13px;
-}
 .nb-pages {
   border: 1px solid var(--nb-line);
   border-radius: 11px;
@@ -719,4 +706,71 @@
       translate: 0 0;
     }
   }
+}
+
+/* One persistent surface, including the local bridge and the server shelf. */
+.nb.unified .nb-stage {
+  grid-template-columns:clamp(304px,31%,394px) minmax(0,1fr);
+  grid-template-rows:minmax(0,1fr) auto;
+}
+.nb.unified .nb-list {gap:12px;padding:16px 15px;}
+.nb.unified .nb-top{gap:9px}
+.nb-book{width:21px;height:21px;stroke-width:1.65}
+.nb.unified .nb-filters button{flex:1;white-space:nowrap;min-width:0;}
+.nb.unified .nb-filters span{font-size:11px;font-weight:400;padding-left:5px;color:var(--nb-sub);font-variant-numeric:tabular-nums}
+.nb-find,.nb-select,.nb-open,.nb-progress,.nb-saved,.nb-more button{display:flex;align-items:center;gap:8px;min-width:0}
+.nb-find .nb-search,.nb-open{flex:1;min-width:0}
+.nb-open{padding-block:10px;text-align:left;cursor:pointer;}
+.nb-open>svg{color:var(--nb-sub);flex-shrink:0}
+.nb.unified .nb-row{padding-block:0}
+.nb-select{justify-content:space-between;gap:5px;font-size:11.5px;color:var(--nb-sub);padding-inline:10px 3px;}
+.nb.unified .nb-check{margin:0}
+.nb-select label{font-size:12px}
+.nb.unified input[type="checkbox"]{width:16px;height:16px;accent-color:var(--foreground);cursor:pointer;flex-shrink:0}
+.nb.unified input[type="checkbox"]:disabled{cursor:default;opacity:.45}
+.nb-more{position:relative;flex-shrink:0}
+.nb-more summary{display:grid;place-items:center;border-radius:8px;cursor:pointer;width:31px;height:32px;list-style:none}
+.nb-more summary::-webkit-details-marker{display:none}
+.nb-more summary:hover,.nb-more button:hover,.nb-more[open] summary{background:var(--nb-tint)}
+.nb-more>div{position:absolute;z-index:8;top:calc(100% + 4px);right:0;display:grid;width:150px;gap:3px;background:var(--background);box-shadow:0 5px 20px #0001,var(--elevation);border:1px solid var(--nb-line);border-radius:11px;padding:5px}
+.nb-more button{font-size:13px;border-radius:7px;cursor:pointer;padding:8px 10px}
+.nb-more button span{margin-left:auto;font-size:12px;color:var(--nb-sub)}
+.nb-foot{grid-column:1/-1;min-width:0;max-height:36dvh;overflow-y:auto}
+.nb-progress,.wb footer.nb-progress{position:relative;display:flex;gap:12px;border-top:1px solid var(--nb-line);padding:14px 20px;font-size:13px;line-height:1.55}
+.nb-progress strong{font-size:13px;font-weight:550}
+.nb-progress small,.nb-saved{display:block;color:var(--nb-sub);font-size:12px}
+.nb-progress>svg{width:17px;height:17px;flex-shrink:0}
+.nb-progress progress{position:absolute;bottom:0;left:0;width:100%;height:3px;accent-color:var(--foreground)}
+.nb-saved{padding:6px var(--nb-pad)}
+.nb-foot:empty{display:none}
+.nb-foot .nb-error{font-size:12px;margin:8px 12px}
+.nb-foot .nb-compose small{display:flex;font-size:12px;gap:6px}
+.nb-foot .nb-compose small svg{flex-shrink:0}
+.nb.unified .nb-body .nb-reason{padding:12px 15px;border-radius:10px;background:var(--nb-tint)}
+@media(max-width:759px){
+ .nb.unified .nb-stage{grid-template-columns:minmax(0,1fr)}
+ .nb.unified .nb-top{gap:4px}
+ .nb.unified .nb-list{padding:12px;gap:10px}
+ .nb.unified .nb-top h1{font-size:16px;white-space:nowrap}
+ .nb.unified .nb-top .nb-book{display:none}
+ .nb.unified .nb-top [data-slot="button"]{padding-inline:6px}
+ .nb-progress,.wb footer.nb-progress{padding:11px 13px;gap:7px;font-size:12px}
+ .nb-progress small,.nb-foot .nb-compose small{font-size:11px}
+ .nb-progress>svg,.nb-foot .nb-compose small svg{display:none}
+ .nb.unified .nb-filters button:last-child span{display:inline}
+ .nb-progress [data-slot="button"]{font-size:12px;padding-inline:9px}
+ .nb-foot .nb-compose{flex-wrap:wrap}
+ .nb-foot .nb-compose small{min-width:105px}
+}
+@media(max-width:390px){
+ .nb.unified .nb-top [aria-label="上传笔记"] span{display:none}
+ .nb.unified .nb-top [aria-label="上传笔记"]{width:31px}
+ .nb-progress,.wb footer.nb-progress{flex-wrap:wrap}
+ .nb-progress>div{min-width:120px}
+ .nb-progress .wb-row-actions{margin-left:auto}
+}
+@media(max-height:530px){
+ .nb.unified{padding-block:6px;gap:6px}
+ .nb.unified .nb-list{gap:6px;padding:7px}
+ .nb-progress,.wb footer.nb-progress{padding-block:7px}
 }

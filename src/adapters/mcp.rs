@@ -19,7 +19,7 @@ const LEGACY_PANEL_URI: &str = "ui://colib/panel.html";
 // Discovery always advertises PANEL_URI, never these compatibility aliases.
 const PANEL_RELEASES: &[&str] = &[
     "0.5.0", "0.5.1", "0.6.0", "0.6.1", "0.6.2", "0.6.3", "0.6.4", "0.6.5", "0.6.6", "0.6.7",
-    "0.6.8", "0.6.9", "0.7.0", "0.7.1", "0.7.2", "0.7.3",
+    "0.6.8", "0.6.9", "0.7.0", "0.7.1", "0.7.2", "0.7.3", "0.7.4",
 ];
 
 // Embedded, theme-specific artwork works even with network access disabled.
@@ -667,6 +667,9 @@ fn list_tools(member: &MemberRecord) -> Vec<Value> {
         "clock",
         "list",
         "batch",
+        "publish_batch",
+        "stop_batch",
+        "dismiss_batch",
         "get",
         "prepare",
         "status",
@@ -675,6 +678,10 @@ fn list_tools(member: &MemberRecord) -> Vec<Value> {
         "request_edit"
     ]);
     app_input["properties"]["draft_ids"] = json!({"type":"array","items":{"type":"string"},"minItems":1,"maxItems":50,"uniqueItems":true});
+    app_input["properties"]["batch_id"] = json!({"type":"string","maxLength":80});
+    app_input["properties"]["items"] = json!({"type":"array","minItems":1,"maxItems":50,
+        "items":{"type":"object","additionalProperties":false,"required":["draft_id","guard"],
+        "properties":{"draft_id":{"type":"string"},"guard":{"type":"string"}}}});
     app_input["properties"]["feedback"] = json!({"type":"string","maxLength":800});
     app_input["properties"]["viewer_id"] = json!({"type":"string"});
     app_input["properties"]["guard"] = json!({"type":"string"});

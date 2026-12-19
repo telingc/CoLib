@@ -311,9 +311,9 @@ test(
     }
     await button("我的笔记").click();
     await button("待确认").click();
-    await button("批量核对").click();
-    assert.equal(await button("确认发布 0 篇").isDisabled(), true);
-    await button("全选可批量发布的笔记").click();
+    assert.equal(await button("批量核对").count(), 0);
+    assert.equal(await frame.getByRole("button", { name: /确认发布 \d+ 篇/ }).count(), 0);
+    await frame.getByRole("checkbox", { name: "全选可批量发布的笔记" }).check();
     await frame.getByText("请先在这篇笔记中完成 Wiki 整理。").waitFor();
     assert.equal(calls.filter((c) => c.arguments.action === "batch").length, 1);
     assert(await frame.getByLabel("选择「磁通」").isDisabled());
@@ -329,7 +329,9 @@ test(
       [ids[2]],
     );
     assert.deepEqual(
-      calls.filter((c) => c.arguments.action === "confirm").map((c) => c.arguments.draft_id),
+      calls
+        .filter((c) => c.arguments.action === "publish_batch")
+        .flatMap((c) => c.arguments.items.map((i) => i.draft_id)),
       [ids[1], ids[0]],
     );
   },
@@ -358,8 +360,7 @@ test("Batch review checks available writes before selecting a smaller batch, wit
   }
   await button("我的笔记").click();
   await button("待确认").click();
-  await button("批量核对").click();
-  await button("全选可批量发布的笔记").click();
+  await frame.getByRole("checkbox", { name: "全选可批量发布的笔记" }).check();
   await frame.getByText("当前还能发布 1 篇，其余保留在待确认区。").waitFor();
   assert(await button("确认发布 2 篇").isDisabled());
   await shot(page, "quota-hint");
@@ -374,7 +375,93 @@ test("Batch review checks available writes before selecting a smaller batch, wit
   await button("确认发布 1 篇").click();
   await frame.getByText("已发布 1 篇笔记", { exact: true }).waitFor();
   await button("待确认").click();
-  await frame.locator(".nb-row").filter({hasText:"边界问题 2"}).click();
+  await frame.locator(".nb-row").filter({ hasText: "边界问题 2" }).click();
   await frame.getByText(/本小时的写入次数已用完/).waitFor();
   assert.equal((await call("notes", { action: "list" })).pending.length, 1);
+});
+
+test(
+  "A closed host cannot lose an accepted batch or authorize an extra item",
+  { timeout: 30000 },
+  async (t) => {
+    const call = localService(t);
+    const initial = await call("explore");
+    await call("app_devices", {
+      action: "seen",
+      version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url))).version,
+    });
+    for (const n of [1, 2, 3]) {
+      const prepared = await call("notes", {
+        action: "prepare",
+        request: {
+          raw: { title: "隔离稿 " + n, content: "测试原稿 " + n, note_date: "2025-02-0" + n },
+          wiki_updates: [
+            {
+              ...wiki,
+              slug: "local-" + n,
+              markdown_body: "# 练习 " + n + "\n\n模拟推导 {{colib:raw-citation}}",
+            },
+          ],
+        },
+      });
+      assert.ok(prepared.id);
+    }
+    let accepted, release;
+    const ack = new Promise((resolve) => {
+      accepted = resolve;
+    });
+    const hold = new Promise((resolve) => {
+      release = resolve;
+    });
+    const tab = await workspace(t, initial, async (name, args) => {
+      const result = await call(name, args);
+      if (name === "app_notes" && args.action === "publish_batch") {
+        accepted(result);
+        await hold;
+      }
+      return result;
+    });
+    await tab.button("我的笔记").click();
+    await tab.button("待确认").click();
+    await tab.frame.getByRole("checkbox", { name: "全选可批量发布的笔记" }).check();
+    await tab.frame.getByLabel("选择「隔离稿 3」").uncheck();
+    await tab.button("确认发布 2 篇").click();
+    const receipt = await ack;
+    await tab.page.close();
+    release();
+    assert.equal(receipt._meta?.total, 2);
+    const next = await workspace(t, await call("explore"), call);
+    await next.button("我的笔记").click();
+    await next.button("待确认").click();
+    await next.frame.getByText("已发布 2 篇笔记", { exact: true }).waitFor();
+    const shelf = await call("notes", { action: "list" });
+    assert.equal(shelf.published.length, 2);
+    assert.deepEqual(
+      shelf.pending.map((row) => row.title),
+      ["隔离稿 3"],
+    );
+    assert.equal(next.calls.filter((x) => x.arguments.action === "publish_batch").length, 0);
+    await shot(next.page, "09-recovered");
+    await next.button("收起发布结果").click();
+    await next.frame.getByText("已发布 2 篇笔记", { exact: true }).waitFor({ state: "hidden" });
+  },
+);
+
+test("Manual text survives reload on a storage-capable host without synchronization", async (t) => {
+  const call = localService(t);
+  const next = await workspace(t, await call("explore"), call);
+  const { page, frame, button } = next;
+  const text = "没有点开始整理，只有本机能见到这句话。";
+  await button("我的笔记").click();
+  await button("上传笔记").click();
+  await frame.locator("textarea.nb-textarea").fill(text);
+  await frame.getByText(/已暂存到本机/).waitFor();
+  await page.reload();
+  await button("我的笔记").click();
+  await frame.getByText("继续输入").click();
+  await frame.getByText(/已恢复上次输入/).waitFor();
+  assert.equal(await frame.locator("textarea.nb-textarea").inputValue(), text);
+  assert.equal((await call("notes", { action: "list" })).pending.length, 0);
+  assert.equal(next.calls.filter((c) => c.arguments.action === "prepare").length, 0);
+  await shot(page, "10-local");
 });

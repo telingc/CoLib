@@ -16,12 +16,13 @@ interface Props {
   review: Review;
   viewer: string;
   busy: boolean;
+  selected?: boolean;
   edit: () => void;
   decide: (action: "confirm" | "discard") => void;
   requestEdit: (feedback: string) => void;
 }
 
-export function ReviewPane({ review, viewer, busy, edit, decide, requestEdit }: Props) {
+export function ReviewPane({ review, viewer, busy, selected, edit, decide, requestEdit }: Props) {
   const { draft, request, impact, before } = review;
   const [discard, setDiscard] = useState(false);
   const [checked, setChecked] = useState(false);
@@ -260,63 +261,65 @@ export function ReviewPane({ review, viewer, busy, edit, decide, requestEdit }: 
           </>
         )}
       </div>
-      <div className="nb-actions">
-        {discard ? (
-          <>
-            <span className="text-xs">取消这次投稿？</span>
-            <div className="flex-1" />
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDiscard(false)}>
-              取消
-            </Button>
-            <Button
-              size="sm"
-              variant="destructive"
-              disabled={busy}
-              onClick={() => decide("discard")}
-            >
-              确认取消投稿
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => (publishing ? setDiscard(true) : decide("discard"))}
-            >
-              {publishing ? "取消投稿" : removing ? "取消撤回" : "取消恢复"}
-            </Button>
-            <div className="flex-1" />
-            {publishing && (
-              <Button size="sm" variant="outline" disabled={busy} onClick={edit}>
-                <FilePenLine />
-                编辑
+      {!selected && (
+        <div className="nb-actions">
+          {discard ? (
+            <>
+              <span className="text-xs">取消这次投稿？</span>
+              <div className="flex-1" />
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDiscard(false)}>
+                取消
               </Button>
-            )}
-            {needsWiki ? (
               <Button
                 size="sm"
-                disabled={busy || review.stale}
-                onClick={() => requestEdit(organizeNote)}
+                variant="destructive"
+                disabled={busy}
+                onClick={() => decide("discard")}
               >
-                <MessageSquareText />
-                {review.edit ? "重新发送" : "整理 Wiki"}
+                确认取消投稿
               </Button>
-            ) : (
+            </>
+          ) : (
+            <>
               <Button
                 size="sm"
-                variant={removing ? "destructive" : "default"}
-                disabled={busy || review.stale || (handwritten && !checked)}
-                onClick={() => decide("confirm")}
+                variant="ghost"
+                disabled={busy}
+                onClick={() => (publishing ? setDiscard(true) : decide("discard"))}
               >
-                {removing ? <Undo2 /> : publishing ? <Check /> : <ArrowUpFromLine />}
-                {busy ? "处理中…" : "确认" + action}
+                {publishing ? "取消投稿" : removing ? "取消撤回" : "取消恢复"}
               </Button>
-            )}
-          </>
-        )}
-      </div>
+              <div className="flex-1" />
+              {publishing && (
+                <Button size="sm" variant="outline" disabled={busy} onClick={edit}>
+                  <FilePenLine />
+                  编辑
+                </Button>
+              )}
+              {needsWiki ? (
+                <Button
+                  size="sm"
+                  disabled={busy || review.stale}
+                  onClick={() => requestEdit(organizeNote)}
+                >
+                  <MessageSquareText />
+                  {review.edit ? "重新发送" : "整理 Wiki"}
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant={removing ? "destructive" : "default"}
+                  disabled={busy || review.stale || (handwritten && !checked)}
+                  onClick={() => decide("confirm")}
+                >
+                  {removing ? <Undo2 /> : publishing ? <Check /> : <ArrowUpFromLine />}
+                  {busy ? "处理中…" : "确认" + action}
+                </Button>
+              )}
+            </>
+          )}
+        </div>
+      )}
     </>
   );
 }

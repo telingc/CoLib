@@ -974,7 +974,8 @@ export function PanelApp() {
   );
 
   const exploring = activeMode === "explore";
-  const isGlobal = (exploring ? homeModeRef.current : activeMode) === "global";
+  const browsing=activeMode==="library"||activeMode==="bounties";
+  const isGlobal = (exploring || browsing ? homeModeRef.current : activeMode) === "global";
   const { layout, viewport, compact } = useGraphLayout(activeData.graph);
   const followPath = useCallback(
     (path: string) => {
@@ -1029,7 +1030,7 @@ export function PanelApp() {
     navigation.current++;
     setOpening(false);
     if (!reader) leaveBoard('[aria-label="我的笔记"]');
-    setNotebookEntry(entry);
+    setNotebookEntry(entry ?? (sync.notebook?.pending ? { pending: true } : undefined));
     setReader(null);
     setActiveBountyId(null);
     setViewSession((value) => value + 1);
@@ -1114,7 +1115,7 @@ export function PanelApp() {
   const feedback = (
     <>
       {uploadFor && uploadFor === activeData.viewer_id && live && appRef.current && (
-        <UploadDialog app={appRef.current} close={() => setUploadFor(null)} />
+        <UploadDialog app={appRef.current} scope={(epoch??"")+":"+uploadFor} close={() => setUploadFor(null)} />
       )}
       {handoff && <AgentHandoff text={handoff} onDismiss={() => setHandoff(undefined)} />}
       {live && sync.offline && (
@@ -1225,10 +1226,7 @@ export function PanelApp() {
       </>
     );
   }
-  if (activeMode === "library") {
-    return (
-      <>
-        {feedback}
+  const collection=activeMode==="library"?(
         <LibraryFullView
           uploadAction={uploadAction}
           key={viewSession}
@@ -1245,14 +1243,7 @@ export function PanelApp() {
                   renderReader({ view: "pdf", book_slug, page }, { onClose: close })
           }
         />
-      </>
-    );
-  }
-
-  if (activeMode === "bounties") {
-    return (
-      <>
-        {bountyDetail || feedback}
+  ):activeMode==="bounties"?(
         <BountiesFullView
           key={viewSession}
           initialQuery={initialQuery}
@@ -1264,9 +1255,8 @@ export function PanelApp() {
           onSelectBounty={setActiveBountyId}
           onOpenBounty={(question) => handleSubmitBountyDirect(undefined, question)}
         />
-      </>
-    );
-  }
+  ):null;
+  if(collection&&!isGlobal)return <>{bountyDetail||feedback}{collection}</>;
 
   const boardReader =
     reader &&
@@ -1519,8 +1509,8 @@ export function PanelApp() {
             </p>
           )}
           {isGlobal ? (
-            <div className="global-grid" data-reading={reader ? "" : undefined}>
-              <div className={cn("board-primary min-w-0", reader && "hidden lg:flex")}>
+            <div className="global-grid" data-reading={reader || collection ? "" : undefined} data-collection={collection && !reader ? activeMode : undefined}>
+              <div className={cn("board-primary min-w-0", (reader || collection) && "hidden lg:flex")}>
                 {graph}
                 {activity}
               </div>
@@ -1531,7 +1521,8 @@ export function PanelApp() {
                 )}
               >
                 {gapForm}
-                {boardReader || shelves}
+                {collection&&<div data-collection-pane={activeMode} hidden={!!boardReader} key={activeMode}>{collection}</div>}
+                {boardReader||(!collection&&shelves)}
                 <div className="mt-auto">{receipt}</div>
               </div>
             </div>

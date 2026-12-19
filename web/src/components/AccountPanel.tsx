@@ -8,7 +8,6 @@ import {
   ChevronRight,
   CircleUserRound,
   Clock3,
-  MessagesSquare,
   PencilLine,
   Laptop,
   Monitor,
@@ -27,11 +26,24 @@ import type { BoardSync } from "./useBoardSync";
 
 import { version as release } from "../../package.json";
 const highlights = [
-  [BookOpen, "选稿更快", "普通笔记默认选中。可全选搜索结果、按住勾选框滑动或用 Shift 连选。"],
-  [PencilLine, "日期可以留空", "缺少学习日期时默认今天。单篇或整批都能改。"],
-  [MessagesSquare, "一句想法也能分享", "手动上传也会交给 Agent 整理 Wiki。核对笔记和 Wiki 后再发布。"],
+  [
+    BookOpen,
+    "一个「我的笔记」",
+    "本机、待确认和已发布共用一个界面。直接勾选要发布的笔记，右侧核对 Wiki。",
+  ],
+  [
+    ShieldCheck,
+    "批量发布可以关页",
+    "看到「服务器已接收」后即可退出。重新打开我的笔记查看结果，内容变化时会停下。",
+  ],
+  [
+    PencilLine,
+    "手动输入可恢复",
+    "宿主允许存储时，新增笔记会在本机暂存 7 天。保存成功或放弃编辑后清除。",
+  ],
 ] as const;
 const history = [
+  ["0.7.3", "本机选稿支持滑动、连选和改日期。所有新笔记都要先核对 Wiki。"],
   ["0.7.2", "支持本机选稿、增量初始化和在看板向 Agent 反馈修改意见。"],
   ["0.7.1", "我的笔记支持手动投稿、版本对照、撤回和恢复。"],
   ["0.7.0", "悬赏支持多方案与持续讨论。支持手写稿核对和笔记修订。"],
@@ -545,39 +557,24 @@ export function AccountPanel({
                     本机插件仍可更新。若已更新，请重启客户端。
                   </p>
                 )}
-                {isNews ? (
-                  <div className="flex flex-wrap justify-between gap-2 border-t pt-4">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="text-muted-foreground"
-                      onClick={() => {
-                        acknowledge();
-                        go("history");
-                      }}
-                    >
-                      查看更新日志
-                    </Button>
+                <details open={!isNews} className="space-y-2">
+                  <summary className="cursor-pointer text-sm text-muted-foreground">
+                    往期版本
+                  </summary>
+                  {history.map(([v, text]) => (
+                    <div className="border-t pt-3" key={v}>
+                      <strong className="text-sm">v{v}</strong>
+                      <p className="mt-1 text-[13px] text-muted-foreground">{text}</p>
+                    </div>
+                  ))}
+                </details>
+                {isNews && (
+                  <div className="flex justify-end border-t pt-4">
                     <Button size="sm" onClick={close}>
                       <Check />
                       知道了
                     </Button>
                   </div>
-                ) : (
-                  <>
-                    <p className="text-xs leading-relaxed text-muted-foreground">
-                      全量导入可以接着上次的记录继续。被采纳后，从通知中首次打开详情会看到礼花。
-                    </p>
-                    {history.map(([v, text]) => (
-                      <div className="border-t pt-3" key={v}>
-                        <strong className="text-sm">v{v}</strong>
-                        <p className="mt-1 text-[13px] text-muted-foreground">{text}</p>
-                      </div>
-                    ))}
-                    <Button variant="outline" className="w-full" onClick={list}>
-                      查看我的设备
-                    </Button>
-                  </>
                 )}
               </>
             )}

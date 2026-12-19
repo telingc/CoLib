@@ -1,15 +1,18 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Eye, FileUp, LockKeyhole, PencilLine } from "lucide-react";
 import { Button } from "../ui/button";
 import { Ink } from "./Content";
-import { errorText, type Proposal, type RawInput } from "./types";
+import { clearInput, keepInput, readInput } from "./recovery";
+import { requestKey, errorText, type Proposal, type RawInput } from "./types";
 
 interface Props {
   initial: Proposal;
   maxBytes: number;
   today: string;
   busy: boolean;
-  save: (req: Proposal) => void;
+  save: (req: Proposal, requestId?: string) => void;
+  scope?: string;
+  fresh?: boolean;
   cancel: () => void;
 }
 
@@ -52,8 +55,20 @@ function originalDay(text: string, file: string, today: string) {
     : today;
 }
 
-export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) {
-  const [raw, setRaw] = useState(initial.raw);
+export function Editor({ initial, maxBytes, today, busy, save, cancel, scope, fresh }: Props) {
+  const [recovered] = useState(() => (fresh ? readInput(scope) : undefined));
+  const [raw, setRaw] = useState(recovered?.raw ?? initial.raw);
+  const identity = useRef(recovered?.id ?? "");
+  const [stored, saved] = useState<boolean | undefined>(recovered ? true : undefined);
+  useEffect(() => {
+    if (!busy && stored === true) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [busy, stored]);
   const [wikis, setWikis] = useState(initial.wiki_updates ?? []);
   const [preview, setPreview] = useState(false);
   const [reading, setReading] = useState(false);
@@ -63,12 +78,26 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) 
   const input = useRef<HTMLInputElement>(null);
   const revision = !!raw?.revision_of;
   const organize = !!raw && !wikis.length;
-  const [dateTouched, setDateTouched] = useState(!!initial.raw?.content);
+  const [dateTouched, setDateTouched] = useState(!!raw?.content);
   const handwritten = raw?.kind === "handwritten";
   const h1 = raw && heading(raw.content);
   const disabled = busy || reading;
   const update = (change: Partial<RawInput>) => {
-    setRaw((old) => old && { ...old, ...change });
+    if (!raw) return;
+    const next = { ...raw, ...change };
+    setRaw(next);
+    if (fresh) {
+      const old = identity.current;
+      identity.current = requestKey("manual");
+      if (next.title || next.content) {
+        const kept = keepInput(scope, { raw: next, id: identity.current, updated: Date.now() });
+        if (!kept) clearInput(scope, old);
+        saved(kept);
+      } else {
+        clearInput(scope, old);
+        saved(undefined);
+      }
+    }
     setConfirmed(false);
     setError("");
   };
@@ -103,17 +132,20 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) 
       if (handwritten && !confirmed) return setError("请先核对手写转写内容。");
     }
     setError("");
-    save({
-      raw: raw
-        ? {
-            ...raw,
-            title: h1 || raw.title.trim() || inferredTitle(raw.content),
-            note_date: raw.note_date || (revision ? undefined : today),
-            ...(handwritten ? { transcription_confirmed: true } : {}),
-          }
-        : undefined,
-      wiki_updates: wikis,
-    });
+    save(
+      {
+        raw: raw
+          ? {
+              ...raw,
+              title: h1 || raw.title.trim() || inferredTitle(raw.content),
+              note_date: raw.note_date || (revision ? undefined : today),
+              ...(handwritten ? { transcription_confirmed: true } : {}),
+            }
+          : undefined,
+        wiki_updates: wikis,
+      },
+      fresh ? identity.current || requestKey("manual") : undefined,
+    );
   }
   return (
     <>
@@ -278,6 +310,17 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) 
             : "仅本人可见，确认后才与小组共享。"}
         </p>
       </div>
+      {fresh && stored !== undefined && (
+        <p className={stored ? "nb-saved" : "nb-error"} role="status">
+          {busy
+            ? "请等待保存回执。"
+            : stored
+              ? recovered
+                ? "已恢复上次输入 · 更改暂存在本机"
+                : "已暂存到本机 · 7 天内可恢复"
+              : "宿主未允许本机暂存，关闭前请保存原文。"}
+        </p>
+      )}
       {error && (
         <p role="alert" className="nb-error">
           {error}
@@ -291,7 +334,14 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) 
             <Button variant="ghost" size="sm" onClick={() => setLeaving(false)}>
               继续编辑
             </Button>
-            <Button variant="outline" size="sm" onClick={cancel}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                if (fresh) clearInput(scope, identity.current);
+                cancel();
+              }}
+            >
               放弃编辑
             </Button>
           </>
@@ -301,7 +351,9 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel }: Props) 
               variant="ghost"
               size="sm"
               disabled={disabled}
-              onClick={() => (raw?.content || wikis.length ? setLeaving(true) : cancel())}
+              onClick={() =>
+                raw?.content || raw?.title || wikis.length ? setLeaving(true) : cancel()
+              }
             >
               取消
             </Button>

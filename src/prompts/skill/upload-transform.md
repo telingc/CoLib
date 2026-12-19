@@ -47,7 +47,7 @@
 
 ## 4. 看板确认与异常恢复
 
-- pending 表示本人私有待确认。没有打开看板时用 `show_colib(view="notebook",draft_id=…)`，缺工具再 `dashboard(view="notebook",draft_id=…)`。独立新笔记可「批量核对 → 全选可批量发布的笔记」，重叠页面、修改、转写或撤回逐篇核对。只汇报实际结果。
+- pending 表示本人私有待确认。没有打开看板时用 `show_colib(view="notebook",draft_id=…)`，缺工具再 `dashboard(view="notebook",draft_id=…)`。独立新笔记可在「待确认」直接勾选，看到「服务器已接收」后才可关页。遇到断线先查原回执，切勿重投。重叠页面、修改、转写或撤回逐篇核对。只汇报实际结果。
 - 断线时用 `notes(action="status",draft_id=…)` 或 request_ids 核对，已发布才用 `locate(view="receipt",request_id=…)` 查写入回执。Git 同步待重试时不重复提交。版本冲突或日期冲突先找原路径，禁止改名重传。
 - 撤回或恢复用 `notes(action="list")` 和 `notes(action="get",target=本人原稿路径)` 定位，`notes(action="prepare",operation="withdraw"|"restore",target=…)` 展示影响，等待本人确认。同一篇各版本一起处理。共编 Wiki、引用、Git 历史或他人副本可能保留。不要用管理员回滚。取消未发布的投稿直接在待确认页操作。
 - `/api/upload` 的 Markdown 返回 HTTP 202，仅建立本人待确认笔记，需在看板点「整理 Wiki」。PDF 沿用图书馆流程。悬赏方案另外按[悬赏协作](./bounty-review.md)操作。

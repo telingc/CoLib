@@ -80,7 +80,8 @@ test(
     assert.equal((await notes("list")).pending.length, 1);
     assert(!JSON.stringify(full.request).includes(file));
     assert.equal((await c.agent("next")).state, "idle");
-    await button("查看待确认笔记").click();
+    await button("待确认").click();
+    await frame.locator(".nb-row").filter({hasText:"轨道"}).click();
     await button("交给 Agent 修改").click();
     await button("保留原推导").click();
     await button("补充解释").click();
@@ -108,8 +109,9 @@ test(
     const receipt = await notes("status", { request_ids: [first.request] });
     assert.equal(receipt.statuses[first.request], "saved");
     assert.equal((await notes("list")).published.length, 1);
-    await button("本次整理").click();
-    await frame.getByText("原稿未变，无需重复整理。").waitFor();
+    await button("本机").click();
+    await frame.locator(".wb-row").filter({hasText:"Orbit"}).waitFor({state:"hidden"});
+    assert.equal(await frame.getByRole("heading",{name:"我的笔记"}).count(),1);
     assert.equal(scan(root, state).to_read, 0);
     writeFileSync(file, content + "\n\n新的想法。");
     assert.equal(scan(root, state).to_read, 0);
@@ -227,7 +229,7 @@ async function open(t, c, width, theme = "light", message = true) {
     viewport: { width, height: width > 700 ? 845 : 732 },
   });
   host.page.setDefaultTimeout(8000);
-  await host.frame.getByRole("main", { name: "本次整理" }).waitFor();
+  await host.frame.getByRole("main", { name: "我的笔记" }).waitFor();
   return host;
 }
 
@@ -254,6 +256,9 @@ async function noOverflow(host) {
 
 test("On-device notebook · progress, keyboard, manual dates, retry and resume with no publication", async (t) => {
   const { dir, state } = sandbox(t);
+  const lab=await laboratory();t.after(lab.cleanup);
+  const token=lab.identity("conway");await lab.start();
+  writeFileSync(join(state,"credentials.json"),JSON.stringify({member_id:"conway",token,url:lab.host}));
   const root = join(dir, "Vault");
   mkdirSync(root);
   writeFileSync(
@@ -308,7 +313,7 @@ test("On-device notebook · progress, keyboard, manual dates, retry and resume w
   await narrow.button("筛选偏好").click();
   await narrow.frame.getByRole("dialog", { name: "筛选偏好" }).waitFor();
   await shot(narrow.page, "preferences");
-  assert(!narrow.calls.some((x) => x.arguments.action === "review"));
+  assert(!narrow.calls.some((x) => x.arguments.review?.action === "prepare"));
 });
 
 // Optional acceptance against an owner's existing local scan. Only the
@@ -492,10 +497,10 @@ test("Visible selection · click, shift range, drag in both directions, rapid in
   const found = frame.getByRole("checkbox", { name: "全选搜索结果", exact: true });
   await found.click();
   assert.equal(await selected(), 5);
-  await button("开始整理 6 篇").waitFor();
+  await button("开始整理 5 篇").waitFor();
   await found.click();
   assert.equal(await selected(), 0);
-  await button("开始整理 1 篇").waitFor();
+  await button("开始整理").waitFor();
   await frame.getByLabel("搜索候选").fill("");
   await frame.locator(".wb-row input").evaluateAll((nodes) => {
     for (const n of [0, 1, 2, 3, 4, 5, 6, 7, 8]) nodes[n].click();
