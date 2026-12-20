@@ -203,8 +203,14 @@ summary.callout-label {cursor:pointer;}
   overscroll-behavior: contain;
 }
 .account-dialog::backdrop { background: rgb(12 18 28 / 28%); }
+.release-sheet { height: min(24.5rem, calc(100dvh - 2.5rem)); }
+.release-content { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
 @media (prefers-reduced-motion:no-preference) {
+  .release-content {animation: release-reveal 140ms ease-out}
   .account-dialog[open] {animation: account-entry 150ms ease-out}
+}
+@keyframes release-reveal {
+  from { opacity: 0; transform: translateY(3px); }
 }
 @keyframes account-entry {
   from { opacity:0; transform: translateY(4px) scale(.992); }

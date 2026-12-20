@@ -4099,13 +4099,13 @@ test("Obsidian callouts, display equations, table and footnotes stay in the same
 
 test("Account devices require preview and approval, remove individually, and distinguish release history", async (t) => {
   const live = liveHost();
-  const release = { version: "0.7.5", unseen: true, client: "0.6.9", updated: false };
+  const release = { version: "0.7.6", unseen: true, client: "0.6.9", updated: false };
   const devices = [
     { id: "one", platform: "Windows", current: true, version: "0.6.9", client: "Codex" },
     { id: "two", platform: "macOS", name: "MacBook", current: false },
   ];
   const actions = [];
-  const { frame, button, wake, embedded } = await workspace(
+  const { page, frame, button, wake, embedded } = await workspace(
     t,
     live.data,
     (name, args) => {
@@ -4128,10 +4128,18 @@ test("Account devices require preview and approval, remove individually, and dis
     },
     { viewport: { width: 352, height: 635 }, colorScheme: "dark", host: { scriptOnly: true } },
   );
-  await frame.getByText("CoLib 看板已更新至 v0.7.5").waitFor();
-  for (const label of ["「本机」按需出现", "整理完成后核对", "探索地图的道路更清晰"]) {
+  await frame.getByText("CoLib 看板已更新至 v0.7.6").waitFor();
+  for (const label of ["一个看板就够了", "放心返回，随时续写", "回顾每次更新"]) {
     await frame.getByText(label, { exact: true }).waitFor();
   }
+  const sheetHeight = () => embedded.evaluate(() => document.querySelector("dialog").offsetHeight);
+  const height = await sheetHeight();
+  await button("往期版本").click();
+  await frame.getByText("v0.7.5", { exact: true }).waitFor();
+  assert.equal(await sheetHeight(), height);
+  await page.keyboard.press("Escape");
+  await button("往期版本").waitFor();
+  assert.equal(actions.filter((a) => a.action === "seen").length, 0);
   await button("知道了").click();
   await wake();
   await button("我的设备").click();
@@ -4162,6 +4170,7 @@ test("Account devices require preview and approval, remove individually, and dis
     { action: "approve", code: "ABCDE12345", challenge: "a".repeat(64) },
   );
   await button("更新日志").click();
+  await button("往期版本").click();
   await frame.getByText("v0.6.9", { exact: true }).waitFor();
   await frame.getByText("v0.6.8", { exact: true }).waitFor();
   assert.ok(
@@ -4173,10 +4182,10 @@ test("Account devices require preview and approval, remove individually, and dis
   );
   await button("关闭账号窗口").click();
   assert.equal(actions.filter((a) => a.action === "seen").length, 1);
-  release.client = "0.7.5";
+  release.client = "0.7.6";
   release.updated = true;
   await wake();
-  await frame.getByText("本机插件已更新至 v0.7.5").waitFor();
+  await frame.getByText("本机插件已更新至 v0.7.6").waitFor();
   await button("知道了").click();
 });
 

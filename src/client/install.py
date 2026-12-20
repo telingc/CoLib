@@ -27,21 +27,29 @@ def encode(data):
 def companion(base, state):
     return {"command": sys.executable,
             "args": ["-I", "-B", str(base / "skills/colib-librarian/scripts/workbench.py"),
-                     "stdio", "--state-dir", str(state)]}
+                     "stdio", "--board", "--state-dir", str(state)]}
 
 
 def add_companion(current, base, state):
-    # Leave explicit custom registrations / disabled policies alone.
-    if "colib_local" in current or re.search(r"""(?ms)^\s*\[\s*mcp_servers\s*\.\s*["']?colib["']?\s*\][^\[]*?(?:disabled_tools\s*=|enabled\s*=\s*false)""", current):
-        return current
+    # Pair only the exact registration managed by this installer. Leave
+    # custom commands and explicit tool policies on their existing transport.
     spec = companion(base, state)
     eol = "\r\n" if "\r\n" in current else "\n"
-    return current.rstrip() + eol + eol + eol.join((
+    block = eol.join((
         "[mcp_servers.colib_local]", "command = " + json.dumps(spec["command"], ensure_ascii=False),
-        "args = " + json.dumps(spec["args"], ensure_ascii=False), "tool_timeout_sec = 100", ""))
+        "args = " + json.dumps(spec["args"], ensure_ascii=False), "tool_timeout_sec = 100"))
+    old = block.replace('"--board", ', '')
+    restricted = re.search(r"""(?ms)^\s*\[\s*mcp_servers\s*\.\s*["']?colib(?:_local)?["']?\s*\][^\[]*?(?:(?:disabled|enabled)_tools\s*=|enabled\s*=\s*false)""", current)
+    if restricted:
+        return current.replace(block, old, 1), False
+    if "colib_local" not in current:
+        return current.rstrip() + eol + eol + block + eol, True
+    if current.count("[mcp_servers.colib_local]") != 1 or not (old in current or block in current):
+        return current, False
+    return current.replace(old, block, 1), True
 
 
-def merge_toml(current, url, token, version):
+def merge_toml(current, url, token, version, paired=False):
     # Ignore table-like lines inside developer_instructions and other TOML strings.
     # Keep the original lines (including comments and user tool restrictions).
     strings = re.compile(r'''"{3}.*?(?<!\\)"{3,5}|'{3}.*?'{3,5}|"(?:\\.|[^"\\\n])*"|'[^'\n]*'|#[^\n]*''', re.S)
@@ -62,6 +70,8 @@ def merge_toml(current, url, token, version):
     endpoint = f'url = "{url}/mcp"'
     header = eol.join((f'Authorization = "Bearer {token}"', 'X-CoLib-Client = "Codex"',
                        f'X-CoLib-Version = "{version}"', f'X-CoLib-Platform = "{PLATFORM}"'))
+    if paired:
+        header += eol + 'X-CoLib-Board = "local"'
     output = []
     section = ""
     seen = set()
@@ -81,7 +91,7 @@ def merge_toml(current, url, token, version):
                 continue
             if re.match(r"""^\s*["']?(?:command|args|http_headers|env_http_headers)["']?\s*[.=]""", visible):
                 raise ValueError("检测到自定义 CoLib 传输配置，未覆盖原来的连接。")
-        if section == "headers" and re.match(r"""^\s*["']?(?:Authorization|X-CoLib-Client|X-CoLib-Version|X-CoLib-Platform)["']?\s*=""", visible, re.I):
+        if section == "headers" and re.match(r"""^\s*["']?(?:Authorization|X-CoLib-Client|X-CoLib-Version|X-CoLib-Platform|X-CoLib-Board)["']?\s*=""", visible, re.I):
             continue
         output.append(line)
 
@@ -272,7 +282,9 @@ def main():
             raise ValueError("未找到 Codex CLI 或已有独立 Skill，使用 --codex-mode skill 避免重复安装。")
         if mode == "skill" and plugin:
             raise ValueError("已安装 Codex 插件，请使用插件模式更新。")
-        merged = merge_toml(toml, url, token, bundle["version"])
+        skill_base = codex_root if mode == "skill" else state / "marketplace/plugins/colib"
+        config_text, paired = add_companion(toml, skill_base, state)
+        merged = merge_toml(config_text, url, token, bundle["version"], paired)
         print("Codex ·", mode)
     if use_gemini:
         print("Antigravity · plugin")
@@ -353,7 +365,7 @@ def main():
         if use_gemini:
             base = gemini / "config/plugins/colib"
             auth = {"url": url + "/mcp", "headers": {"Authorization": "Bearer " + token,
-                    "X-CoLib-Client": "Antigravity", "X-CoLib-Platform": PLATFORM, "X-CoLib-Version": bundle["version"]}}
+                    "X-CoLib-Board": "local", "X-CoLib-Client": "Antigravity", "X-CoLib-Platform": PLATFORM, "X-CoLib-Version": bundle["version"]}}
             write(base, "antigravity", "plugin.json", encode(bundle["antigravity"]))
             write(base, "antigravity", "assets/logo.svg", bundle["logo"])
             write(base, "antigravity", "rules/AGENTS.md", bundle["skill"]["references/constitution.md"])
@@ -361,8 +373,7 @@ def main():
                 "colib": auth, "colib_local": companion(base, state)}}))
             install_skill(base, "antigravity")
         if use_codex:
-            skill_base = codex_root if mode == "skill" else state / "marketplace/plugins/colib"
-            write(codex_root, "codex", "config.toml", add_companion(merged, skill_base, state))
+            write(codex_root, "codex", "config.toml", merged)
             if mode == "skill":
                 install_skill(codex_root, "codex")
             else:

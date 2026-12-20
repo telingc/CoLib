@@ -680,6 +680,33 @@ async fn test_full_e2e_locate_read_commit_focus_on_demand_pdf_revert_lint() {
     assert_eq!(admin_tools["result"]["tools"].as_array().unwrap().len(), 20);
     assert!(!xavier_tools.contains(&"app_invite"));
 
+    // Discovery belongs to one transport. Existing HTTP tabs still work.
+    let paired: Value = client
+        .post(format!("{base}/mcp"))
+        .bearer_auth(&admin_tok)
+        .header("X-CoLib-Board", "local")
+        .json(&json!([
+            {"jsonrpc":"2.0", "id":1, "method":"tools/list"},
+            {"jsonrpc":"2.0", "id":2, "method":"resources/list"},
+            {"jsonrpc":"2.0", "id":3, "method":"tools/call",
+             "params":{"name":"dashboard","arguments":{"view":"notebook"}}}
+        ]))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let direct = paired[0]["result"]["tools"].as_array().unwrap();
+    assert!(direct.iter().any(|t| t["name"] == "notes"));
+    assert!(direct.iter().any(|t| t["name"] == "admin"));
+    assert!(direct.iter().all(|t| {
+        let name = t["name"].as_str().unwrap();
+        !name.starts_with("app_") && !matches!(name, "dashboard" | "explore")
+    }));
+    assert_eq!(paired[1]["result"]["resources"], json!([]));
+    assert_eq!(paired[2]["result"]["structuredContent"]["mode"], "notebook");
+
     // 3. Commit raw + flat 5-field YAML wiki page + bounty as @xavier
     let long_body = format!(
         "# 柱坐标旋度推导\n\n为什么柱坐标下旋度 z 分量需要 1/s 因子？{}\n\n参见 [[gauss-law]] 与 [[stokes-theorem]]。",

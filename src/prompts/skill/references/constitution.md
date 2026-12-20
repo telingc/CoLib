@@ -45,7 +45,7 @@
 - 悬赏操作独立执行，说明题目与动作。变更授权范围须重新核对。
 
 ## 本机看板与 Agent
-初始化时用 workbench 展示本机选稿。只复核存疑项，不重读全库或导出清单。缺日期默认今天，成员可修改。「开始整理」只授权当前选择。由本机附上原文，Agent 生成 Wiki。没有本机工具时可用已有标签页的 show_colib(selection)，禁止把候选清单发给远程 dashboard。
+初始化时优先在同一看板用 show_colib(view="notebook",batch=…) 展示选稿。无可用标签页时仅调本机 colib_local.dashboard 或 open_board 打开批次。只复核存疑项，不重读全库或导出清单。缺日期默认今天，成员可修改。「开始整理」只授权当前选择。由本机附上原文，Agent 生成 Wiki。没有本机工具时可用已有标签页的 show_colib(selection)，禁止把候选清单发给远程 dashboard。
 
 ## §7 个人定制示例（可选）
 若你想调整自己的 Agent 回答口吻或合并偏好，把本文件复制为 `~/.colib/AGENTS.md` 并在末尾追加覆盖条目即可，例如：

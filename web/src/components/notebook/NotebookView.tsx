@@ -46,6 +46,7 @@ import { readInput, clearInput } from "./recovery";
 // Local-source access stays with the local MCP bridge. Both hosts render the
 // same shell, list controls, private review and publication status.
 export interface LocalPane {
+  busy: boolean;
   visible: boolean;
   offline: boolean;
   skipped: boolean;
@@ -72,6 +73,7 @@ export interface LocalPane {
 }
 
 interface Props {
+  disconnected?: boolean;
   local?: LocalPane;
   app?: App;
   localReview?: Call;
@@ -98,6 +100,7 @@ function draftCaption(d: Draft) {
 }
 
 export function NotebookView({
+  disconnected,
   app,
   local,
   localReview,
@@ -129,6 +132,7 @@ export function NotebookView({
   );
   const [query, setQuery] = useState("");
   const [editor, setEditor] = useState<Proposal | undefined>(initial?.edit);
+  const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
   const [review, setReview] = useState<Review>();
   const remembered = useRef<Partial<Record<Filter, Selection>>>({});
   const first = useRef(
@@ -479,10 +483,11 @@ export function NotebookView({
   const showLocal =
     local && (local.unfinished || local.hasSelection || (here && (!skipped || local.count > 0)));
   const detail = here ? !!local?.detailOpen : !!(selection || editor);
+  const listBack = detail && window.matchMedia("(max-width:759px)").matches;
   const back = () => {
-    if (here) local?.back();
-    else if (detail && window.matchMedia("(max-width:759px)").matches) show();
-    else if (!local) goHome();
+    if (!listBack) goHome();
+    else if (here) local?.back();
+    else show();
   };
   function chooseLocal(skip = false) {
     if (menu.current) menu.current.open = false;
@@ -528,77 +533,84 @@ export function NotebookView({
       aria-label="我的笔记"
       data-detail={detail}
       data-agent-paused={!followAgent || undefined}
-      data-notebook-busy={locked || undefined}
-      data-colib-draft={locked || undefined}
+      data-notebook-busy={locked || local?.busy || undefined}
+      data-colib-draft={locked || local?.busy || undefined}
     >
-      <header className="nb-top">
-        {(!local || detail) && (
-          <Button
-            size="icon-sm"
-            className={local ? "wb-mobile" : ""}
-            variant="ghost"
-            aria-label={local ? "返回清单" : "返回"}
-            disabled={locked}
-            onClick={back}
-          >
-            <ArrowLeft />
-          </Button>
-        )}
-        <BookOpen className="nb-book" aria-hidden="true" />
-        <h1>我的笔记</h1>
-        <div className="flex-1" />
-        {here && local && (
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label="筛选偏好"
-            title="筛选偏好"
-            onClick={local.preferences}
-          >
-            <Settings2 />
-          </Button>
-        )}
-        {!local && (
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label="跟随 Agent"
-            aria-pressed={followAgent}
-            className="nb-follow"
-            title={followAgent ? "暂停跟随 Agent" : "恢复跟随 Agent"}
-            onClick={toggleFollow}
-          >
-            <MousePointer2 />
-            <span>{followAgent ? "跟随 Agent" : "已暂停跟随"}</span>
-          </Button>
-        )}
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label="刷新我的笔记"
-          title="刷新"
-          disabled={locked}
-          onClick={() => {
-            retry();
-            refresh();
-          }}
-        >
-          <RefreshCw />
-        </Button>
-        {!local?.offline && (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!available || locked}
-            onClick={upload}
-            aria-label="上传笔记"
-            title={hasRecovery ? "继续上次输入" : "上传笔记"}
-          >
-            <Plus />
-            <span>{hasRecovery ? "继续输入" : "上传笔记"}</span>
-          </Button>
+      <header className="nb-top" ref={setToolbar}>
+        {!(editor && shelf) && (
+          <>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={listBack && local ? "返回清单" : "返回"}
+              title={listBack ? "返回清单" : "返回看板"}
+              disabled={locked || local?.busy}
+              onClick={back}
+            >
+              <ArrowLeft />
+            </Button>
+            <BookOpen className="nb-book" aria-hidden="true" />
+            <h1>我的笔记</h1>
+            <div className="flex-1" />
+            {here && local && (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label="筛选偏好"
+                title="筛选偏好"
+                onClick={local.preferences}
+              >
+                <Settings2 />
+              </Button>
+            )}
+            {!local?.offline && (
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label="跟随 Agent"
+                aria-pressed={followAgent}
+                className="nb-follow"
+                title={followAgent ? "暂停跟随 Agent" : "恢复跟随 Agent"}
+                onClick={toggleFollow}
+              >
+                <MousePointer2 />
+                <span>{followAgent ? "跟随 Agent" : "已暂停跟随"}</span>
+              </Button>
+            )}
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label="刷新我的笔记"
+              title="刷新"
+              disabled={locked}
+              onClick={() => {
+                retry();
+                refresh();
+              }}
+            >
+              <RefreshCw />
+            </Button>
+            {!local?.offline && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!available || locked}
+                onClick={upload}
+                aria-label={hasRecovery ? "继续输入" : "上传笔记"}
+                title={hasRecovery ? "继续上次输入" : "上传笔记"}
+              >
+                <Plus />
+                <span>{hasRecovery ? "继续输入" : "上传笔记"}</span>
+              </Button>
+            )}
+          </>
         )}
       </header>
+      {disconnected && (
+        <div className="rounded-md bg-muted px-3 py-1.5 text-xs text-muted-foreground" role="status">
+          连接中断，当前内容可能已过期。请稍后刷新。
+        </div>
+      )}
       {toast && (
         <div className="nb-toast" role="status">
           {toast}
@@ -782,6 +794,7 @@ export function NotebookView({
             )}
             {editor && shelf ? (
               <Editor
+                toolbar={toolbar}
                 initial={editor}
                 maxBytes={shelf.max_bytes}
                 today={shelf.today}

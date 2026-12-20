@@ -45,6 +45,46 @@ class LocalSelection(unittest.TestCase):
         return w.call(self.state, False, "organize", {"batch": self.key, "action": action,
                       **kwargs})["structuredContent"]
 
+    def test_unified_board_keeps_batch_local_and_cannot_proxy_private_operations(self):
+        self.scan()
+        args = {"view":"notebook", "batch":self.key}
+        reply = {"content":[], "structuredContent":{"mode":"notebook", "viewer_id":"writer"}}
+        with patch.object(w, "board_rpc", return_value=reply) as rpc:
+            page = w.board_call(self.state, False, "dashboard", args)
+            rpc.assert_called_once_with(self.state, "tools/call",
+                                        {"name":"dashboard", "arguments":{"view":"notebook"}})
+            self.assertEqual(page["_meta"]["secret"], self.meta["secret"])
+            self.assertNotIn(self.key, json.dumps(page["structuredContent"]))
+            for name, params in (("app_local", args), ("commit", {}), ("admin", {}),
+                                 ("organize", {}), ("explore", args), ("app_sync", args),
+                                 ("dashboard", dict(args, target=str(self.paper))),
+                                 ("dashboard", {"secret":"no"})):
+                with self.assertRaises(ValueError):
+                    w.board_call(self.state, False, name, params)
+            self.assertEqual(rpc.call_count, 1)
+        with self.assertRaises(ValueError):
+            w.board_call(self.state, True, "app_notes", {"action":"list"})
+
+    def test_one_board_resource_and_backwards_compatible_read(self):
+        self.scan()
+        def rpc(method, args=None, paired=True):
+            return w.dispatch(self.state, True, method, args or {}, paired)
+        self.assertEqual([r["uri"] for r in rpc("resources/list")["resources"]], [w.URI])
+        self.assertNotIn("notebook.html", w.URI)
+        with patch.object(w, "assets", return_value="same board"):
+            for uri in [w.URI, *w.LEGACY]:
+                self.assertEqual(rpc("resources/read", {"uri":uri})["contents"][0]["text"], "same board")
+        for paired in (False, True):
+            tools = rpc("tools/list", paired=paired)["tools"]
+            self.assertNotIn("workbench", [t["name"] for t in tools])
+            self.assertEqual([t["name"] for t in tools if "openai/ui" in t.get("_meta", {})],
+                             ["dashboard", "explore"] if paired else [])
+        attached = rpc("tools/call", {"name":"app_local","arguments":{"action":"attach","batch":self.key}})
+        self.assertEqual(attached["_meta"]["secret"], self.meta["secret"])
+        self.assertTrue(attached["_meta"]["offline"])
+        with self.assertRaises(ValueError):
+            rpc("tools/call", {"name":"app_local","arguments":{"action":"attach","batch":"0"*32}})
+
     def pick(self):
         key = self.entry["id"]
         self.ui("choose", changes=[{"id": key, "checked": True, "date": "2023-12-10"}])

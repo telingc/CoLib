@@ -16,6 +16,7 @@ export interface Destination {
   view: (typeof views)[number];
   target?: string;
   draft_id?: string;
+  batch?: string;
   focus_slug?: string;
   book_slug?: string;
   bounty_id?: string;
@@ -25,7 +26,7 @@ export interface Destination {
 }
 const name = "show_colib";
 const description =
-  "按用户要求在当前 CoLib 标签页展示内容。可定位概念、切换地图、查看笔记或原稿、定位我的笔记或待确认的 draft_id、打开馆藏、指定 PDF 页或悬赏详情。本机 workbench 不可用时，可用 selection 展示临时选稿。只展示，不改变库或消息已读状态。";
+  "按用户要求在当前 CoLib 标签页展示内容。可定位概念、切换地图、查看笔记或原稿、定位我的笔记或待确认的 draft_id、打开馆藏、指定 PDF 页或悬赏详情。初始化后只在支持本机选稿的看板用 notebook 和 batch。缺少本机工具时，可用 selection 展示临时选稿。只展示，不改变库或消息已读状态。";
 const inputSchema = {
   type: "object",
   required: ["view"],
@@ -35,6 +36,7 @@ const inputSchema = {
     target: { type: "string", description: "Wiki slug、Wiki 路径或 raw 原稿路径" },
     query: { type: "string", description: "馆藏或悬赏关键词" },
     draft_id: { type: "string", description: "仅用于 notebook 的本人待确认项" },
+    batch: { type: "string", pattern: "^[a-f0-9]{32}$", description: "仅用于 notebook，在本机打开 scan 返回的选稿批次" },
     focus_slug: { type: "string", description: "图谱或探索地图的节点 slug" },
     bounty_id: { type: "string" },
     book_slug: { type: "string" },

@@ -14,7 +14,7 @@ description: >-
 | 用户意图 | 最短执行路径 |
 | --- | --- |
 | 介绍 CoLib、首次接入、隐私、使用帮助 | 按 [成员使用手册](./references/agent-guide.md) 先说清用户关心的一件事，再给一个可尝试的例子。在线版本用 `locate(view="guide")`。不自动扫描或写库。 |
-| 初始化 CoLib、选稿、历史导入 | 取 init 章和 `import_scope`。按照[初始化与选稿](./references/init-workflow.md) 运行一次扫描，拿到 batch 立即打开本机 workbench。只复核 `to_read`，不另写清单，不代勾。 |
+| 初始化 CoLib、选稿、历史导入 | 取 init 章和 `import_scope`。按照[初始化与选稿](./references/init-workflow.md) 运行一次扫描，拿到 batch 立即在看板展示「我的笔记 → 本机」。只复核 `to_read`，不另写清单，不代勾。 |
 | 看板交给 Agent 整理 | 按[投稿流程](./references/upload-transform.md) 循环 `organize(next)` 与 `organize(prepare)`。只生成中文 Wiki，本机附上原稿并更新进度。 |
 | 手动上传或修改建议 | 先 `notes(get)` 核对 `draft_id` 和 `edit.ticket`，用 `notes(prepare,draft_id,edit_ticket,request={wiki_updates})` 更新原有待确认笔记，不另开页面。 |
 | 管理、撤回或恢复 | `notes(action="list")` 查看本人范围。按[投稿流程](./references/upload-transform.md)准备撤回或恢复预览，展示给本人确认。无需管理员回滚。 |
@@ -28,7 +28,7 @@ description: >-
 
 ## 视图与权限
 
-初始化和筛选时必须先打开本机选稿。其他任务仅当成员要看界面时导航。Codex 先查当前标签页是否提供 `show_colib`。可用时只调一次，例如 `show_colib(view="raw",target="已核对的 raw 路径")`、`show_colib(view="library",query="讲义")`、`show_colib(view="bounties",bounty_id="Q-012")`、`show_colib(view="pixel",focus_slug="electric-potential")`。若页面正在编辑或确认，保留原状。没有标签页或工具时按下表打开。查库和报告回执默认保持当前视图。选稿或反馈任务已打开时让它自动刷新。准备了待确认笔记时展示同一份预览，不在聊天里重复粘贴长文。
+初始化和筛选时在看板显示本机选稿，优先 `show_colib(view="notebook",batch=…)`。无可用页面时只调用本机 `colib_local.dashboard(view="notebook",batch=…)` 或兼容入口 `colib_local.open_board(batch=…)`。勿传给远程看板。其他任务仅当成员要看界面时导航。Codex 先查当前标签页是否提供 `show_colib`。可用时只调一次，例如 `show_colib(view="raw",target="已核对的 raw 路径")`、`show_colib(view="library",query="讲义")`、`show_colib(view="bounties",bounty_id="Q-012")`、`show_colib(view="pixel",focus_slug="electric-potential")`。若页面正在编辑或确认，保留原状。没有标签页或工具时按下表打开。查库和报告回执默认保持当前视图。选稿或反馈任务已打开时让它自动刷新。准备了待确认笔记时展示同一份预览，不在聊天里重复粘贴长文。
 
 | 需要看到的内容 | 调用示例 |
 | --- | --- |

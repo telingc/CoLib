@@ -32,10 +32,10 @@ cargo build --release --locked
 
 复现 v0.7.5 正式构建时使用 `v0.7.5+layout.1` 标签。它包含全屏分栏修复，保留服务和本机组件的版本号 `0.7.5`。早期的 `v0.7.5` 标签仅用于首轮构建。
 
-升级到 v0.7.5 前，另存一份已验证的 v0.7.4 可执行文件。下面的命令在临时目录模拟成员、设备、邀请、笔记、撤回和回退期间的新增投稿，最后检查数据库及 Git。不要使用正式数据运行。
+升级到 v0.7.6 前，另存一份已验证的 v0.7.5 可执行文件。下面的命令在临时目录模拟成员、设备、邀请、笔记、撤回和回退期间的新增投稿，最后检查数据库及 Git。不要使用正式数据运行。
 
 ```powershell
-python -B tests/upgrade.py --previous C:\staging\colib-0.7.4.exe --current target\release\colib.exe
+python -B tests/upgrade.py --previous C:\staging\colib-0.7.5.exe --current target\release\colib.exe
 ```
 
 选稿测试使用虚构原文、回环服务和临时成员。真实验收需本人授权，在本机设置 `COLIB_READONLY_PROFILE` 和 `COLIB_READONLY_REFERENCE` 指向本机映射和先前的筛选参考。测试在临时状态目录使用虚构账号、不可连接的地址和 `--offline`，只为存疑项回放历史判断。核对原文哈希和不重复筛选，不截图、不同步、不发布。
@@ -75,6 +75,10 @@ Mac 安装器和 Windows 使用同一份已签名的 `client.zip` 和 `release.j
 3. 保留上一版二进制和安装包。暂停服务，按 [数据备份与恢复](SELF-HOST.md) 同步保存 SQLite、Git 资料库、PDF 原件与配置。将三件套放进 `$COLIB_DATA_DIR/client-release/`，两件套放进 `$COLIB_DATA_DIR/mac-release/`。切换二进制后重启。缺包或校验不匹配时相应平台回退到通用 ZIP。
 4. 核对公开 HTTPS 站点的 `/health`、`/join`、`/install/CoLib.zip`、`/install/CoLib-Setup.exe`、`/install/CoLib-Setup.pkg`、`/install/release.json` 与 `/install/client.zip`。确认摘要一致、未认证 MCP 被拒绝，保留既有用户和邀请。写入测试只在隔离环境运行。
 5. 如有问题先停止写入，还原二进制和上一组签名文件。v0.6.9 在首次启动时将原账号凭据登记为独立设备，v0.6.8 仅识别原凭据，无法识别后来新增的设备。已被移除的原凭据不能复用。保留当前数据库和新增设备记录，优先发布版本号更高的修正版。不要用旧备份覆盖已有新写入的数据库。v0.7.0 的多轮提交和原稿版本需要对应版本的服务端读取，回退旧程序前要先核对新增的悬赏讨论与修订记录。
+
+### 从 v0.7.6 回退到 v0.7.5
+
+沿用原数据库和选稿格式。暂停写入，确认发布队列及 `note_journal` 均空闲。恢复 `v0.7.5+layout.1` 服务二进制和分发文件，保留现有资料库、设备及选稿进度。检查健康端点、资料库 Git 状态和新旧客户端的看板。旧服务不识别配对头，已升级设备可能暂时看到两套看板入口，优先从本机入口恢复选稿。
 
 ### 从 v0.7.5 回退到 v0.7.4
 

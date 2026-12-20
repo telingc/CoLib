@@ -1,6 +1,6 @@
 [package]
 name = "colib"
-version = "0.7.5"
+version = "0.7.6"
 edition = "2021"
 description = "Collaborative Librarian: Zero-cloud-AI Markdown + Git team knowledge base with pure-logic SQLite graph engine, Remote MCP, and on-demand reader"
 

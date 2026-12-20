@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createRoot } from "react-dom/client";
+
 import { ArrowDownToLine, Check, CircleHelp, FileText, Laptop, PencilLine } from "lucide-react";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { Button } from "@/components/ui/button";
@@ -12,15 +12,15 @@ import {
   saveMarkdown,
   sourcePattern,
 } from "./local";
-import "./review.css";
-
-const initial = initialReview();
-const theme = matchMedia("(prefers-color-scheme: dark)");
-const applyTheme = () => document.documentElement.classList.toggle("dark", theme.matches);
-applyTheme();
-theme.addEventListener("change", applyTheme);
-
-function ReviewApp() {
+export function ReviewApp() {
+  const [initial] = useState(initialReview);
+  useEffect(() => {
+    const theme = matchMedia("(prefers-color-scheme: dark)");
+    const applyTheme = () => document.documentElement.classList.toggle("dark", theme.matches);
+    applyTheme();
+    theme.addEventListener("change", applyTheme);
+    return () => theme.removeEventListener("change", applyTheme);
+  }, []);
   const [draft, setDraft] = useState(initial.draft);
   const [name, setName] = useState(initial.name);
   const [sources, setSources] = useState(initial.sources);
@@ -292,4 +292,3 @@ function ReviewApp() {
     </main>
   );
 }
-createRoot(document.getElementById("root")!).render(<ReviewApp />);

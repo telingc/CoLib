@@ -1,8 +1,4 @@
-// The signed kit has to fit the 2 Mi UTF-16 limit of already-installed
-// Windows launchers. The Python MCP resource decodes static bytes before
-// serving them, so no script loader or file/network origin is needed.
-import { readFileSync, writeFileSync } from "node:fs";
-import { gzipSync } from "node:zlib";
+import { writeFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -15,8 +11,6 @@ import {
   MessagesSquare,
 } from "lucide-react";
 
-const html = readFileSync("../target/workbench/workbench.html");
-writeFileSync("dist/workbench.gz.b64", gzipSync(html, { level: 9 }).toString("base64"));
 const icons = {
   server: BookOpen,
   read: BookOpenText,

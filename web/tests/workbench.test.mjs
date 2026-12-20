@@ -186,6 +186,58 @@ test("An empty shortlist closes locally and skipped notes remain recoverable", a
   await noOverflow(host);
 });
 
+test("Initialization uses one dashboard, retains local selection and protects the editor", async (t) => {
+  const { dir, state } = sandbox(t);
+  const lab = await laboratory();
+  t.after(lab.cleanup);
+  const token = lab.identity("conway");
+  await lab.start();
+  writeFileSync(join(state, "credentials.json"), JSON.stringify({ member_id: "conway", token, url: lab.host }));
+  const root = join(dir, "Notes");
+  mkdirSync(root);
+  writeFileSync(join(root, "Orbit.md"), "# 轨道\n\n我发现面积速度不随时间改变，为什么？");
+  const { batch } = scan(root, state);
+  const c = await client(t, state, batch, false);
+  const home = await c.tool("dashboard", { view: "overview" });
+  assert(home._meta.local_board && !home._meta.secret);
+  const host = await workspace(t, null, c.tool, {
+    host: { html: c.html, toolResult: home, scriptOnly: true, webmcp: true },
+    viewport: { width: 360, height: 728 },
+  });
+  const { page, embedded, button, frame, show, ui } = host;
+  page.setDefaultTimeout(8500);
+  await button("我的笔记").waitFor();
+  const original = await embedded.title();
+  assert.equal(original, "CoLib · 看板");
+  assert.equal((await show({ view: "notebook", batch })).isError, false);
+  const choice = frame.locator(".wb-row input[type=checkbox]").first();
+  await choice.waitFor();
+  const checked = await choice.isChecked();
+  await choice.click();
+  await button("返回").click();
+  await button("我的笔记").click();
+  assert.equal(await embedded.title(), original);
+  await choice.waitFor();
+  assert.equal(await choice.isChecked(), !checked);
+  await button("上传笔记").click();
+  const input = frame.locator("textarea.nb-textarea");
+  await input.fill("仍未保存的本机输入");
+  await button("返回").click();
+  await button("继续编辑").click();
+  assert.equal(await input.inputValue(), "仍未保存的本机输入");
+  assert.equal((await show({ view:"notebook", batch })).isError, true);
+  await page.keyboard.press("Escape");
+  await button("确认放弃").click();
+  await button("返回").click();
+  await button("我的笔记").waitFor();
+  assert.equal(page.frames().length, 2);
+  assert(!JSON.stringify(ui).includes("面积速度"));
+  assert(!JSON.stringify(ui).includes(batch));
+  assert(!host.calls.some(({ name, arguments: args }) =>
+    name !== "app_local" && (args.batch || args.secret || args.action === "prepare")));
+});
+
+
 const script =
   process.env.COLIB_TEST_WORKBENCH ??
   fileURLToPath(new URL("../../src/client/workbench.py", import.meta.url));
@@ -221,7 +273,7 @@ function scan(root, state) {
 async function client(t, state, id, offline = true) {
   const child = spawn(
     py,
-    ["-I", "-B", script, "stdio", "--state-dir", state, ...(offline ? ["--offline"] : [])],
+    ["-I", "-B", script, "stdio", "--board", "--state-dir", state, ...(offline ? ["--offline"] : [])],
     { windowsHide: true },
   );
   let serial = 0;
@@ -254,7 +306,7 @@ async function client(t, state, id, offline = true) {
   await rpc("initialize", { protocolVersion: "2025-11-25" });
   const list = (await rpc("tools/list")).tools;
   {
-    for (const name of ["workbench", "organize"]) {
+    for (const name of ["dashboard", "organize"]) {
       const icons = list.find((t) => t.name === name).icons;
       assert.deepEqual(
         icons.map((i) => i.theme),
@@ -263,16 +315,20 @@ async function client(t, state, id, offline = true) {
       assert.notEqual(icons[0].src, icons[1].src);
       const svg = Buffer.from(icons[0].src.split(",")[1], "base64").toString();
       assert(svg.includes("lucide-book-open") && svg.includes('fill="none"'));
-      assert(svg.includes(name === "workbench" ? "#797B7D" : "#8E8F90"));
+      assert(svg.includes(name === "dashboard" ? "#797B7D" : "#8E8F90"));
     }
   }
   assert.equal(list.find((t) => t.name === "app_local")._meta.ui.visibility[0], "app");
-  const uri = list.find((t) => t.name === "workbench")._meta.ui.resourceUri;
+  const uri = list.find((t) => t.name === "dashboard")._meta.ui.resourceUri;
   const resource = (await rpc("resources/list")).resources.find((r) => r.uri === uri);
-  assert.deepEqual(resource.icons, list.find((t) => t.name === "workbench").icons);
+  assert.deepEqual(resource.icons, list.find((t) => t.name === "dashboard").icons);
   const html = (await rpc("resources/read", { uri })).contents[0].text;
   assert(html.includes('rel="icon"'));
-  const toolResult = await tool("workbench", { batch: id });
+  assert.equal(list.some((t) => t.name === "workbench"), false);
+  assert.equal(list.filter((t) => t._meta?.["openai/ui"]?.entrypoints).length, 2);
+  assert(uri.endsWith("/panel.html"));
+  assert.equal(html, readFileSync(new URL("../dist/panel.html", import.meta.url), "utf8"));
+  const toolResult = await tool("dashboard", { view: "notebook", batch: id });
   assert(!toolResult.isError);
   assert(!JSON.stringify(toolResult.structuredContent).includes("secret"));
   assert((await tool("app_local", { batch: id, action: "list" })).isError);

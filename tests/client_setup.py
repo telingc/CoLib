@@ -367,11 +367,18 @@ class Setup(unittest.TestCase):
         rpc = subprocess.run([command, *argv, "--offline"],input=listing.encode(), env=self.env,
                              cwd=self.home,capture_output=True,check=True, timeout=12)
         entries = json.loads(rpc.stdout)["result"]["tools"]
-        self.assertEqual([t["name"] for t in entries],["workbench","organize","app_local"])
+        self.assertIn('--board', argv)
+        self.assertIn('X-CoLib-Board = "local"', saved)
+        self.assertTrue({"dashboard","explore","organize","app_local"} <= {t["name"] for t in entries})
+        self.assertNotIn("workbench", [t["name"] for t in entries])
+        self.assertEqual([t["name"] for t in entries if "openai/ui" in t.get("_meta", {})],
+                         ["dashboard", "explore"])
         self.assertNotIn(FAKE.encode(), rpc.stdout+rpc.stderr)
         self.assertIn("lucide-book-open", (self.home/".codex/skills/colib-librarian/assets/tool-dark.svg").read_text("utf8"))
         config = json.loads((self.home/".gemini/config/plugins/colib/mcp_config.json").read_text("utf8"))
         gemini = config["mcpServers"]["colib_local"]
+        self.assertEqual(config["mcpServers"]["colib"]["headers"]["X-CoLib-Board"], "local")
+        self.assertIn("--board", gemini["args"])
         self.assertTrue(Path(gemini["args"][-1]).samefile(self.state))
         self.assertTrue(Path(gemini["args"][2]).samefile(self.home / ".gemini/config/plugins/colib" / local_script))
         self.assertNotIn(FAKE, json.dumps(gemini))
@@ -422,8 +429,25 @@ class Setup(unittest.TestCase):
             self.assertNotIn('url = "old"', result)
             self.assertEqual(result.count(FAKE), 1)
             self.assertNotIn(b"\n", self.config.read_bytes().replace(b"\r\n", b""))
+            self.assertNotIn("X-CoLib-Board", result)
+            self.assertNotIn("--board", result)
             self.install(win, with_creds=False)
             self.assertEqual(result, self.config.read_text("utf8"))
+
+    def test_updates_only_pair_the_managed_companion(self):
+        for win in ([False, True] if os.name == "nt" else [False]):
+            self.config.write_text(self.old, encoding="utf8")
+            self.install(win)
+            saved = self.config.read_text("utf8")
+            legacy = saved.replace('"--board", ', '').replace('"--board",', '').replace('X-CoLib-Board = "local"\n', '')
+            self.assertNotIn("--board", legacy)
+            self.config.write_text(legacy, encoding="utf8")
+            self.install(win, with_creds=False)
+            self.assertEqual(self.config.read_text("utf8"), saved)
+            custom = legacy.replace('tool_timeout_sec = 100', 'tool_timeout_sec = 85')
+            self.config.write_text(custom, encoding="utf8")
+            self.install(win, with_creds=False)
+            self.assertEqual(self.config.read_text("utf8"), custom)
 
     def test_ambiguous_duplicate_tables_leave_original_untouched(self):
         broken = self.old + '\n[mcp_servers.colib]\nurl = "second"\n'

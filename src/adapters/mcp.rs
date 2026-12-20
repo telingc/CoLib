@@ -19,7 +19,7 @@ const LEGACY_PANEL_URI: &str = "ui://colib/panel.html";
 // Discovery always advertises PANEL_URI, never these compatibility aliases.
 const PANEL_RELEASES: &[&str] = &[
     "0.5.0", "0.5.1", "0.6.0", "0.6.1", "0.6.2", "0.6.3", "0.6.4", "0.6.5", "0.6.6", "0.6.7",
-    "0.6.8", "0.6.9", "0.7.0", "0.7.1", "0.7.2", "0.7.3", "0.7.4", "0.7.5",
+    "0.6.8", "0.6.9", "0.7.0", "0.7.1", "0.7.2", "0.7.3", "0.7.4", "0.7.5", "0.7.6",
 ];
 
 // Embedded, theme-specific artwork works even with network access disabled.

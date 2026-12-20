@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import {
   ArrowUpRight,
   CalendarDays,
@@ -160,9 +168,59 @@ function optimistic(batch: Batch, pending: Map<string, Change>): Batch {
     }),
   };
 }
-type Props = { call: Call; viewer: string; offline: boolean; ask: (text: string) => void };
+export interface LocalSession {
+  batch: string;
+  secret: string;
+  viewer: string;
+  offline: boolean;
+}
 
-export function Workbench({ call, viewer, offline, ask }: Props) {
+// Keep the capability in this tab's memory. It never becomes part of the
+// shared dashboard, model context, query string or localStorage.
+export function sessionFrom(meta: unknown, viewer?: string): LocalSession | undefined {
+  const s = meta as LocalSession | undefined;
+  if (
+    s &&
+    typeof s.viewer === "string" &&
+    (!viewer || viewer === s.viewer) &&
+    typeof s.offline === "boolean" &&
+    /^[a-f0-9]{32}$/.test(s.batch) &&
+    /^[a-f0-9]{32}$/.test(s.secret)
+  )
+    return { viewer: s.viewer, offline: s.offline, batch: s.batch, secret: s.secret };
+}
+
+type Props = ComponentProps<typeof NotebookView> & { session?: LocalSession };
+
+export function Notebook({ session, ...props }: Props) {
+  return session && session.viewer === props.viewer && props.app ? (
+    <LocalSelection {...props} session={session} app={props.app} />
+  ) : (
+    <NotebookView {...props} />
+  );
+}
+
+function LocalSelection({
+  session,
+  app,
+  ...props
+}: Props & { session: LocalSession; app: NonNullable<Props["app"]> }) {
+  const { viewer, ask, goHome, initial } = props;
+  const { offline, batch: key, secret } = session;
+  const call: Call = useCallback(
+    async <T,>(args: Record<string, unknown>) => {
+      const res = await app.callServerTool(
+        { name: "app_local", arguments: { ...args, batch: key, secret } },
+        { timeout: args.action === "review" ? 95000 : 24000 },
+      );
+      if (res.isError || !res._meta) {
+        const reason = res.content?.[0];
+        throw new Error(reason?.type === "text" ? reason.text : "本机选稿连接已断开，请重新打开。");
+      }
+      return res._meta as T;
+    },
+    [app, key, secret],
+  );
   const [batch, setBatch] = useState<Batch>();
   const latest = useRef<Batch | undefined>(undefined);
   const [detail, setDetail] = useState<string>();
@@ -179,8 +237,10 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState("");
   const [connection, setConnection] = useState("");
-  const [mine, setMine] = useState(true);
   const [slots, setSlots] = useState<number>();
+  const [mine, setMine] = useState(
+    !(initial?.draft_id || initial?.target || initial?.pending || initial?.edit),
+  );
   const [checking, setChecking] = useState(false);
   const [resumeScreening, setResumeScreening] = useState(false);
   const reviewedClock = useRef<number | undefined>(undefined);
@@ -232,7 +292,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
   const todo = rows.filter((r) => selectable(r) && !r.ranked && !r.ignored).length;
   const screening = todo > 0;
   useEffect(() => {
-    if (!mine && !tracking && !screening) return;
+    if (batch && !mine && !tracking && !screening) return;
     let active = true;
     let timer = 0;
     // Re-evaluate the timer as soon as a queue starts. The worker reports
@@ -267,8 +327,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", run);
     };
-  }, [sync, mine, tracking, screening]);
-  // The same private review component is used by both MCP entry points.
+  }, [sync, mine, tracking, screening, !!batch]);
   const localReview: Call = useCallback(
     async <T,>(review: Record<string, unknown>) => {
       const out = await call<T & { viewer_id: string; clock?: { rev: number } }>({
@@ -286,8 +345,10 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
     [call, viewer],
   );
 
+  // app_sync already carries this clock. Poll separately only on older hosts.
+  const liveClock = props.privateRev !== undefined;
   useEffect(() => {
-    if (offline) return;
+    if (offline || liveClock) return;
     let active = true,
       checking = false;
     const check = async () => {
@@ -310,7 +371,7 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", check);
     };
-  }, [offline, localReview]);
+  }, [offline, liveClock, localReview]);
 
   async function update(args: Record<string, unknown>, done?: (result: Batch) => void) {
     if (running.current || writing.current || !batch) return;
@@ -397,9 +458,14 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
       <div className="wb-wait">
         {connection || "正在读取本机选稿…"}
         {connection && (
-          <Button size="sm" variant="outline" onClick={() => void sync()}>
-            重新读取
-          </Button>
+          <>
+            <Button size="sm" variant="outline" onClick={() => void sync()}>
+              重新读取
+            </Button>
+            <Button size="sm" variant="ghost" onClick={goHome}>
+              返回看板
+            </Button>
+          </>
         )}
       </div>
     );
@@ -810,20 +876,17 @@ export function Workbench({ call, viewer, offline, ask }: Props) {
   );
   return (
     <NotebookView
-      viewer={viewer}
+      {...props}
       localReview={localReview}
-      privateRev={revision}
-      followAgent={false}
-      toggleFollow={() => {}}
-      goHome={() => setMine(true)}
+      privateRev={revision + (props.privateRev ?? 0)}
       refresh={() => {
+        props.refresh();
         setProblem("");
         refresh((v) => v + 1);
         void sync(true);
       }}
-      ask={ask}
-      onPage={(slug) => ask("请在 CoLib 看板打开 Wiki " + slug)}
       local={{
+        busy: busy || saving || checking,
         visible: mine,
         offline,
         skipped: current === "skip",

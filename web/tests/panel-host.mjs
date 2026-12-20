@@ -103,7 +103,7 @@ export async function workspace(t, initial, tool, options = {}) {
     return send({
       id,
       result:
-        payload?.isError || payload?._meta ? payload : { content: [], structuredContent: payload },
+        payload?.isError || payload?._meta || (Array.isArray(payload?.content) && payload.structuredContent) ? payload : { content: [], structuredContent: payload },
     });
   });
   await page.goto(origin);

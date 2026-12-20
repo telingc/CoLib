@@ -2,7 +2,7 @@ import Foundation
 
 // Preserve unrelated tables and user-specified timeouts. Refuse ambiguous
 // inline transports rather than write a second connection with the same name.
-func mergeTOML(_ input: String, origin: String, token: String, version: String) throws -> String {
+func mergeTOML(_ input: String, origin: String, token: String, version: String, paired: Bool = false) throws -> String {
     let eol = input.contains("\r\n") ? "\r\n" : "\n"
     let text = input.replacingOccurrences(of: "\r\n", with: "\n")
     let endpoint = "url = \"\(origin)/mcp\""
@@ -11,7 +11,7 @@ func mergeTOML(_ input: String, origin: String, token: String, version: String) 
     X-CoLib-Client = "Codex"
     X-CoLib-Platform = "macOS"
     X-CoLib-Version = "\(version)"
-    """
+    """ + (paired ? "\nX-CoLib-Board = \"local\"" : "")
     var seen = Set<String>()
     var current = ""
     var rows = [String]()
@@ -50,7 +50,7 @@ func mergeTOML(_ input: String, origin: String, token: String, version: String) 
                           && !field.hasPrefix("http_headers.") && !field.hasPrefix("env_http_headers."), manual)
             }
             if current == "[mcp_servers.colib.http_headers]" &&
-                ["authorization", "x-colib-client", "x-colib-platform", "x-colib-version"].contains(field) {
+                ["authorization", "x-colib-client", "x-colib-platform", "x-colib-version", "x-colib-board"].contains(field) {
                 continue
             }
         }
@@ -155,7 +155,7 @@ struct Profile {
             .first { files.isExecutableFile(atPath: $0) }
         func localArgs(_ base: URL) -> [String] {
             ["-I", "-B", base.appendingPathComponent("skills/colib-librarian/scripts/workbench.py").path,
-             "stdio", "--state-dir", state.path]
+             "stdio", "--board", "--state-dir", state.path]
         }
         if client != "Antigravity" {
             let config = codex.appendingPathComponent("config.toml")
@@ -167,19 +167,30 @@ struct Profile {
             let oldSkill = files.fileExists(atPath: codex.appendingPathComponent("skills/colib-librarian/SKILL.md").path)
             plugin = oldPlugin || (cli != nil && !oldSkill)
             try check(!plugin || cli != nil && !oldSkill, "请检查 Codex 插件和独立 Skill，避免重复安装。")
-            var merged = try mergeTOML(current, origin: server.origin, token: token, version: version)
-            if let python = python, !merged.contains("colib_local"),
-               merged.range(of: #"(?ms)^\[mcp_servers\.colib\][^\[]*?(?:enabled\s*=\s*false|disabled_tools\s*=)"#,
-                            options: .regularExpression) == nil {
+            var paired = false
+            if let python = python {
                 let base = plugin ? state.appendingPathComponent("marketplace/plugins/colib") : codex
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.withoutEscapingSlashes]
                 let command = String(decoding: try encoder.encode(python), as: UTF8.self)
                 let args = String(decoding: try encoder.encode(localArgs(base)), as: UTF8.self)
-                let eol = merged.contains("\r\n") ? "\r\n" : "\n"
-                merged += ["", "[mcp_servers.colib_local]", "command = " + command,
-                           "args = " + args, "tool_timeout_sec = 100", ""].joined(separator: eol)
+                let eol = current.contains("\r\n") ? "\r\n" : "\n"
+                let block = ["[mcp_servers.colib_local]", "command = " + command,
+                             "args = " + args, "tool_timeout_sec = 100"].joined(separator: eol)
+                let previous = block.replacingOccurrences(of: "\"--board\",", with: "")
+                let policy = #"(?ms)^\s*\[\s*mcp_servers\s*\.\s*["']?colib(?:_local)?["']?\s*\][^\[]*?(?:enabled\s*=\s*false|(?:disabled|enabled)_tools\s*=)"#
+                if current.range(of: policy, options: .regularExpression) != nil {
+                    current = current.replacingOccurrences(of: block, with: previous)
+                } else if !current.contains("colib_local") {
+                    current += eol + block + eol
+                    paired = true
+                } else if current.contains(previous) || current.contains(block) {
+                    current = current.replacingOccurrences(of: previous, with: block)
+                    paired = true
+                }
             }
+            let merged = try mergeTOML(current, origin: server.origin, token: token,
+                                       version: version, paired: paired)
             changes[config] = Data(merged.utf8)
             if plugin {
                 let market = state.appendingPathComponent("marketplace")
@@ -193,9 +204,10 @@ struct Profile {
             }
         }
         if client != "Codex" {
-            let auth: Object = ["url": server.origin + "/mcp", "headers": [
-                "Authorization": "Bearer " + token, "X-CoLib-Client": "Antigravity",
-                "X-CoLib-Platform": "macOS", "X-CoLib-Version": version]]
+            var headers = ["Authorization": "Bearer " + token, "X-CoLib-Client": "Antigravity",
+                           "X-CoLib-Platform": "macOS", "X-CoLib-Version": version]
+            if python != nil { headers["X-CoLib-Board"] = "local" }
+            let auth: Object = ["url": server.origin + "/mcp", "headers": headers]
             changes[gemini.appendingPathComponent("plugin.json")] = try manifest("antigravity")
             changes[gemini.appendingPathComponent("assets/logo.svg")] = Data(logo.utf8)
             changes[gemini.appendingPathComponent("rules/AGENTS.md")] = Data(rules.utf8)

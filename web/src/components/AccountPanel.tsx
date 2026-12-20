@@ -8,7 +8,8 @@ import {
   ChevronRight,
   CircleUserRound,
   Clock3,
-  Route,
+  History,
+  NotebookPen,
   Laptop,
   Monitor,
   Pencil,
@@ -26,19 +27,16 @@ import type { BoardSync } from "./useBoardSync";
 
 import { version as release } from "../../package.json";
 const highlights = [
+  [BookOpen, "一个看板就够了", "初始化后，在看板的「我的笔记」里选稿。选完可以直接返回看板。"],
   [
-    Laptop,
-    "「本机」按需出现",
-    "日常只看待确认和已发布。在笔记目录说「初始化 CoLib」即可打开本机选稿。",
+    NotebookPen,
+    "放心返回，随时续写",
+    "上传时点左上角返回。看到「已暂存」后，7 天内可以在本机继续输入。",
   ],
-  [
-    BookOpen,
-    "整理完成后核对",
-    "选稿页空闲时会转到待确认。正在读的原稿会留在原处，暂停或失败的任务也能找回。",
-  ],
-  [Route, "探索地图的道路更清晰", "重叠的长路共用山口，点选建筑只高亮直接关联的笔记。"],
+  [History, "回顾每次更新", "点下方的「往期版本」查看变化。以后也能从「我的设备」打开更新日志。"],
 ] as const;
 const history = [
+  ["0.7.5", "有候选笔记时显示「本机」，整理后可直接核对。探索地图的长路共用山口。"],
   ["0.7.4", "合并「我的笔记」。服务器接收批量发布后可以关页，手动输入支持本机恢复。"],
   ["0.7.3", "本机选稿支持滑动、连选和改日期。所有新笔记都要先核对 Wiki。"],
   ["0.7.2", "支持本机选稿、增量初始化和在看板向 Agent 反馈修改意见。"],
@@ -115,6 +113,7 @@ export function AccountPanel({
   const [waiting, setWaiting] = useState(0);
   const [busy, setBusy] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const [past, setPast] = useState(false);
   const generation = useRef(0);
   const seen = useRef("");
   const status = sync.release;
@@ -140,6 +139,7 @@ export function AccountPanel({
   const go = useCallback((to?: View) => {
     generation.current++;
     setWaiting(0);
+    setPast(false);
     setBusy(false);
     setError("");
     setMessage("");
@@ -259,14 +259,19 @@ export function AccountPanel({
     if (!el.open) el.showModal();
     el.scrollTop = 0;
     (el.querySelector("input") ?? el.querySelector("h2"))?.focus({ preventScroll: true });
-  }, [view]);
+  }, [view, past]);
   const isNews = view === "news";
+  const updates = isNews || view === "history";
   const code = value.toUpperCase().replace(/[\s-]/g, "");
-  const headline = isNews
-    ? (status?.unseen ? "CoLib 看板已更新至 v" : "本机插件已更新至 v") + release
-    : view
-      ? titles[view]
-      : "";
+  const headline = past
+    ? "往期版本"
+    : isNews
+      ? (status?.unseen ? "CoLib 看板已更新至 v" : "本机插件已更新至 v") + release
+      : view === "history"
+        ? "更新日志 · v" + release
+        : view
+          ? titles[view]
+          : "";
   return (
     <>
       <Button
@@ -288,18 +293,35 @@ export function AccountPanel({
           aria-labelledby="account-title"
           onCancel={(e) => {
             e.preventDefault();
-            close();
+            if (past) setPast(false);
+            else close();
           }}
           onClick={(e) => {
             if (e.target === e.currentTarget) close();
           }}
         >
-          <section className="space-y-4 p-4 sm:p-5">
+          <section
+            className={
+              updates ? "release-sheet flex flex-col gap-4 p-4 sm:p-5" : "space-y-4 p-4 sm:p-5"
+            }
+          >
             <header className="flex items-center gap-2">
-              {!isNews && view !== "devices" && (
-                <Button size="icon-xs" variant="ghost" aria-label="返回设备列表" onClick={list}>
+              {past ? (
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="返回本次更新"
+                  onClick={() => setPast(false)}
+                >
                   <ArrowLeft />
                 </Button>
+              ) : (
+                !isNews &&
+                view !== "devices" && (
+                  <Button size="icon-xs" variant="ghost" aria-label="返回设备列表" onClick={list}>
+                    <ArrowLeft />
+                  </Button>
+                )
               )}
               <h2
                 className="flex-1 text-base font-semibold tracking-tight outline-none"
@@ -531,50 +553,61 @@ export function AccountPanel({
                 run={run}
               />
             )}
-            {(isNews || view === "history") && (
-              <>
-                {view === "history" && <Badge variant="secondary">v{release}</Badge>}
-                <ul className="space-y-4">
-                  {highlights.map(([Icon, title, desc]) => (
-                    <li key={title} className="flex items-start gap-3">
-                      <div className="rounded-lg border bg-muted/40 p-2">
-                        <Icon className="size-4" strokeWidth={1.7} />
-                      </div>
-                      <div>
-                        <strong className="text-sm font-medium">{title}</strong>
-                        <p className="mt-0.5 text-[13px] leading-relaxed text-muted-foreground">
-                          {desc}
-                        </p>
-                      </div>
+            {updates &&
+              (past ? (
+                <ol
+                  key="timeline"
+                  className="release-content pl-2"
+                  aria-label="版本时间线"
+                  tabIndex={0}
+                >
+                  {history.map(([version, description]) => (
+                    <li
+                      className="relative border-l pr-2 pb-4 pl-4 last:border-transparent last:pb-0"
+                      key={version}
+                    >
+                      <span className="absolute top-1.5 -left-[4.5px] size-2 rounded-full border border-muted-foreground bg-popover" />
+                      <strong className="text-sm font-medium tabular-nums">v{version}</strong>
+                      <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
+                        {description}
+                      </p>
                     </li>
                   ))}
-                </ul>
-                {isNews && sync.update && (
-                  <p className="rounded-lg bg-muted/60 p-2 text-xs leading-relaxed">
-                    本机插件仍可更新。若已更新，请重启客户端。
-                  </p>
-                )}
-                <details open={!isNews} className="space-y-2">
-                  <summary className="cursor-pointer text-sm text-muted-foreground">
-                    往期版本
-                  </summary>
-                  {history.map(([v, text]) => (
-                    <div className="border-t pt-3" key={v}>
-                      <strong className="text-sm">v{v}</strong>
-                      <p className="mt-1 text-[13px] text-muted-foreground">{text}</p>
-                    </div>
-                  ))}
-                </details>
-                {isNews && (
-                  <div className="flex justify-end border-t pt-4">
-                    <Button size="sm" onClick={close}>
-                      <Check />
-                      知道了
-                    </Button>
+                </ol>
+              ) : (
+                <>
+                  <div key="latest" className="release-content space-y-4" tabIndex={0}>
+                    <ul className="space-y-4">
+                      {highlights.map(([Icon, title, desc]) => (
+                        <li key={title} className="flex items-start gap-3">
+                          <div className="rounded-lg border bg-muted/40 p-2">
+                            <Icon className="size-4" strokeWidth={1.7} />
+                          </div>
+                          <div>
+                            <strong className="text-sm font-medium">{title}</strong>
+                            <p className="mt-0.5 text-[13px] leading-relaxed text-muted-foreground">
+                              {desc}
+                            </p>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                    {isNews && sync.update && (
+                      <p className="rounded-lg bg-muted/60 p-2 text-xs leading-relaxed">
+                        本机插件仍可更新。若已更新，请重启客户端。
+                      </p>
+                    )}
                   </div>
-                )}
-              </>
-            )}
+                  <footer className="flex items-center justify-between gap-2 border-t pt-3">
+                    <Button size="sm" variant="ghost" onClick={() => setPast(true)}>
+                      <History /> 往期版本
+                    </Button>
+                    <Button size="sm" onClick={close}>
+                      <Check /> 知道了
+                    </Button>
+                  </footer>
+                </>
+              ))}
             {message && (
               <p role="status" className="text-sm text-muted-foreground">
                 {message}

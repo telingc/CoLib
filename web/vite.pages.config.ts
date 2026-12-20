@@ -1,3 +1,4 @@
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "path";
 import { gzipSync } from "node:zlib";
 import react from "@vitejs/plugin-react";
@@ -19,7 +20,18 @@ function compactReview(): Plugin {
         this.error("Expected a single inline review module");
       }
       const module = scripts[0];
-      const packed = gzipSync(module.code, { level: 9 }).toString("base64");
+      // The dashboard and the local handwriting reader share React, Markdown
+      // and PDF.js. Ship the exact static module once, with two isolated shells.
+      // Only the blank, signed template is used to reassemble the MCP resource.
+      const html = readFileSync("dist/panel.html", "utf8");
+      const tag = /<script type="module"[^>]*>/.exec(html);
+      const end = html.lastIndexOf("</script>");
+      if (!tag || end <= tag.index || html.includes("<!--COLIB_MODULE-->"))
+        this.error("Rebuild the single-file dashboard before the reader");
+      const start = tag.index + tag[0].length;
+      const shell = html.slice(0, start) + "<!--COLIB_MODULE-->" + html.slice(end);
+      writeFileSync("dist/workbench.gz.b64", gzipSync(shell, { level: 9 }).toString("base64"));
+      const packed = gzipSync(html.slice(start, end), { level: 9 }).toString("base64");
       module.code = `(async () => {
         try {
           const data = atob("${packed}");
@@ -49,9 +61,9 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     emptyOutDir: false,
-    outDir: mode === "workbench" ? "../target/workbench" : "dist",
+    outDir: "dist",
     rollupOptions: {
-      input: path.resolve(__dirname, mode === "workbench" ? "workbench.html" : mode === "review" ? "review.html" : "pages.html"),
+      input: path.resolve(__dirname, mode === "review" ? "review.html" : "pages.html"),
     },
   },
 }));

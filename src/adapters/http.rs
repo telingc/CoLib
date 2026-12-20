@@ -138,6 +138,27 @@ fn attach_session_header(resp: &mut Response, headers: &HeaderMap, member_id: &s
     }
 }
 
+// Paired clients expose the dashboard from their local MCP transport so the
+// same tab can read the private selection ledger. Keep HTTP calls and resource
+// reads working for already-open tabs and clients without that companion.
+fn use_local_board(reply: &mut Value) {
+    if let Some(batch) = reply.as_array_mut() {
+        batch.iter_mut().for_each(use_local_board);
+        return;
+    }
+    if let Some(result) = reply.get_mut("result").and_then(Value::as_object_mut) {
+        if let Some(tools) = result.get_mut("tools").and_then(Value::as_array_mut) {
+            tools.retain(|tool| {
+                let name = tool["name"].as_str().unwrap_or_default();
+                !matches!(name, "dashboard" | "explore") && !name.starts_with("app_")
+            });
+        }
+        if let Some(resources) = result.get_mut("resources").and_then(Value::as_array_mut) {
+            resources.retain(|item| item["mimeType"] != "text/html;profile=mcp-app");
+        }
+    }
+}
+
 async fn mcp_handler(
     State(service): State<CoreService>,
     headers: HeaderMap,
@@ -168,7 +189,10 @@ async fn mcp_handler(
             attach_session_header(&mut resp, &headers, &member.id);
             resp
         }
-        RpcDispatchOutcome::Response(val) => {
+        RpcDispatchOutcome::Response(mut val) => {
+            if headers.get("x-colib-board").is_some_and(|v| v == "local") {
+                use_local_board(&mut val);
+            }
             let mut resp = (StatusCode::OK, Json(val)).into_response();
             attach_session_header(&mut resp, &headers, &member.id);
             resp

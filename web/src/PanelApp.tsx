@@ -4,7 +4,7 @@ import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextp
 import { ArrowUpCircle, Moon, RotateCcw, Sun, X } from "lucide-react";
 import { Popover } from "radix-ui";
 import { BoardActions } from "@/components/BoardActions";
-import { NotebookView } from "@/components/notebook/NotebookView";
+import { Notebook, sessionFrom, type LocalSession } from "@/components/notebook/Workbench";
 import { TemporaryPicker, candidatesForDisplay } from "@/components/notebook/TemporaryPicker";
 import type { NotebookEntry } from "@/components/notebook/types";
 import type { Notice } from "@/components/useBoardSync";
@@ -206,6 +206,8 @@ export function PanelApp() {
   const [viewSession, setViewSession] = useState(0);
   const [initialQuery, setInitialQuery] = useState<string>();
   const [notebookEntry, setNotebookEntry] = useState<NotebookEntry>();
+  const localBoard = useRef(false);
+  const [localSession, setLocalSession] = useState<LocalSession>();
   const [followAgent, setFollowAgent] = useState(true);
   const [activeMode, setActiveMode] = useState<PanelMode>("overview");
   const [dashData, setDashData] = useState<DashboardData | null>(null);
@@ -317,7 +319,7 @@ export function PanelApp() {
       setReader({ target, preloaded: sc, visit: navigation.current });
       setActiveMode("reader");
     } else {
-      const dd = sc as DashboardData;
+      const dd = { ...EMPTY_DASHBOARD, ...(sc as DashboardData) };
       const collection = dd.mode === "library" || dd.mode === "bounties";
       setActiveBountyId((id) =>
         collection
@@ -378,7 +380,24 @@ export function PanelApp() {
     );
     appRef.current = app;
 
-    app.ontoolinput = () => {
+    let requestedBatch: string | undefined;
+    const accept = (data: unknown, meta?: Record<string, unknown>) => {
+      const viewer = (data as { viewer_id?: string } | undefined)?.viewer_id;
+      const session = sessionFrom(meta, viewer);
+      if (meta?.local_board === true || session) localBoard.current = true;
+      if (session) {
+        setLocalSession(session);
+        // A v0.7.2–5 tab can replay its old batch receipt without a snapshot.
+        if (!viewer) {
+          applyStructuredContent({ ...EMPTY_DASHBOARD, mode: "notebook", viewer_id: session.viewer });
+          return;
+        }
+      }
+      applyStructuredContent(data);
+    };
+    app.ontoolinput = (input) => {
+      const batch = input.arguments?.batch;
+      requestedBatch = typeof batch === "string" && /^[a-f0-9]{32}$/.test(batch) ? batch : undefined;
       if (hasToolResultRef.current) setStatusError(null);
     };
 
@@ -386,9 +405,7 @@ export function PanelApp() {
       if (disposed) return;
       if (document.querySelector("[data-upload-window], [data-notebook-busy], [data-agent-paused]"))
         return;
-      if (result.structuredContent) {
-        applyStructuredContent(result.structuredContent);
-      }
+      accept(result.structuredContent, result._meta);
     };
 
     function applyContext(ctx: NonNullable<ReturnType<App["getHostContext"]>>) {
@@ -444,7 +461,19 @@ export function PanelApp() {
           try {
             const res = await app.callServerTool(entry);
             if (disposed || hasToolResultRef.current) return;
-            if (!res.isError) applyStructuredContent(res.structuredContent);
+            if (res.isError) throw Error();
+            if (requestedBatch && res._meta?.local_board === true) {
+              const local = await app.callServerTool({
+                name: "app_local", arguments: { action: "attach", batch: requestedBatch },
+              });
+              if (disposed || hasToolResultRef.current) return;
+              if (!local.isError && sessionFrom(local._meta)) {
+                accept({ ...(res.structuredContent as DashboardData), mode: "notebook" }, local._meta);
+                return;
+              }
+              flashNotice("未能恢复本机选稿，可在原目录重新初始化。");
+            }
+            accept(res.structuredContent, res._meta);
           } catch {
             // Both a rejected read and an unrelated receipt need a retry.
           }
@@ -463,7 +492,7 @@ export function PanelApp() {
       appRef.current = null;
       void app.close().catch(() => {});
     };
-  }, [applyStructuredContent, connectionAttempt]);
+  }, [applyStructuredContent, connectionAttempt, flashNotice]);
 
   const activeData = dashData ?? EMPTY_DASHBOARD;
 
@@ -539,6 +568,7 @@ export function PanelApp() {
     navigation.current++;
     setOpening(false);
     setStatusNotice(null);
+    setLocalSession(undefined);
     setStatusError(null);
     setHandoff(undefined);
     setReader(null);
@@ -576,7 +606,7 @@ export function PanelApp() {
 
   useEffect(() => {
     const labels = {
-      notebook: "我的笔记",
+      notebook: "看板",
       global: "看板",
       overview: "看板",
       explore: "探索",
@@ -603,6 +633,26 @@ export function PanelApp() {
     )
       return false;
     const { view, target, query, book_slug, page, bounty_id, focus_slug } = dest;
+    if (dest.batch !== undefined) {
+      if (!localBoard.current || !activeData.viewer_id || view !== "notebook" ||
+          target || dest.draft_id || !/^[a-f0-9]{32}$/.test(dest.batch)) return false;
+      const attempt = ++navigation.current;
+      setOpening(true);
+      try {
+        const res = await app.callServerTool({
+          name: "app_local", arguments: { action: "attach", batch: dest.batch },
+        });
+        const session = sessionFrom(res._meta, activeData.viewer_id);
+        if (!session || session.batch !== dest.batch || res.isError || app !== appRef.current ||
+            attempt !== navigation.current || hasOpenEditor() || document.querySelector("[data-agent-paused]"))
+          return false;
+        setLocalSession(session);
+        openNotebook({});
+        return true;
+      } finally {
+        if (attempt === navigation.current) setOpening(false);
+      }
+    }
     if (view === "selection") {
       if (!activeData.viewer_id) return false;
       const candidates = candidatesForDisplay(dest.items);
@@ -1086,10 +1136,10 @@ export function PanelApp() {
     setInitialQuery(undefined);
     const targetHome = homeModeRef.current;
     setActiveMode(targetHome);
-    if (!dashData) {
+    if (!dashData || (localSession && !localSession.offline && !dashData.revision)) {
       void callDashboard({ view: "overview" });
     }
-  }, [dashData, callDashboard, syncFocusRevNow]);
+  }, [dashData, callDashboard, syncFocusRevNow, localSession]);
 
   if (!standalone && !dashData && !reader) {
     return (
@@ -1118,7 +1168,7 @@ export function PanelApp() {
         <UploadDialog app={appRef.current} scope={(epoch??"")+":"+uploadFor} close={() => setUploadFor(null)} />
       )}
       {handoff && <AgentHandoff text={handoff} onDismiss={() => setHandoff(undefined)} />}
-      {live && sync.offline && (
+      {live && sync.offline && activeMode !== "notebook" && (
         <div
           role="status"
           className="fixed bottom-3 left-3 z-40 flex items-center gap-2 rounded-lg border bg-background px-3 py-1 text-xs shadow-md"
@@ -1209,7 +1259,9 @@ export function PanelApp() {
     return (
       <>
         {feedback}
-        <NotebookView
+        <Notebook
+          session={localSession}
+          disconnected={live && sync.offline}
           key={activeData.viewer_id + "-" + viewSession}
           viewer={activeData.viewer_id}
           app={appRef.current}
@@ -1220,7 +1272,7 @@ export function PanelApp() {
           toggleFollow={() => setFollowAgent((v) => !v)}
           goHome={handleBackToHome}
           refresh={sync.refresh}
-          ask={sendUserAction}
+          ask={localSession?.offline ? () => flashNotice("只读验收模式，未发送请求。") : sendUserAction}
           onPage={(slug) => void callDashboard({ view: "note", target: slug, update_focus: false })}
         />
       </>

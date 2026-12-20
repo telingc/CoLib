@@ -155,6 +155,11 @@ test("Saved Codex thread panels and fresh global tabs share the current bundle",
       "0.6.8",
       "0.6.9",
       "0.7.0",
+      "0.7.1",
+      "0.7.2",
+      "0.7.3",
+      "0.7.4",
+      "0.7.5",
     ];
     for (const uri of [
       "ui://colib/panel.html",
@@ -167,6 +172,7 @@ test("Saved Codex thread panels and fresh global tabs share the current bundle",
     }
     browser = await launchBrowser();
     const old = await render(browser, lab.host, rpc, { savedUri: "ui://colib/v0.6.2/panel.html" });
+    await old.button("知道了").click();
     const fresh = await render(browser, lab.host, rpc, { entry: "explore" });
     await fresh.frame.locator(".global-grid").waitFor();
     await old.button("刷新看板").click();
@@ -220,6 +226,9 @@ test(
       });
       browser = await launchBrowser();
       const student = await render(browser, lab.host, peer);
+      // A new account gets the release dialog after its initial sync.
+      // Complete that interaction instead of racing the idle timer.
+      await student.button("知道了").click();
       const prompt = await browser.newPage();
       await prompt.setContent("<h1>Sample lecture</h1><p>The gradient is zero.</p>");
       const pdf = await prompt.pdf({ width: "480px", height: "680px" });
@@ -325,6 +334,7 @@ test(
       );
       assert.equal((await call(peer, "notifications")).unread, 0);
       const author = await render(browser, lab.host, owner);
+      await author.button("知道了").click();
       await author.button("我的通知，2 条未读").click();
       await author.frame.getByText(/提交了方案/).click();
       await author.button("请求补充").click();

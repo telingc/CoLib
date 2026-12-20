@@ -1,11 +1,22 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Eye, FileUp, LockKeyhole, PencilLine } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Ellipsis,
+  Eye,
+  FileUp,
+  LockKeyhole,
+  PencilLine,
+  Trash2,
+} from "lucide-react";
 import { Button } from "../ui/button";
 import { Ink } from "./Content";
 import { clearInput, keepInput, readInput } from "./recovery";
 import { requestKey, errorText, type Proposal, type RawInput } from "./types";
 
 interface Props {
+  toolbar: HTMLElement | null;
   initial: Proposal;
   maxBytes: number;
   today: string;
@@ -55,21 +66,30 @@ function originalDay(text: string, file: string, today: string) {
     : today;
 }
 
-export function Editor({ initial, maxBytes, today, busy, save, cancel, scope, fresh }: Props) {
+export function Editor({
+  toolbar,
+  initial,
+  maxBytes,
+  today,
+  busy,
+  save,
+  cancel,
+  scope,
+  fresh,
+}: Props) {
   const [recovered] = useState(() => (fresh ? readInput(scope) : undefined));
   const [raw, setRaw] = useState(recovered?.raw ?? initial.raw);
   const identity = useRef(recovered?.id ?? "");
   const [stored, saved] = useState<boolean | undefined>(recovered ? true : undefined);
-  useEffect(() => {
-    if (!busy && stored === true) return;
-    const warn = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = true;
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [busy, stored]);
   const [wikis, setWikis] = useState(initial.wiki_updates ?? []);
+  const changed = useMemo(
+    () =>
+      fresh
+        ? !!(raw?.content || raw?.title)
+        : JSON.stringify([raw, wikis]) !==
+          JSON.stringify([initial.raw, initial.wiki_updates ?? []]),
+    [fresh, raw, wikis, initial],
+  );
   const [preview, setPreview] = useState(false);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState("");
@@ -82,6 +102,46 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel, scope, fr
   const handwritten = raw?.kind === "handwritten";
   const h1 = raw && heading(raw.content);
   const disabled = busy || reading;
+  const [options, setOptions] = useState(false);
+  const more = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  function back() {
+    if (disabled) return;
+    setOptions(false);
+    if (leaving) return setLeaving(false);
+    if (!changed || (stored && readInput(scope)?.id === identity.current)) return cancel();
+    setLeaving(true);
+  }
+  useEffect(() => {
+    if (!options) return;
+    function close(e: PointerEvent) {
+      if (!more.current?.contains(e.target as Node)) setOptions(false);
+    }
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [options]);
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (options) {
+        setOptions(false);
+        trigger.current?.focus();
+      } else back();
+    }
+    const warn = (e: BeforeUnloadEvent) => {
+      if (!disabled && (!changed || (stored && readInput(scope)?.id === identity.current))) return;
+      e.preventDefault();
+      e.returnValue = true;
+    };
+    window.addEventListener("keydown", key, true);
+    window.addEventListener("beforeunload", warn);
+    return () => {
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("beforeunload", warn);
+    };
+  });
   const update = (change: Partial<RawInput>) => {
     if (!raw) return;
     const next = { ...raw, ...change };
@@ -149,38 +209,88 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel, scope, fr
   }
   return (
     <>
-      <div className="nb-heading">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2>
-            {revision
-              ? "上传新版"
-              : wikis.length && !raw
-                ? "补充 Wiki"
-                : wikis.length
-                  ? "编辑建议"
-                  : "上传笔记"}
-          </h2>
-          <Button
-            size="xs"
-            variant="ghost"
-            aria-pressed={preview}
-            onClick={() => setPreview((v) => !v)}
-          >
-            {preview ? (
-              <>
-                <PencilLine />
-                继续编辑
-              </>
-            ) : (
-              <>
-                <Eye />
-                本地预览
-              </>
+      {toolbar &&
+        createPortal(
+          <>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label="返回"
+              title="返回"
+              disabled={disabled}
+              onClick={back}
+            >
+              <ArrowLeft />
+            </Button>
+            <h1>
+              {revision
+                ? "上传新版"
+                : wikis.length && !raw
+                  ? "补充 Wiki"
+                  : wikis.length
+                    ? "编辑建议"
+                    : "上传笔记"}
+            </h1>
+            <div className="flex-1" />
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-pressed={preview}
+              onClick={() => setPreview((v) => !v)}
+            >
+              {preview ? (
+                <>
+                  <PencilLine />
+                  继续编辑
+                </>
+              ) : (
+                <>
+                  <Eye />
+                  本地预览
+                </>
+              )}
+            </Button>
+            {changed && !leaving && (
+              <div
+                ref={more}
+                className="relative"
+                onBlur={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget)) setOptions(false);
+                }}
+              >
+                <Button
+                  ref={trigger}
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label="更多编辑操作"
+                  aria-expanded={options}
+                  disabled={disabled}
+                  onClick={() => setOptions((v) => !v)}
+                >
+                  <Ellipsis />
+                </Button>
+                {options && (
+                  <div className="absolute top-full right-0 z-20 mt-1 rounded-lg border bg-popover p-1 shadow-md">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={disabled}
+                      onClick={() => {
+                        setOptions(false);
+                        setLeaving(true);
+                      }}
+                    >
+                      <Trash2 />
+                      放弃本次输入
+                    </Button>
+                  </div>
+                )}
+              </div>
             )}
-          </Button>
-        </div>
-      </div>
-      <div className="nb-body nb-form" key={String(preview)}>
+          </>,
+          toolbar,
+        )}
+      <div className="nb-body nb-form" inert={leaving} key={String(preview)}>
         {raw &&
           (preview ? (
             <Ink text={raw.content} />
@@ -329,34 +439,27 @@ export function Editor({ initial, maxBytes, today, busy, save, cancel, scope, fr
       <div className="nb-actions">
         {leaving ? (
           <>
-            <span className="text-xs">放弃本次编辑？</span>
+            <span className="text-xs" role="alert">
+              {stored ? "放弃本次输入并清除暂存？" : "更改尚未保存，放弃本次输入？"}
+            </span>
             <div className="flex-1" />
-            <Button variant="ghost" size="sm" onClick={() => setLeaving(false)}>
+            <Button autoFocus variant="ghost" size="sm" onClick={() => setLeaving(false)}>
               继续编辑
             </Button>
             <Button
               variant="outline"
               size="sm"
+              disabled={disabled}
               onClick={() => {
                 if (fresh) clearInput(scope, identity.current);
                 cancel();
               }}
             >
-              放弃编辑
+              确认放弃
             </Button>
           </>
         ) : (
           <>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={disabled}
-              onClick={() =>
-                raw?.content || raw?.title || wikis.length ? setLeaving(true) : cancel()
-              }
-            >
-              取消
-            </Button>
             <div className="flex-1" />
             <Button size="sm" disabled={disabled} onClick={submit}>
               {busy ? "保存中…" : organize ? "开始整理" : "保存并预览"}

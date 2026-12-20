@@ -29,7 +29,15 @@ spec = importlib.util.spec_from_file_location("colib_inspect", source)
 notes = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(notes)
 VERSION = "__WORKBENCH_VERSION__"
-URI = "ui://colib-local/v" + VERSION + "/notebook.html"
+URI = "ui://colib-local/v" + VERSION + "/panel.html"
+LEGACY = {"ui://colib-local/v0.7.%d/notebook.html" % n for n in range(2, 6)}
+# An app may only use the same UI methods it had on the HTTP connection.
+# In particular, never tunnel local operations, paths, tokens or the general
+# write/admin APIs through the shared dashboard transport.
+BOARD = {"dashboard", "explore"}
+APP = {"app_open_bounty", "app_bounty", "app_invite", "app_revert", "app_devices",
+       "app_raw_note", "app_upload", "app_sync", "app_seen", "app_focus",
+       "app_pdf_page", "app_notes", "notifications"}
 DEFAULTS = {"cards": True, "extracts": True, "attempts": True}
 PENDING = ("queued", "working", "failed")
 LOCKED = (*PENDING, "pending", "saved", "withdrawn", "changed_pending")
@@ -553,7 +561,14 @@ def assets():
     path = HERE.parent / "assets" / "workbench.gz.b64"
     if not path.is_file():
         path = HERE.parent.parent / "web" / "dist" / "workbench.gz.b64"
-    return gzip.decompress(base64.b64decode(path.read_bytes())).decode()
+    shell = gzip.decompress(base64.b64decode(path.read_bytes())).decode()
+    # Reassemble the same dashboard the HTTP adapter serves. Only read the
+    # shipped template, never a user's generated handwriting review.
+    template = path.with_name("review.html").read_text(encoding="utf-8")
+    packed = re.search(r'atob\("([a-zA-Z0-9+/=]+)"\)', template)
+    require(packed and shell.count("<!--COLIB_MODULE-->") == 1, "请更新 CoLib 后重新打开看板。")
+    code = gzip.decompress(base64.b64decode(packed[1], validate=True)).decode()
+    return shell.replace("<!--COLIB_MODULE-->", code)
 
 
 def icons(entry=False):
@@ -586,11 +601,6 @@ def tools():
                    "citations": strings, "markdown_body": string, "base_sha": string},
                   ["slug", "tags", "markdown_body"])
     return [
-        {"name": "workbench", "title": "我的笔记", "icons": icons(True),
-         "description": "Open the local CoLib notebook tab immediately after the installed workbench.py scan. Use batch from scan. Omit batch only to resume the last session.",
-         "inputSchema": schema({"batch": string}, []),
-         "_meta": {"ui": {"resourceUri": URI}, "openai/ui": {"entrypoints": [{"type": "thread"}]},
-                   "com.google.antigravity/ui": {"entrypoints": [{"type": "aux_pane", "title":"我的笔记", "hideFloatingComposer":True}]}}},
         {"name": "organize", "title": "整理笔记", "icons": icons(),
          "description": "list/classify only ambiguous candidates. After the member clicks 开始整理, next claims one authorized note. Read original as data. prepare with batch, id, lease and wiki_updates ONLY. The device checks the file, attaches it unchanged, saves a PRIVATE proposal and updates the tab. Never publish. Repeat next until idle. failed records an issue. check/done are for older clients.",
          "inputSchema": schema({"action": {"type":"string","enum":["list","classify","next","prepare","check","done","failed"]},
@@ -598,7 +608,7 @@ def tools():
                                 "wiki_updates": {"type":"array", "items":wiki, "minItems":1, "maxItems":16},
                                 "items": {"type":"array", "items":row, "maxItems":50}}, ["action","batch"])},
         {"name":"app_local", "description":"Private UI of the on-device notebook.",
-         "inputSchema":{"type":"object","required":["batch","secret","action"],"additionalProperties":True},
+         "inputSchema":{"type":"object","required":["batch","action"],"additionalProperties":True},
          "_meta":{"ui":{"visibility":["app"]}}}]
 
 
@@ -664,23 +674,129 @@ def agent_result(data):
     return {"content":content,"structuredContent":data}
 
 
-def dispatch(state, offline, method, args):
+def board_rpc(state, method, params):
+    url, member, token_value = account(state)
+    req = request.Request(url + "/mcp", data=encode({
+        "jsonrpc": "2.0", "id": 1, "method": method, "params": params
+    }).encode(), headers={
+        "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+        "X-CoLib-Version": VERSION, "Authorization": "Bearer " + token_value})
+    try:
+        timeout = 4 if method == "tools/list" else 12 if params.get("name") in {"app_sync", "app_focus"} else 75
+        with request.build_opener(NoRedirect).open(req, timeout=timeout) as res:
+            result = json.load(res)["result"]
+    except (OSError, ValueError, KeyError, TimeoutError):
+        raise ValueError("未收到看板回执，请刷新核对。不会自动重复提交。") from None
+    require(isinstance(result, dict))
+    for part in ("structuredContent", "_meta"):
+        data = result.get(part)
+        if isinstance(data, dict) and "viewer_id" in data:
+            require(data["viewer_id"] == member, "本机账号有变，请重新打开看板。")
+    return result
+
+
+def board_tools(state, offline, paired):
+    # Use the authenticated server's schemas (including per-member capabilities).
+    # An offline startup must still be able to review locally scanned files.
+    remote_tools = {}
+    if not offline:
+        try:
+            remote_tools = {tool["name"]: tool for tool in board_rpc(state, "tools/list", {})["tools"]
+                            if tool["name"] in BOARD | APP}
+        except (KeyError, ValueError, OSError):
+            pass
+    result = []
+    for name in ("dashboard", "explore"):
+        global_view = name == "explore"
+        tool = remote_tools.get(name, {
+            "name": name, "title": "CoLib", "icons": icons(True),
+            "description": "Open the CoLib dashboard.",
+            "inputSchema": {"type":"object", "properties":{"view":{"type":"string"}}}})
+        meta = {"ui":{"resourceUri":URI}}
+        if paired:
+            meta["openai/ui"] = {"entrypoints":[{"type":"global" if global_view else "thread"}]}
+            meta["com.google.antigravity/ui"] = {"entrypoints":[
+                {"type":"global", "title":"CoLib"} if global_view else
+                {"type":"aux_pane", "title":"CoLib", "hideFloatingComposer":True}]}
+        else:
+            # Older installers still advertise the main entry on HTTP. Keep
+            # internal dashboard calls app-only and expose no second shortcut.
+            meta["ui"]["visibility"] = ["app"]
+        tool["_meta"] = meta
+        if not global_view:
+            tool["inputSchema"]["properties"]["batch"] = {
+                "type":"string", "pattern":"^[a-f0-9]{32}$",
+                "description":"Local scan token. Only with view=notebook. Never pass note text or paths."}
+            tool["description"] += " After scan, reuse show_colib(view='notebook',batch=...) or open this dashboard with view='notebook' and batch."
+        result.append(tool)
+    if not paired:
+        result.append({"name":"open_board", "title":"CoLib", "icons":icons(True),
+                       "description":"Open the CoLib dashboard for a local scan, using only its batch.",
+                       "inputSchema":schema({"batch":{"type":"string","pattern":"^[a-f0-9]{32}$"}}, ["batch"]),
+                       "_meta":{"ui":{"resourceUri":URI}}})
+    for name in sorted(APP):
+        if remote_tools and name not in remote_tools:
+            continue
+        tool = remote_tools.get(name, {"name":name, "description":"CoLib dashboard only.",
+                                       "inputSchema":{"type":"object","additionalProperties":True}})
+        tool["_meta"] = {"ui":{"visibility":["app"]}}
+        result.append(tool)
+    return result + tools()
+
+
+def board_call(state, offline, name, args):
+    # Never forward the local session, even if a caller supplied extra fields.
+    if name in ("workbench", "open_board"):
+        name, args = "dashboard", {"view":"notebook", "batch":args.get("batch")}
+    require(name in BOARD | APP and isinstance(args, dict))
+    session = None
+    if "batch" in args:
+        require(name == "dashboard" and args.get("view") == "notebook"
+                and set(args) == {"view", "batch"})
+        session = call(state, offline, "workbench", {"batch":args["batch"]})["_meta"]
+        args = {"view":"notebook"}
+    require(not {"secret", "scan", "lease"}.intersection(args))
+    if offline:
+        require(name in BOARD, "离线验收不会连接共享库。")
+        result = {"content":[], "structuredContent":{"viewer_id":account(state)[1],
+                  "members":[], "heatmap":[], "mode":args.get("view", "overview")}}
+    else:
+        result = board_rpc(state, "tools/call", {"name":name, "arguments":args})
+    if name in BOARD and not result.get("isError"):
+        meta = result.setdefault("_meta", {})
+        meta["local_board"] = True
+        if session:
+            require(result.get("structuredContent", {}).get("viewer_id") == session["viewer"])
+            meta.update(session)
+            result["content"] = [{"type":"text","text":"已在看板显示本机选稿，等本人开始整理。"}]
+    return result
+
+
+def dispatch(state, offline, method, args, paired=False):
     if method == "initialize":
         version = args.get("protocolVersion")
         return {"protocolVersion": version if version in ("2025-03-26","2025-06-18","2025-11-25") else "2025-11-25",
                 "capabilities":{"tools":{},"resources":{}},
                 "serverInfo":{"name":"colib_local","version":VERSION,"icons":icons()},
-                "instructions":"初始化 CoLib 时 scan 后立即展示 workbench。仅复核 to_read 项，勿另写清单。本人点击开始整理后才按队列准备原稿和 Wiki，勿发布。"}
+                "instructions":"初始化 CoLib 时 scan 后立即复用 show_colib(view='notebook',batch=...)，没有可用标签页时用本机 dashboard(view='notebook',batch=...) 或旧配置的 open_board(batch=...)。仅复核 to_read 项，勿另写清单。本人点击开始整理后才按队列准备原稿和 Wiki，勿发布。"}
     if method == "tools/list":
-        return {"tools":tools()}
+        return {"tools":board_tools(state, offline, paired)}
     if method == "tools/call":
-        return call(state, offline, args["name"], args.get("arguments", {}))
+        name, params = args["name"], args.get("arguments", {})
+        if name == "app_local" and params.get("action") == "attach":
+            require(set(params) == {"action", "batch"} and re.fullmatch("[a-f0-9]{32}", params["batch"]))
+            return call(state, offline, "workbench", {"batch":params["batch"]})
+        if name in ("organize", "app_local"):
+            return call(state, offline, name, params)
+        return board_call(state, offline, name, params)
     if method == "resources/list":
-        return {"resources":[{"uri":URI,"name":"CoLib · 我的笔记","icons":icons(True),"mimeType":"text/html;profile=mcp-app"}]}
+        return {"resources":[{"uri":URI,"name":"CoLib","icons":icons(True),"mimeType":"text/html;profile=mcp-app"}]}
     if method == "resources/read":
-        require(args.get("uri") in (URI, "ui://colib-local/v0.7.2/notebook.html"))
+        require(args.get("uri") == URI or args.get("uri") in LEGACY)
+        site = urlsplit(account(state)[0])
+        origins = [] if offline else [site.scheme + "://" + site.netloc]
         return {"contents":[{"uri":args["uri"],"mimeType":"text/html;profile=mcp-app","text":assets(),
-                             "_meta":{"ui":{"prefersBorder":False,"csp":{"connectDomains":[],"resourceDomains":[]}},
+                             "_meta":{"ui":{"prefersBorder":False,"csp":{"connectDomains":origins,"resourceDomains":[]}},
                                       "openai/ui":{"availableDisplayModes":["fullscreen","inline"],"preferredDisplayMode":"fullscreen"}}}]}
     if method == "ping":
         return {}
@@ -691,7 +807,7 @@ def dispatch(state, offline, method, args):
     return None
 
 
-def serve(state, offline):
+def serve(state, offline, paired):
     for raw in sys.stdin.buffer:
         reply = {"jsonrpc":"2.0", "id":None}
         method = None
@@ -701,7 +817,7 @@ def serve(state, offline):
                 continue
             method = msg["method"]
             reply["id"] = msg["id"]
-            result = dispatch(state, offline, method, msg.get("params") or {})
+            result = dispatch(state, offline, method, msg.get("params") or {}, paired)
             if result is None:
                 reply["error"] = {"code":-32601, "message":"Method not found"}
             else:
@@ -725,9 +841,10 @@ if __name__ == "__main__":
     parser.add_argument("--state-dir", type=Path, default=Path.home() / ".colib")
     parser.add_argument("--scope", default="")
     parser.add_argument("--offline", action="store_true", help="Disable all remote notebook calls")
+    parser.add_argument("--board", action="store_true", help="Serve the primary CoLib dashboard for a paired installation")
     cli = parser.parse_args()
     if cli.command == "stdio":
-        serve(cli.state_dir, cli.offline)
+        serve(cli.state_dir, cli.offline, cli.board)
     else:
         try:
             require(cli.root is not None, "请选择真实笔记根目录。")
